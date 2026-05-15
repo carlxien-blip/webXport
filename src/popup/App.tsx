@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { Script, RunResult, ApiChain, CapturedRequest } from '../shared/types';
+import type { Script, RunResult, ApiChain, ApiParam, CapturedRequest } from '../shared/types';
 import type { RunState, LicenseStatusWire } from '../shared/messages';
 import {
   listScripts,
@@ -497,6 +497,20 @@ function DetailView({
         </ol>
       </details>
 
+      {script.apiParams && script.apiParams.length > 0 && (
+        <details open className="text-xs text-neutral-500">
+          <summary className="cursor-pointer">
+            可调参数（{script.apiParams.length}）
+            <span className="ml-2 text-emerald-600">AI 可传入</span>
+          </summary>
+          <div className="mt-2 flex flex-col gap-1">
+            {script.apiParams.map((p, i) => (
+              <ApiParamRow key={i} param={p} />
+            ))}
+          </div>
+        </details>
+      )}
+
       {script.apiChains && script.apiChains.length > 0 && (
         <details className="text-xs text-neutral-500">
           <summary className="cursor-pointer">
@@ -564,6 +578,26 @@ function RunHistoryRow({ run }: { run: RunResult }) {
 
 function pad2(n: number): string {
   return n.toString().padStart(2, '0');
+}
+
+function ApiParamRow({ param }: { param: ApiParam }) {
+  const sites = param.paths.length + (param.urlPatches?.length ?? 0);
+  const where = param.urlPatches?.length
+    ? param.paths.length ? 'body+URL' : 'URL'
+    : 'body';
+  return (
+    <div className="border rounded px-2 py-1 flex items-center justify-between gap-2 text-xxs">
+      <div className="flex flex-col">
+        <span className="font-mono font-medium text-neutral-800">{param.name}</span>
+        <span className="text-neutral-400">
+          {param.type} · {sites} 处 ({where}) · 录制值 <span className="font-mono">{param.sample}</span>
+        </span>
+      </div>
+      <div className="font-mono text-neutral-600 whitespace-nowrap">
+        默认 {param.default}
+      </div>
+    </div>
+  );
 }
 
 function ApiChainCard({ chain }: { chain: ApiChain }) {

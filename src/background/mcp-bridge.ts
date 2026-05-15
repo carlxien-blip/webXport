@@ -152,7 +152,8 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
     case 'run_script':
       return await rpcRunScript(
         params.name as string,
-        (params.waitForResult as boolean | undefined) ?? true
+        (params.waitForResult as boolean | undefined) ?? true,
+        normalizeUserParams(params.params)
       );
     case 'get_runs':
       return await rpcGetRuns(params.name as string | undefined);
@@ -169,7 +170,8 @@ async function rpcListScripts(): Promise<Script[]> {
 
 async function rpcRunScript(
   name: string,
-  waitForResult: boolean
+  waitForResult: boolean,
+  userParams: Record<string, string>
 ): Promise<RunResult | { started: true }> {
   if (!name) throw new Error('参数 name 必填');
   const all = await listScripts();
@@ -177,12 +179,21 @@ async function rpcRunScript(
   if (!target) throw new Error(`脚本不存在：${name}`);
 
   if (!waitForResult) {
-    runScript(target).catch((e) => console.error('[webxport mcp] background run failed:', e));
+    runScript(target, userParams).catch((e) => console.error('[webxport mcp] background run failed:', e));
     return { started: true };
   }
 
-  const result = await runScript(target);
+  const result = await runScript(target, userParams);
   return result;
+}
+
+function normalizeUserParams(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== 'object') return {};
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v === 'string' && v.trim()) out[k] = v.trim();
+  }
+  return out;
 }
 
 async function rpcGetRuns(name: string | undefined): Promise<unknown> {

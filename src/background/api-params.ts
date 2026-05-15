@@ -1,0 +1,447 @@
+// v0.2 Phase 2 — parameter detection, default resolution, body+URL injection.
+//
+// 录制完成时:  detectParams(chains)       → ApiParam[]
+// 运行时:     resolveValues(params, ai)  → 真正日期字符串
+//             applyValuesToChains(chains, params, values) → chain 副本（body + URL 都已注入）
+//
+// 检测两种来源：
+//   - JSON body 里整字段为日期字符串（小红书千帆: startDate/endDate）
+//   - URL query value 内的日期子串（抖店罗盘: file_name=...-20260501-20260503.xlsx）
+
+import type { ApiChain, ApiParam, ApiParamType, UrlPatch } from '../shared/types';
+
+interface Hit {
+  chainIndex: number;
+  /** Canonical name: 'begin_date' | 'end_date' | 'date' | 'date_N' | <field-snake-case> */
+  role: string;
+  type: ApiParamType;
+  sample: string;
+  /** Set if this hit came from JSON body */
+  bodyPath?: string;
+  /** Set if this hit came from URL query */
+  urlPatch?: UrlPatch;
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// 入口
+// ─────────────────────────────────────────────────────────────────────
+
+export function detectParams(chains: ApiChain[]): ApiParam[] {
+  const hits = [...collectBodyHits(chains), ...collectUrlHits(chains)];
+  return groupIntoParams(hits);
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// JSON body 检测（小红书 等用 POST body 传日期的平台）
+// ─────────────────────────────────────────────────────────────────────
+
+function collectBodyHits(chains: ApiChain[]): Hit[] {
+  const hits: Hit[] = [];
+  for (let i = 0; i < chains.length; i++) {
+    const c = chains[i];
+    if (!c.submit?.bodyText) continue;
+    let body: unknown;
+    try {
+      body = JSON.parse(c.submit.bodyText);
+    } catch {
+      continue;
+    }
+    walkBodyForDates(body, '', i, hits);
+  }
+  return hits;
+}
+
+function walkBodyForDates(obj: unknown, path: string, chainIndex: number, hits: Hit[]): void {
+  if (obj === null || obj === undefined) return;
+  if (typeof obj === 'string') {
+    const type = matchWholeDateString(obj);
+    if (type) {
+      const fieldName = decodePointerSegment(path.split('/').pop() ?? '');
+      hits.push({
+        chainIndex,
+        role: canonicalRoleFromFieldName(fieldName),
+        type,
+        sample: obj,
+        bodyPath: path,
+      });
+    }
+    return;
+  }
+  if (Array.isArray(obj)) {
+    for (let i = 0; i < obj.length; i++) {
+      walkBodyForDates(obj[i], `${path}/${i}`, chainIndex, hits);
+    }
+    return;
+  }
+  if (typeof obj === 'object') {
+    for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+      walkBodyForDates(v, `${path}/${encodePointerSegment(k)}`, chainIndex, hits);
+    }
+  }
+}
+
+function matchWholeDateString(s: string): ApiParamType | null {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return yearOk(s.slice(0, 4)) ? 'date' : null;
+  if (/^\d{4}\/\d{2}\/\d{2}$/.test(s)) return yearOk(s.slice(0, 4)) ? 'date_slash' : null;
+  if (/^\d{8}$/.test(s)) return yearOk(s.slice(0, 4)) ? 'date_yyyymmdd' : null;
+  return null;
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// URL query 检测（抖店 等把日期编进 filename 的平台）
+// ─────────────────────────────────────────────────────────────────────
+
+function collectUrlHits(chains: ApiChain[]): Hit[] {
+  const hits: Hit[] = [];
+  for (let i = 0; i < chains.length; i++) {
+    const chain = chains[i];
+    for (const target of ['submit', 'final'] as const) {
+      const req = chain[target];
+      if (!req) continue;
+      let url: URL;
+      try {
+        url = new URL(req.url);
+      } catch {
+        continue;
+      }
+      for (const [k, v] of url.searchParams) {
+        const matches = findDateSubstrings(v);
+        if (matches.length === 0) continue;
+
+        // Pair semantics by count within this single query value:
+        //   2 → first=begin_date, second=end_date
+        //   1 → date
+        //   3+ → date_1, date_2, ...
+        const roles =
+          matches.length === 2 ? ['begin_date', 'end_date']
+            : matches.length === 1 ? ['date']
+              : matches.map((_, idx) => `date_${idx + 1}`);
+
+        for (let j = 0; j < matches.length; j++) {
+          const m = matches[j];
+          hits.push({
+            chainIndex: i,
+            role: roles[j],
+            type: m.type,
+            sample: m.value,
+            urlPatch: { target, queryParam: k, start: m.start, end: m.end, type: m.type },
+          });
+        }
+      }
+    }
+  }
+  return hits;
+}
+
+interface SubMatch {
+  start: number;
+  end: number;
+  value: string;
+  type: ApiParamType;
+}
+
+function findDateSubstrings(s: string): SubMatch[] {
+  const out: SubMatch[] = [];
+
+  // YYYY-MM-DD and YYYY/MM/DD first (10 chars) so the YYYYMMDD pass below doesn't
+  // accidentally match inside them (e.g. "2026-05-01" contains no `\d{8}` run since
+  // hyphens break it, so order is just defensive).
+  for (const m of s.matchAll(/(\d{4})-(\d{2})-(\d{2})/g)) {
+    if (!yearOk(m[1])) continue;
+    out.push({ start: m.index!, end: m.index! + 10, value: m[0], type: 'date' });
+  }
+  for (const m of s.matchAll(/(\d{4})\/(\d{2})\/(\d{2})/g)) {
+    if (!yearOk(m[1])) continue;
+    out.push({ start: m.index!, end: m.index! + 10, value: m[0], type: 'date_slash' });
+  }
+  // 8-digit YYYYMMDD with year sanity check
+  for (const m of s.matchAll(/\d{8}/g)) {
+    if (!yearOk(m[0].slice(0, 4))) continue;
+    // Skip if this 8-digit run is inside a YYYY-MM-DD or YYYY/MM/DD match we already added
+    if (out.some(o => m.index! >= o.start && m.index! < o.end)) continue;
+    out.push({ start: m.index!, end: m.index! + 8, value: m[0], type: 'date_yyyymmdd' });
+  }
+  return out.sort((a, b) => a.start - b.start);
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// 分组：所有 hits → ApiParam[]
+// ─────────────────────────────────────────────────────────────────────
+
+function groupIntoParams(hits: Hit[]): ApiParam[] {
+  if (hits.length === 0) return [];
+  const today = startOfDay(new Date());
+
+  const buckets = new Map<string, Hit[]>();
+  for (const h of hits) {
+    const key = `${h.chainIndex}::${h.role}`;
+    const arr = buckets.get(key) ?? [];
+    arr.push(h);
+    buckets.set(key, arr);
+  }
+
+  const params: ApiParam[] = [];
+  for (const [key, bucket] of buckets) {
+    const [chainStr, role] = key.split('::');
+    const chainIndex = parseInt(chainStr, 10);
+    const type = bucket[0].type;
+    const sample = mostCommon(bucket.map(h => h.sample));
+    const paths = bucket.map(h => h.bodyPath).filter((p): p is string => !!p);
+    const urlPatches = bucket.map(h => h.urlPatch).filter((p): p is UrlPatch => !!p);
+    params.push({
+      name: role,
+      type,
+      chainIndex,
+      paths,
+      urlPatches: urlPatches.length > 0 ? urlPatches : undefined,
+      default: relativeDefaultFrom(sample, type, today),
+      sample,
+    });
+  }
+
+  params.sort((a, b) => orderKey(a.name).localeCompare(orderKey(b.name)));
+  return params;
+}
+
+function canonicalRoleFromFieldName(fieldName: string): string {
+  const n = fieldName.toLowerCase();
+  if (/^(start|begin|from|after|since)/.test(n) || /(start|begin|from|after|since)(date|time|day)?$/.test(n)) {
+    return 'begin_date';
+  }
+  if (/^(end|to|until|before|thru)/.test(n) || /(end|to|until|before|thru)(date|time|day)?$/.test(n)) {
+    return 'end_date';
+  }
+  if (n === 'date' || n === 'day') return 'date';
+  return n.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase();
+}
+
+function orderKey(name: string): string {
+  if (name === 'begin_date') return '0_begin_date';
+  if (name === 'end_date') return '1_end_date';
+  if (name === 'date') return '2_date';
+  return '3_' + name;
+}
+
+function yearOk(yearStr: string): boolean {
+  const y = parseInt(yearStr, 10);
+  return y >= 2000 && y <= 2100;
+}
+
+function mostCommon<T>(items: T[]): T {
+  const count = new Map<T, number>();
+  for (const x of items) count.set(x, (count.get(x) ?? 0) + 1);
+  let best = items[0], bestN = 0;
+  for (const [x, n] of count) {
+    if (n > bestN) { best = x; bestN = n; }
+  }
+  return best;
+}
+
+function relativeDefaultFrom(sample: string, type: ApiParamType, today: Date): string {
+  const sampled = parseSample(sample, type);
+  if (!sampled) return 'yesterday';
+  const days = Math.round((today.getTime() - sampled.getTime()) / 86_400_000);
+  if (days === 0) return 'today';
+  if (days === 1) return 'yesterday';
+  if (days > 1) return `${days}d_ago`;
+  return 'today';
+}
+
+function parseSample(s: string, type: ApiParamType): Date | null {
+  if (type === 'date' && /^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    return new Date(s + 'T00:00:00');
+  }
+  if (type === 'date_slash' && /^\d{4}\/\d{2}\/\d{2}$/.test(s)) {
+    return new Date(s.replace(/\//g, '-') + 'T00:00:00');
+  }
+  if (type === 'date_yyyymmdd' && /^\d{8}$/.test(s)) {
+    return new Date(`${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}T00:00:00`);
+  }
+  return null;
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// 默认值解析（"yesterday" → "2026-05-14"）
+// ─────────────────────────────────────────────────────────────────────
+
+export function resolveValues(
+  params: ApiParam[],
+  userValues: Record<string, string>
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const p of params) {
+    const expr = userValues[p.name]?.trim() || p.default;
+    // Always emit canonical YYYY-MM-DD; applyValuesToChains re-parses and
+    // re-formats per patch (so the same begin_date can be 20260501 in filename
+    // but 2026/05/01 in req_json_str).
+    out[p.name] = formatForType(resolveExpression(expr), 'date');
+  }
+  return out;
+}
+
+function resolveExpression(expr: string): Date {
+  const now = new Date();
+  if (expr === 'today') return startOfDay(now);
+  if (expr === 'yesterday') return addDays(startOfDay(now), -1);
+  const ago = expr.match(/^(\d+)d_ago$/);
+  if (ago) return addDays(startOfDay(now), -parseInt(ago[1], 10));
+  if (/^\d{4}-\d{2}-\d{2}$/.test(expr)) return new Date(expr + 'T00:00:00');
+  if (/^\d{4}\/\d{2}\/\d{2}$/.test(expr)) return new Date(expr.replace(/\//g, '-') + 'T00:00:00');
+  if (/^\d{8}$/.test(expr)) {
+    return new Date(`${expr.slice(0, 4)}-${expr.slice(4, 6)}-${expr.slice(6, 8)}T00:00:00`);
+  }
+  return addDays(startOfDay(now), -1);
+}
+
+function formatForType(d: Date, type: ApiParamType): string {
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  switch (type) {
+    case 'date': return `${yyyy}-${mm}-${dd}`;
+    case 'date_slash': return `${yyyy}/${mm}/${dd}`;
+    case 'date_yyyymmdd': return `${yyyy}${mm}${dd}`;
+  }
+}
+
+function startOfDay(d: Date): Date {
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate());
+}
+
+function addDays(d: Date, n: number): Date {
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// 注入：把解析后的值写回 chain.submit.bodyText 和/或 chain.{submit,final}.url
+// ─────────────────────────────────────────────────────────────────────
+
+/** Re-parse a YYYY-MM-DD display string to a Date so we can re-format per-patch. */
+function reparseDisplayDate(s: string): Date {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return new Date(s + 'T00:00:00');
+  // Fallback: try resolveExpression (handles literal + relative forms)
+  return resolveExpression(s);
+}
+
+export function applyValuesToChains(
+  chains: ApiChain[],
+  params: ApiParam[],
+  values: Record<string, string>
+): ApiChain[] {
+  if (params.length === 0) return chains;
+
+  // Shallow copy each chain; mutate copies only.
+  const out: ApiChain[] = chains.map(c => ({ ...c, submit: c.submit ? { ...c.submit } : undefined, final: { ...c.final } }));
+
+  // 1. Apply JSON body patches per chain (uses param.type — body sites are uniform per param).
+  const bodyByChain = new Map<number, ApiParam[]>();
+  for (const p of params) {
+    if (p.paths.length === 0) continue;
+    const arr = bodyByChain.get(p.chainIndex) ?? [];
+    arr.push(p);
+    bodyByChain.set(p.chainIndex, arr);
+  }
+  for (const [ci, ps] of bodyByChain) {
+    const chain = out[ci];
+    if (!chain.submit?.bodyText) continue;
+    let body: unknown;
+    try {
+      body = JSON.parse(chain.submit.bodyText);
+    } catch {
+      continue;
+    }
+    for (const p of ps) {
+      const v = values[p.name];
+      if (v === undefined) continue;
+      for (const ptr of p.paths) setByPointer(body, ptr, v);
+    }
+    chain.submit = { ...chain.submit, bodyText: JSON.stringify(body) };
+  }
+
+  // 2. Apply URL patches per request URL — each patch formats with its own type
+  //    (so e.g. filename gets YYYYMMDD while req_json_str gets YYYY/MM/DD).
+  interface UrlMutation { patch: UrlPatch; param: ApiParam }
+  const urlByReq = new Map<string, UrlMutation[]>();
+  for (const p of params) {
+    if (!p.urlPatches?.length) continue;
+    if (values[p.name] === undefined) continue;
+    for (const patch of p.urlPatches) {
+      const key = `${p.chainIndex}::${patch.target}`;
+      const arr = urlByReq.get(key) ?? [];
+      arr.push({ patch, param: p });
+      urlByReq.set(key, arr);
+    }
+  }
+  for (const [key, mutations] of urlByReq) {
+    const [ciStr, target] = key.split('::') as [string, 'submit' | 'final'];
+    const ci = parseInt(ciStr, 10);
+    const chain = out[ci];
+    const req = chain[target];
+    if (!req) continue;
+    let url: URL;
+    try {
+      url = new URL(req.url);
+    } catch {
+      continue;
+    }
+    // Group mutations by queryParam → apply in reverse position order to a single string.
+    // Lengths within one (param, queryParam) are uniform; length differences across
+    // params in the same value are unlikely with current detectors (filename ≠ req_json_str).
+    const byParam = new Map<string, UrlMutation[]>();
+    for (const m of mutations) {
+      const arr = byParam.get(m.patch.queryParam) ?? [];
+      arr.push(m);
+      byParam.set(m.patch.queryParam, arr);
+    }
+    for (const [qp, ms] of byParam) {
+      const orig = url.searchParams.get(qp);
+      if (orig === null) continue;
+      ms.sort((a, b) => b.patch.start - a.patch.start);
+      let next = orig;
+      for (const m of ms) {
+        const date = reparseDisplayDate(values[m.param.name]);
+        const formatted = formatForType(date, m.patch.type ?? m.param.type);
+        next = next.slice(0, m.patch.start) + formatted + next.slice(m.patch.end);
+      }
+      url.searchParams.set(qp, next);
+    }
+    chain[target] = { ...req, url: url.toString() };
+  }
+
+  return out;
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// JSON Pointer (RFC 6901)
+// ─────────────────────────────────────────────────────────────────────
+
+function encodePointerSegment(s: string): string {
+  return s.replace(/~/g, '~0').replace(/\//g, '~1');
+}
+
+function decodePointerSegment(s: string): string {
+  return s.replace(/~1/g, '/').replace(/~0/g, '~');
+}
+
+function setByPointer(root: unknown, pointer: string, value: string): void {
+  if (!pointer.startsWith('/')) return;
+  const parts = pointer.slice(1).split('/').map(decodePointerSegment);
+  let cur: unknown = root;
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (cur === null || cur === undefined) return;
+    const seg = parts[i];
+    if (Array.isArray(cur)) {
+      cur = cur[parseInt(seg, 10)];
+    } else if (typeof cur === 'object') {
+      cur = (cur as Record<string, unknown>)[seg];
+    } else {
+      return;
+    }
+  }
+  const last = parts[parts.length - 1];
+  if (Array.isArray(cur)) {
+    cur[parseInt(last, 10)] = value;
+  } else if (cur !== null && typeof cur === 'object') {
+    (cur as Record<string, unknown>)[last] = value;
+  }
+}

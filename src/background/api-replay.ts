@@ -1,13 +1,14 @@
 // v0.2 Phase 3 — API 重放路径
 //
-// 不模拟点击，直接 chrome.scripting.executeScript({ world: 'MAIN' }) 在 tab 内执行 fetch，
+// 不模拟点击，直接 chrome.scripting.executeScript（ISOLATED world）在 tab 内 fetch，
 // 用浏览器现成 session cookie 调用平台导出 API，blob → base64 → 传回 background → 落盘。
 //
 // 支持两种链路：
 //   - 单步：直接 fetch chain.final.url
 //   - 多步（千帆模式）：submit → poll(task_id) → 提取 CDN URL → fetch
 //
-// 失败语义：返回 { ok: false, error } 让 runner 决定是否 fallback 到 click。
+// 入参 chain 在 runner.ts 中已被 applyValuesToChains 注入好参数，本文件只负责发请求。
+// 失败语义：返回 { ok: false, error }；调用方（runner）不做 click fallback，直接报错。
 
 import type { ApiChain } from '../shared/types';
 

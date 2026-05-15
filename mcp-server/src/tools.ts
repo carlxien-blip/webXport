@@ -8,7 +8,7 @@ export const TOOLS = [
   {
     name: 'list_scripts',
     description:
-      'List all webxport scripts the user has recorded. Each script entry includes name, targetUrl, schedule (HH:mm or empty), archive folder, step count, and the latest run summary if any.',
+      'List all webxport scripts the user has recorded. Each script entry includes name, targetUrl, schedule (HH:mm or empty), archive folder, step count, the latest run summary if any, and `params` — the list of date parameters that script accepts (pass these via run_script). Each param has { name, type, default, sample }: name is what you pass; default is the rolling expression ("yesterday") used when not specified; sample is what was captured at recording time.',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -18,11 +18,16 @@ export const TOOLS = [
   {
     name: 'run_script',
     description:
-      'Run a recorded webxport script by name. By default waits for the run to fully complete (including the trailing-download drain phase) and returns absolute file paths of any downloaded files. Set waitForResult=false to fire-and-forget; in that case poll get_run_status to track progress.',
+      'Run a recorded webxport script by name. Use `params` to override the script\'s date parameters — e.g. `{ begin_date: "2026-05-12", end_date: "2026-05-14" }` to fetch a specific 3-day window. Accepted param names per script are returned by list_scripts. Param values may be absolute dates ("YYYY-MM-DD") or relative expressions ("yesterday", "today", "Nd_ago"). Unspecified params use their stored default. By default waits for the run to fully complete and returns absolute file paths of any downloaded files. Set waitForResult=false to fire-and-forget; in that case poll get_run_status.',
     inputSchema: {
       type: 'object',
       properties: {
         name: { type: 'string', description: 'Script name as returned by list_scripts (exact match).' },
+        params: {
+          type: 'object',
+          description: 'Optional date parameter overrides. Keys must match the script\'s param names (see list_scripts). Values are date strings — "YYYY-MM-DD" preferred, or relative like "yesterday" / "3d_ago".',
+          additionalProperties: { type: 'string' },
+        },
         waitForResult: {
           type: 'boolean',
           description: 'Default true. If true, this call blocks until the run finishes.',
@@ -66,6 +71,15 @@ interface RawScript {
   createdAt: number;
   updatedAt: number;
   runs: RawRun[];
+  apiParams?: RawApiParam[];
+}
+
+interface RawApiParam {
+  name: string;
+  type: 'date' | 'date_slash' | 'date_yyyymmdd';
+  paths: string[];
+  default: string;
+  sample: string;
 }
 
 interface RawRun {
@@ -100,6 +114,12 @@ function summarizeScript(s: RawScript) {
     stepCount: s.steps.length,
     schedule: s.schedule.timeOfDay || null,
     archiveFolder: `~/Downloads/webxport/${s.archive.folderName}/`,
+    params: (s.apiParams ?? []).map((p) => ({
+      name: p.name,
+      type: p.type,
+      default: p.default,
+      sample: p.sample,
+    })),
     latestRun: s.runs[0] ? summarizeRun(s.runs[0]) : null,
   };
 }
@@ -113,10 +133,11 @@ export async function handleTool(name: string, args: Record<string, unknown>): P
     case 'run_script': {
       const scriptName = args.name as string;
       const wait = (args.waitForResult as boolean | undefined) ?? true;
+      const userParams = (args.params as Record<string, string> | undefined) ?? {};
       const timeoutMs = wait ? 5 * 60_000 + 30_000 : 5_000;
       const result = (await bridge.call(
         'run_script',
-        { name: scriptName, waitForResult: wait },
+        { name: scriptName, waitForResult: wait, params: userParams },
         timeoutMs
       )) as { status: string; error?: string; failedAtStep?: number; downloadedFiles?: string[] } | { started: true };
 

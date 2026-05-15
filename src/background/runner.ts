@@ -3,6 +3,7 @@ import type { ContentToBackground, RunState } from '../shared/messages';
 import { recordRunResult } from './storage';
 import { deliverToFrame, resolveFrameId } from './inject';
 import { replayApiChain } from './api-replay';
+import { applyValuesToChains, resolveValues } from './api-params';
 
 interface ActiveSession {
   scriptId: string;
@@ -99,32 +100,35 @@ export function noteDownload(filename: string): void {
   }
 }
 
-export async function runScript(script: Script): Promise<RunResult> {
+export async function runScript(
+  script: Script,
+  userParams: Record<string, string> = {}
+): Promise<RunResult> {
   if (isRunning) throw new Error('已有任务在运行，等它结束再来');
   isRunning = true;
   const startedAt = Date.now();
-  console.log('[webxport] runScript start:', script.name, 'targetUrl:', script.targetUrl, 'steps:', script.steps.length, 'apiChains:', script.apiChains?.length ?? 0);
+  console.log(
+    '[webxport] runScript start:', script.name,
+    'targetUrl:', script.targetUrl,
+    'steps:', script.steps.length,
+    'apiChains:', script.apiChains?.length ?? 0,
+    'apiParams:', script.apiParams?.length ?? 0,
+    'userParams:', Object.keys(userParams).length ? userParams : '(none)'
+  );
 
   try {
-    let result: RunResult | undefined;
+    let result: RunResult;
 
-    // v0.2: prefer API replay if the script has captured chains. Fall back to click on any non-success.
+    // v0.2: API replay is the only path when the script has captured chains.
+    // No click fallback — if API fails, surface the error so caller can fix it.
     if (script.apiChains && script.apiChains.length > 0) {
-      try {
-        result = await runApiReplay(script, startedAt);
-        if (result.status === 'success' && result.downloadedFiles.length > 0) {
-          console.log('[webxport] API replay succeeded, files:', result.downloadedFiles.length);
-          await recordRunResult(script.id, result);
-          return result;
-        }
-        console.warn('[webxport] API replay produced no usable result:', result.error ?? '(no error msg)', '— falling back to click');
-      } catch (e) {
-        console.warn('[webxport] API replay threw:', (e as Error).message, '— falling back to click');
-      }
-      // Reset state for click path
-      active = null;
+      result = await runApiReplay(script, startedAt, userParams);
+      console.log('[webxport] API replay done:', result.status, result.error ?? '', 'files:', result.downloadedFiles.length);
+      await recordRunResult(script.id, result);
+      return result;
     }
 
+    // Legacy click replay for scripts recorded before v0.2 (no apiChains).
     result = await doRun(script, startedAt);
     console.log('[webxport] runScript done:', result.status, result.error ?? '', 'files:', result.downloadedFiles.length);
     await recordRunResult(script.id, result);
@@ -150,17 +154,52 @@ export async function runScript(script: Script): Promise<RunResult> {
 
 /**
  * v0.2 API replay path. Skips click simulation entirely:
+ * - resolve param defaults + user overrides → concrete date strings
+ * - substitute into each chain's submit body
  * - open/focus target tab (so cookies are live)
- * - for each captured ApiChain, run chain in MAIN-world fetch
+ * - for each chain, run in ISOLATED-world fetch
  * - save returned blob via chrome.downloads.download (downloads.ts archives it)
  */
-async function runApiReplay(script: Script, startedAt: number): Promise<RunResult> {
+async function runApiReplay(
+  script: Script,
+  startedAt: number,
+  userParams: Record<string, string>
+): Promise<RunResult> {
   if (!script.apiChains?.length) throw new Error('runApiReplay called without apiChains');
+
+  // Resolve params (defaults + user overrides → concrete formatted dates) and apply
+  // to each chain's submit body before injection. This lets AI pass new dates
+  // and lets daily scheduling roll "yesterday" forward each run.
+  const apiParams = script.apiParams ?? [];
+  const resolvedValues = resolveValues(apiParams, userParams);
+  if (Object.keys(resolvedValues).length > 0) {
+    console.log('[api-replay] resolved param values:', resolvedValues);
+  }
+  const chainsToReplay = applyValuesToChains(script.apiChains, apiParams, resolvedValues);
+  // Diagnostic: show what URLs we're actually going to hit post-substitution.
+  for (let i = 0; i < chainsToReplay.length; i++) {
+    const beforeFinal = script.apiChains[i].final?.url;
+    const afterFinal = chainsToReplay[i].final?.url;
+    if (beforeFinal !== afterFinal) {
+      console.log(`[api-replay] chain ${i + 1} final URL substituted:`);
+      console.log('  before:', beforeFinal);
+      console.log('  after :', afterFinal);
+    } else if (afterFinal) {
+      console.log(`[api-replay] chain ${i + 1} final URL unchanged:`, afterFinal);
+    }
+    const beforeSubmit = script.apiChains[i].submit?.url;
+    const afterSubmit = chainsToReplay[i].submit?.url;
+    if (beforeSubmit && beforeSubmit !== afterSubmit) {
+      console.log(`[api-replay] chain ${i + 1} submit URL substituted:`);
+      console.log('  before:', beforeSubmit);
+      console.log('  after :', afterSubmit);
+    }
+  }
 
   const tab = await openOrFocusTab(script.targetUrl);
   if (tab.id === undefined) throw new Error('no tab id');
   const tabId = tab.id;
-  console.log('[api-replay] tab=', tabId, 'chains=', script.apiChains.length);
+  console.log('[api-replay] tab=', tabId, 'chains=', chainsToReplay.length);
   await waitForTabComplete(tabId);
 
   // Set up active so downloads.ts archives correctly and getRunState reports it.
@@ -181,9 +220,9 @@ async function runApiReplay(script: Script, startedAt: number): Promise<RunResul
 
   const errors: string[] = [];
 
-  for (let i = 0; i < script.apiChains.length; i++) {
-    const chain = script.apiChains[i];
-    console.log('[api-replay] chain', i + 1, '/', script.apiChains.length, ':', chain.downloadFilename);
+  for (let i = 0; i < chainsToReplay.length; i++) {
+    const chain = chainsToReplay[i];
+    console.log('[api-replay] chain', i + 1, '/', chainsToReplay.length, ':', chain.downloadFilename);
 
     const result = await replayApiChain(tabId, chain);
     if (!result.ok) {

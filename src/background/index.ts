@@ -19,6 +19,7 @@ import { deliverToTab, broadcastStateRefresh } from './inject';
 import { ensureMcpConnected } from './mcp-bridge';
 import { getLicenseStatus, applyLicense, clearPaidLicense } from './license';
 import { startCapture, stopCapture } from './api-capture';
+import { detectParams } from './api-params';
 
 const DRAFT_KEY = 'webxport.draft';
 
@@ -182,6 +183,10 @@ async function endRecording(): Promise<BackgroundToPopup> {
     return { type: 'error', error: '没有录到任何动作，已丢弃' };
   }
 
+  const apiParams = captureResult.chains.length > 0 ? detectParams(captureResult.chains) : [];
+  if (apiParams.length > 0) {
+    console.log('[webxport] detected', apiParams.length, 'API params:', apiParams.map(p => `${p.name}=${p.sample}(${p.paths.length}x)`).join(', '));
+  }
   const script: Script = {
     id: session.draft.scriptId,
     name: session.draft.name,
@@ -193,6 +198,7 @@ async function endRecording(): Promise<BackgroundToPopup> {
     updatedAt: Date.now(),
     runs: [],
     apiChains: captureResult.chains.length > 0 ? captureResult.chains : undefined,
+    apiParams: apiParams.length > 0 ? apiParams : undefined,
   };
   await upsertScript(script);
   await clearDraft();

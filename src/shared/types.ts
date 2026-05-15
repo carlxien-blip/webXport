@@ -90,6 +90,45 @@ export interface ApiChain {
   reasons: string[];
 }
 
+/** v0.2 Phase 2: parameter exposed to AI / scheduler for date substitution. */
+export type ApiParamType = 'date' | 'date_slash' | 'date_yyyymmdd';
+
+/** Patch a fixed char range inside a URL query-value (e.g. 8-digit date in filename). */
+export interface UrlPatch {
+  /** Which captured request's URL to modify */
+  target: 'submit' | 'final';
+  /** Query-string param name (URLSearchParams key) */
+  queryParam: string;
+  /** Char range within the *decoded* value; [start, end) */
+  start: number;
+  end: number;
+  /** Optional per-patch date format — needed when one param spans heterogeneous
+   *  encodings (e.g. 抖店 begin_date appears as YYYYMMDD in filename and as
+   *  YYYY/MM/DD inside the req_json_str JSON). Falls back to param.type when absent. */
+  type?: ApiParamType;
+}
+
+export interface ApiParam {
+  /** AI-facing name, e.g. "begin_date", "end_date", "date". */
+  name: string;
+  /** Date encoding in body/URL (determines format on injection). */
+  type: ApiParamType;
+  /** Which chain these substitutions apply to. */
+  chainIndex: number;
+  /** RFC 6901 JSON Pointers into submit.bodyText (parsed as JSON). */
+  paths: string[];
+  /** URL-query substring patches (for platforms that embed dates in filenames/URLs). */
+  urlPatches?: UrlPatch[];
+  /**
+   * Default expression. Resolved at run time:
+   *   "yesterday" / "today" / "Nd_ago" → rolling date
+   *   "YYYY-MM-DD" literal → fixed date
+   */
+  default: string;
+  /** Capture-time value, for popup display. */
+  sample: string;
+}
+
 export interface Script {
   id: string;
   name: string;
@@ -103,6 +142,8 @@ export interface Script {
   runs: RunResult[];
   /** v0.2: API chains captured during recording. Used for API replay (Phase 3+). */
   apiChains?: ApiChain[];
+  /** v0.2 Phase 2: detected date params, exposed to AI via MCP. */
+  apiParams?: ApiParam[];
 }
 
 export const MAX_RUN_HISTORY = 10;
