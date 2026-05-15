@@ -599,14 +599,25 @@ function ApiCallRow({ label, req, highlight }: { label: string; req: CapturedReq
   } catch {
     path = req.url.slice(0, 100);
   }
+  const hasBody = !!req.bodyText || !!req.bodyFormData;
   return (
     <div className={`text-xxs ${highlight ? 'text-neutral-800' : 'text-neutral-600'}`}>
-      <span className="font-mono">{label}</span>{' '}
-      <span className="inline-block px-1 rounded bg-neutral-200 text-neutral-700 font-mono">{req.method}</span>{' '}
-      <span className="text-neutral-500">{host}</span>
-      <span className="font-mono break-all">{path}</span>
-      {req.responseContentType && (
-        <span className="ml-1 text-neutral-400">[{req.responseContentType.split(';')[0]}]</span>
+      <div>
+        <span className="font-mono">{label}</span>{' '}
+        <span className="inline-block px-1 rounded bg-neutral-200 text-neutral-700 font-mono">{req.method}</span>{' '}
+        <span className="text-neutral-500">{host}</span>
+        <span className="font-mono break-all">{path}</span>
+        {req.responseContentType && (
+          <span className="ml-1 text-neutral-400">[{req.responseContentType.split(';')[0]}]</span>
+        )}
+      </div>
+      {hasBody && (
+        <details className="mt-1 ml-3">
+          <summary className="text-neutral-500 cursor-pointer select-none">body</summary>
+          <pre className="font-mono text-xxs bg-neutral-50 border border-neutral-200 p-1 rounded mt-1 break-all whitespace-pre-wrap overflow-auto max-h-40">
+            {req.bodyText ?? JSON.stringify(req.bodyFormData, null, 2)}
+          </pre>
+        </details>
       )}
     </div>
   );
