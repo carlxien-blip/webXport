@@ -14,8 +14,9 @@ import type { ApiChain } from '../shared/types';
 
 export interface ApiReplayResult {
   ok: boolean;
-  /** base64 编码的文件内容（成功时） */
-  base64?: string;
+  /** 最终下载 URL（成功时）。由 background 用 chrome.downloads.download() 拉取，
+   *  绕开 tab 里 fetch 的 CORS（阿里 OSS 等不给 sycm.taobao.com 开 CORS 的场景必须走这条）。 */
+  url?: string;
   /** 用于推断 chrome.downloads filename 的提示（成功时） */
   suggestedFilename?: string;
   error?: string;
@@ -42,19 +43,19 @@ export async function replayApiChain(tabId: number, chain: ApiChain): Promise<Ap
       return { ok: false, error: 'executeScript returned 0 frames' };
     }
     const first = injection[0];
-    const result = first.result as { base64?: string; error?: string; debug?: string[] } | undefined;
+    const result = first.result as { url?: string; error?: string; debug?: string[] } | undefined;
     if (result?.debug?.length) {
       console.log('[api-replay] in-tab debug breadcrumbs:');
       for (const line of result.debug) console.log('   →', line);
     }
     if (!result) return { ok: false, error: 'executeScript returned no result' };
     if (result.error) return { ok: false, error: result.error };
-    if (!result.base64) return { ok: false, error: 'no base64 in result' };
+    if (!result.url) return { ok: false, error: 'no url in result' };
 
-    console.log('[api-replay] got base64 length=', result.base64.length);
+    console.log('[api-replay] got final url:', result.url.slice(0, 120));
     return {
       ok: true,
-      base64: result.base64,
+      url: result.url,
       suggestedFilename: chain.downloadFilename || 'export.xlsx',
     };
   } catch (e) {
@@ -70,7 +71,7 @@ export async function replayApiChain(tabId: number, chain: ApiChain): Promise<Ap
 //  - 返回值结构必须是 plain object（被 JSON 序列化回来）
 // ─────────────────────────────────────────────────────────────────────
 
-function inTabReplay(chain: ApiChain): Promise<{ base64?: string; error?: string; debug?: string[] }> {
+function inTabReplay(chain: ApiChain): Promise<{ url?: string; error?: string; debug?: string[] }> {
   return (async () => {
     const debug: string[] = [];
     debug.push('entered ISOLATED world, chain has submit=' + !!chain.submit + ', polls=' + chain.polls.length + ', final=' + !!chain.final);
@@ -82,17 +83,6 @@ function inTabReplay(chain: ApiChain): Promise<{ base64?: string; error?: string
     }
 
     try {
-      async function blobToB64(blob: Blob): Promise<string> {
-        const buf = await blob.arrayBuffer();
-        const bytes = new Uint8Array(buf);
-        let binary = '';
-        const chunk = 8192;
-        for (let i = 0; i < bytes.length; i += chunk) {
-          binary += String.fromCharCode.apply(null, Array.from(bytes.slice(i, i + chunk)));
-        }
-        return btoa(binary);
-      }
-
       // 浏览器自管的 header（这些 fetch 会拒绝/覆盖；不要重放）
       const SKIP_HEADERS = new Set([
         'cookie', 'user-agent', 'accept-encoding', 'host', 'connection',
@@ -115,30 +105,40 @@ function inTabReplay(chain: ApiChain): Promise<{ base64?: string; error?: string
         return out;
       }
 
-      // ── 单步：直接 fetch final ──
+      // ── 单步：直接交 URL 给 chrome.downloads ──
       if (!chain.submit && chain.polls.length === 0) {
-        debug.push('single-step branch');
-        const final = chain.final;
-        debug.push('fetching final: ' + final.method + ' ' + final.url.slice(0, 100));
-        const resp = await fetch(final.url, {
-          method: final.method,
-          credentials: 'include',
-          headers: buildHeaders(final),
-        });
-        debug.push('final HTTP ' + resp.status);
-        if (!resp.ok) return { error: 'final ' + final.method + ' HTTP ' + resp.status, debug };
-        const blob = await resp.blob();
-        debug.push('blob size=' + blob.size);
-        if (blob.size === 0) return { error: 'final returned empty blob', debug };
-        const b64 = await blobToB64(blob);
-        debug.push('base64 length=' + b64.length);
-        return { base64: b64, debug };
+        debug.push('single-step branch — returning URL for chrome.downloads.download');
+        return { url: chain.final.url, debug };
       }
 
-      // ── 多步：submit → poll → final ──
+      // ── 多步：submit → (optional poll) → final ──
       debug.push('multi-step branch');
       if (!chain.submit) return { error: 'multi-step chain missing submit', debug };
-      if (chain.polls.length === 0) return { error: 'multi-step chain missing poll URL template', debug };
+
+      // findDownloadableUrl: recursively search any JSON for a URL field that
+      // looks like a downloadable file (or an OSS/S3-style signed URL).
+      function findDownloadableUrl(obj: unknown): string | null {
+        if (obj === null || obj === undefined) return null;
+        if (typeof obj === 'string') {
+          if (!/^https?:\/\//.test(obj)) return null;
+          // Direct ext or known CDN host or query containing Signature/Expires
+          if (/\.(xlsx?|csv|pdf|zip|docx?)(\?|$)/i.test(obj)) return obj;
+          if (/\.(oss|cos|s3|cloudfront|qcloud|amazonaws|cdn)\./i.test(obj)) return obj;
+          if (/[?&](Signature|Expires|sign|signature)=/i.test(obj)) return obj;
+          return null;
+        }
+        if (typeof obj !== 'object') return null;
+        const o = obj as Record<string, unknown>;
+        for (const k of ['url', 'download_url', 'downloadUrl', 'file_url', 'fileUrl', 'data_url', 'dataUrl', 'href', 'ossUrl', 'oss_url', 'reportUrl', 'report_url']) {
+          const v = o[k];
+          if (typeof v === 'string' && /^https?:\/\//.test(v)) return v;
+        }
+        for (const v of Object.values(o)) {
+          const found = findDownloadableUrl(v);
+          if (found) return found;
+        }
+        return null;
+      }
 
       // 1. submit
       const submitInit: RequestInit = {
@@ -147,7 +147,6 @@ function inTabReplay(chain: ApiChain): Promise<{ base64?: string; error?: string
       };
       const headers = buildHeaders(chain.submit);
       if (chain.submit.bodyText) {
-        // 如果没显式 Content-Type，根据 body 形态推测
         if (!headers['Content-Type'] && !headers['content-type']) {
           const trimmed = chain.submit.bodyText.trim();
           headers['Content-Type'] = trimmed.startsWith('{') || trimmed.startsWith('[')
@@ -172,138 +171,287 @@ function inTabReplay(chain: ApiChain): Promise<{ base64?: string; error?: string
       const submitData = await submitResp.json();
       debug.push('submit body: ' + JSON.stringify(submitData).slice(0, 200));
 
-      // 2. 提取 task_id（递归搜常见字段名或形状像 task_id 的字符串）
-      function findTaskId(obj: unknown): string | null {
-        if (obj === null || obj === undefined) return null;
-        if (typeof obj === 'string') {
-          if (/^[0-9a-fA-F]{16,40}$/.test(obj)) return obj;
+      // 2. Try direct URL extraction from submit response (生意参谋: submit returns OSS URL inline)
+      let finalUrl: string | null = findDownloadableUrl(submitData);
+      if (finalUrl) {
+        debug.push('found download URL directly in submit response, skipping poll');
+      }
+
+      // 3. If submit didn't yield a URL and we have a poll template, poll until ready
+      //    Handles two patterns:
+      //      - per-task (小红书千帆): poll URL has task_id, response is single task's status
+      //      - list (生意参谋):      poll URL is list endpoint, response has all tasks
+      if (!finalUrl && chain.polls.length > 0) {
+        // Two-pass: pass 1 = explicit keys deeply; pass 2 = standalone hex (fallback).
+        // Otherwise a top-level `traceId` (hex) would shadow a deeper `data.id`.
+        function findTaskId(obj: unknown): string | null {
+          const fromKeys = findByKeys(obj);
+          if (fromKeys) return fromKeys;
+          return findHexString(obj);
+        }
+        function findByKeys(obj: unknown): string | null {
+          if (obj === null || obj === undefined) return null;
+          if (typeof obj !== 'object') return null;
+          const o = obj as Record<string, unknown>;
+          for (const k of [
+            'task_id', 'taskId', 'taskID', 'taskCode',
+            'job_id', 'jobId', 'jobID',
+            'report_id', 'reportId', 'reportID',
+            'export_id', 'exportId', 'exportID',
+            'request_id', 'requestId',
+            'id',
+          ]) {
+            const v = o[k];
+            if (typeof v === 'string' && v.length > 0) return v;
+            if (typeof v === 'number' && Number.isInteger(v) && v > 100000) return String(v);
+          }
+          for (const v of Object.values(o)) {
+            const found = findByKeys(v);
+            if (found) return found;
+          }
           return null;
         }
-        if (typeof obj !== 'object') return null;
-        const o = obj as Record<string, unknown>;
-        for (const k of ['task_id', 'taskId', 'taskID', 'job_id', 'jobId', 'jobID', 'taskCode', 'request_id', 'requestId']) {
-          const v = o[k];
-          if (typeof v === 'string' && v.length > 0) return v;
+        function findHexString(obj: unknown): string | null {
+          if (typeof obj === 'string') {
+            if (/^[0-9a-fA-F]{16,40}$/.test(obj)) return obj;
+            return null;
+          }
+          if (obj === null || typeof obj !== 'object') return null;
+          for (const v of Object.values(obj as Record<string, unknown>)) {
+            const found = findHexString(v);
+            if (found) return found;
+          }
+          return null;
         }
-        for (const v of Object.values(o)) {
-          const found = findTaskId(v);
-          if (found) return found;
+
+        /** True iff obj contains an array of ≥2 objects each with an id-like field.
+         *  This is the structural signature of a list/multi-task response.
+         *  A per-task response (single object with url/status) returns false. */
+        function isListyResponse(obj: unknown): boolean {
+          if (!obj || typeof obj !== 'object') return false;
+          if (Array.isArray(obj)) {
+            if (obj.length < 2) return false;
+            let withId = 0;
+            for (const item of obj) {
+              if (item && typeof item === 'object') {
+                const rec = item as Record<string, unknown>;
+                for (const k of ['id', 'task_id', 'taskId', 'report_id', 'reportId', 'job_id', 'jobId', 'export_id', 'exportId']) {
+                  if (rec[k] !== undefined) { withId++; break; }
+                }
+              }
+            }
+            return withId >= 2;
+          }
+          for (const v of Object.values(obj as Record<string, unknown>)) {
+            if (isListyResponse(v)) return true;
+          }
+          return false;
         }
-        return null;
-      }
 
-      const taskId = findTaskId(submitData);
-      if (!taskId) {
-        return { error: 'no task_id in submit response: ' + JSON.stringify(submitData).slice(0, 240), debug };
-      }
-      debug.push('task_id=' + taskId);
+        /** Find downloadable URL in the subtree that contains our task_id.
+         *  Returns null if subtree found but no URL yet (task still processing),
+         *  OR if task_id not present anywhere in obj. */
+        function findUrlForTask(obj: unknown, taskId: string): { found: boolean; url: string | null } {
+          function objMentionsTaskId(o: unknown): boolean {
+            if (!o || typeof o !== 'object') return false;
+            const rec = o as Record<string, unknown>;
+            for (const v of Object.values(rec)) {
+              if (v === taskId) return true;
+              if (typeof v === 'number' && String(v) === taskId) return true;
+            }
+            return false;
+          }
+          function searchSubtree(o: unknown): { found: boolean; url: string | null } {
+            if (!o || typeof o !== 'object') return { found: false, url: null };
+            if (objMentionsTaskId(o)) {
+              const u = findDownloadableUrl(o);
+              return { found: true, url: u };
+            }
+            const entries = Array.isArray(o) ? o : Object.values(o as Record<string, unknown>);
+            for (const v of entries) {
+              const r = searchSubtree(v);
+              if (r.found) return r;
+            }
+            return { found: false, url: null };
+          }
+          return searchSubtree(obj);
+        }
 
-      // 3. 构建 poll URL：替换原 task_id 参数的值
-      const pollUrlTemplate = chain.polls[0].url;
-      let pollUrl: string;
-      try {
-        const u = new URL(pollUrlTemplate);
-        // 通常 task_id 在 query string，找到第一个 task_id-like 参数替换
-        for (const key of ['task_id', 'taskId', 'taskID', 'job_id', 'jobId']) {
-          if (u.searchParams.has(key)) {
-            u.searchParams.set(key, taskId);
+        const taskId = findTaskId(submitData);
+        if (taskId) debug.push('task_id=' + taskId);
+        else debug.push('no task_id detected — will poll as-is and accept any URL in response');
+
+        // Pick the most likely "returns the URL" poll: prefer paths containing
+        // url / query / download; fall back to latest recorded poll.
+        function pickPollTemplate(polls: typeof chain.polls): { url: string; req: typeof polls[0] } {
+          for (const p of polls) {
+            try {
+              const path = new URL(p.url).pathname.toLowerCase();
+              if (/url\b|query|getdownload|fetchurl|geturl/i.test(path)) {
+                return { url: p.url, req: p };
+              }
+            } catch {}
+          }
+          const last = polls[polls.length - 1];
+          return { url: last.url, req: last };
+        }
+        const picked = pickPollTemplate(chain.polls);
+        const pollUrlTemplate = picked.url;
+        const pollReq = picked.req;
+        debug.push('picked poll template: ' + pollUrlTemplate.slice(0, 100));
+
+        // Substitute task_id into URL query if a known param name is present
+        let pollUrl = pollUrlTemplate;
+        if (taskId) {
+          try {
+            const u = new URL(pollUrlTemplate);
+            for (const key of [
+              'task_id', 'taskId', 'taskID',
+              'job_id', 'jobId', 'jobID',
+              'report_id', 'reportId', 'reportID',
+              'export_id', 'exportId', 'exportID',
+              'id',
+            ]) {
+              if (u.searchParams.has(key)) {
+                u.searchParams.set(key, taskId);
+                debug.push('substituted ' + key + '=' + taskId + ' in poll URL');
+                break;
+              }
+            }
+            pollUrl = u.toString();
+          } catch {
+            // not a parseable URL — leave alone
+          }
+        }
+        debug.push('poll URL: ' + pollUrl.slice(0, 100));
+
+        // Fire all non-loop captured polls once as "side-effect triggers".
+        // Some platforms (生意参谋) require explicit GET .../download.json?id=N to
+        // actually kick off file generation; without it, the polled URL endpoint
+        // returns 500 because the task was created but never enqueued for processing.
+        const seenSidekickUrls = new Set<string>([pollUrl]);
+        function substituteIdIn(urlStr: string): string {
+          if (!taskId) return urlStr;
+          try {
+            const u = new URL(urlStr);
+            for (const key of [
+              'task_id', 'taskId', 'taskID',
+              'job_id', 'jobId', 'jobID',
+              'report_id', 'reportId', 'reportID',
+              'export_id', 'exportId', 'exportID',
+              'id',
+            ]) {
+              if (u.searchParams.has(key)) {
+                u.searchParams.set(key, taskId);
+                break;
+              }
+            }
+            return u.toString();
+          } catch {
+            return urlStr;
+          }
+        }
+        for (const sp of chain.polls) {
+          if (sp === pollReq) continue;
+          const subUrl = substituteIdIn(sp.url);
+          if (seenSidekickUrls.has(subUrl)) continue;
+          seenSidekickUrls.add(subUrl);
+          try {
+            const r = await fetch(subUrl, { credentials: 'include', headers: buildHeaders(sp) });
+            debug.push('sidekick ' + subUrl.slice(0, 70) + ' → HTTP ' + r.status);
+          } catch (e) {
+            debug.push('sidekick err: ' + ((e as Error)?.message || String(e)));
+          }
+        }
+
+        const maxAttempts = 40;
+        const pollIntervalMs = 1500;
+        const maxConsecutive4xx = 5;
+        const pollHeaders = buildHeaders(pollReq);
+        let lastPollSnippet = '';
+        let consecutive4xx = 0;
+        for (let i = 0; i < maxAttempts; i++) {
+          if (isAborted()) return { error: 'aborted by user', debug };
+          await new Promise(r => setTimeout(r, pollIntervalMs));
+          if (isAborted()) return { error: 'aborted by user', debug };
+          let pollResp: Response;
+          try {
+            pollResp = await fetch(pollUrl, { credentials: 'include', headers: pollHeaders });
+          } catch (e) {
+            lastPollSnippet = 'fetch err: ' + (e as Error).message;
+            continue;
+          }
+          if (pollResp.status >= 400 && pollResp.status < 500) {
+            consecutive4xx++;
+            lastPollSnippet = 'HTTP ' + pollResp.status;
+            if (consecutive4xx >= maxConsecutive4xx) {
+              return { error: 'poll auth failed (' + consecutive4xx + ' consecutive ' + pollResp.status + 's)', debug };
+            }
+            continue;
+          }
+          consecutive4xx = 0;
+          if (!pollResp.ok) {
+            lastPollSnippet = 'HTTP ' + pollResp.status;
+            continue;
+          }
+          let pollData: unknown;
+          try {
+            pollData = await pollResp.json();
+          } catch {
+            lastPollSnippet = 'non-JSON response';
+            continue;
+          }
+
+          // task-aware URL extraction
+          //
+          // Two response shapes to distinguish:
+          //   - list (multi-task): array of objects each with id-like field → must
+          //     match our task_id to avoid downloading some OTHER task's file
+          //   - per-task (single object): take any URL in response — it's ours
+          //
+          // Bad heuristic (replaced): "any 6+ digit number elsewhere = list" → false
+          // positive on OSS URLs (Expires=1778..., enterpriseId=2220..., file hashes).
+          let url: string | null = null;
+          if (taskId) {
+            if (isListyResponse(pollData)) {
+              const r = findUrlForTask(pollData, taskId);
+              if (r.found) url = r.url;
+              // else: our task not yet in list (still running) → wait
+            } else {
+              // Per-task response: any URL is ours
+              url = findDownloadableUrl(pollData);
+            }
+          } else {
+            url = findDownloadableUrl(pollData);
+          }
+
+          if (url) {
+            finalUrl = url;
+            debug.push('poll #' + (i + 1) + ' got url');
             break;
           }
+          lastPollSnippet = JSON.stringify(pollData).slice(0, 500);
         }
-        pollUrl = u.toString();
-      } catch {
-        // fallback: 用 regex 替换
-        pollUrl = pollUrlTemplate.replace(/task_id=[^&]+/i, 'task_id=' + taskId);
-      }
 
-      // 4. poll until 出现可下载 URL
-      function findDownloadableUrl(obj: unknown): string | null {
-        if (obj === null || obj === undefined) return null;
-        if (typeof obj === 'string') {
-          if (/^https?:\/\//.test(obj) && /\.(xlsx?|csv|pdf|zip|docx?)(\?|$)/i.test(obj)) return obj;
-          return null;
+        if (!finalUrl) {
+          return { error: 'poll exhausted (last response: ' + lastPollSnippet + ')', debug };
         }
-        if (typeof obj !== 'object') return null;
-        const o = obj as Record<string, unknown>;
-        for (const k of ['url', 'download_url', 'downloadUrl', 'file_url', 'fileUrl', 'data_url', 'dataUrl', 'href']) {
-          const v = o[k];
-          if (typeof v === 'string' && /^https?:\/\//.test(v)) return v;
-        }
-        for (const v of Object.values(o)) {
-          const found = findDownloadableUrl(v);
-          if (found) return found;
-        }
-        return null;
-      }
-
-      const maxAttempts = 40;
-      const pollIntervalMs = 1500;
-      const maxConsecutive4xx = 5; // 连续 5 个 4xx 直接放弃，不傻等
-      const pollHeaders = buildHeaders(chain.polls[0]);
-      let finalUrl: string | null = null;
-      let lastPollSnippet = '';
-      let consecutive4xx = 0;
-      for (let i = 0; i < maxAttempts; i++) {
-        if (isAborted()) return { error: 'aborted by user', debug };
-        await new Promise(r => setTimeout(r, pollIntervalMs));
-        if (isAborted()) return { error: 'aborted by user', debug };
-        let pollResp: Response;
-        try {
-          pollResp = await fetch(pollUrl, { credentials: 'include', headers: pollHeaders });
-        } catch (e) {
-          lastPollSnippet = 'fetch err: ' + (e as Error).message;
-          continue;
-        }
-        if (pollResp.status >= 400 && pollResp.status < 500) {
-          consecutive4xx++;
-          lastPollSnippet = 'HTTP ' + pollResp.status;
-          if (consecutive4xx >= maxConsecutive4xx) {
-            return { error: 'poll auth failed (' + consecutive4xx + ' consecutive ' + pollResp.status + 's)', debug };
-          }
-          continue;
-        }
-        consecutive4xx = 0;
-        if (!pollResp.ok) {
-          lastPollSnippet = 'HTTP ' + pollResp.status;
-          continue;
-        }
-        let pollData: unknown;
-        try {
-          pollData = await pollResp.json();
-        } catch {
-          lastPollSnippet = 'non-JSON response';
-          continue;
-        }
-        const url = findDownloadableUrl(pollData);
-        if (url) {
-          finalUrl = url;
-          debug.push('poll #' + (i + 1) + ' got url');
-          break;
-        }
-        lastPollSnippet = JSON.stringify(pollData).slice(0, 160);
       }
 
       if (!finalUrl) {
-        return { error: 'poll exhausted (last: ' + lastPollSnippet + ')', debug };
+        return {
+          error: 'no download URL: submit response had none AND no poll template recorded. submit body: '
+            + JSON.stringify(submitData).slice(0, 300),
+          debug,
+        };
       }
       debug.push('finalUrl: ' + finalUrl.slice(0, 100));
 
-      // 5. 拉最终文件。CDN（COS / OSS）签名 URL 不需要 cookie 鉴权，强行带 credentials 可能触发 CORS 阻断
+      // 5. 把 URL 交给 background — chrome.downloads.download 不走 tab CORS，
+      //    OSS / CDN / 同源全适用。
       if (isAborted()) return { error: 'aborted by user', debug };
-      const isCdn = /\.(cos|oss|s3|cloudfront|qcloud|amazonaws|cdn)\./i.test(new URL(finalUrl).host);
-      const finalHeaders = isCdn ? {} : buildHeaders(chain.final);
-      const fileResp = await fetch(finalUrl, {
-        credentials: isCdn ? 'omit' : 'include',
-        headers: finalHeaders,
-      });
-      debug.push('final HTTP ' + fileResp.status + ' (cred=' + (isCdn ? 'omit' : 'include') + ')');
-      if (!fileResp.ok) return { error: 'final fetch HTTP ' + fileResp.status, debug };
-      const blob = await fileResp.blob();
-      debug.push('blob size=' + blob.size);
-      if (blob.size === 0) return { error: 'final blob empty', debug };
-      const b64 = await blobToB64(blob);
-      debug.push('base64 length=' + b64.length);
-      return { base64: b64, debug };
+      debug.push('returning final URL for chrome.downloads.download');
+      return { url: finalUrl, debug };
     } catch (e) {
       return { error: 'in-tab replay exception: ' + ((e as Error)?.message || String(e)), debug };
     }

@@ -225,16 +225,17 @@ async function runApiReplay(
     console.log('[api-replay] chain', i + 1, '/', chainsToReplay.length, ':', chain.downloadFilename);
 
     const result = await replayApiChain(tabId, chain);
-    if (!result.ok) {
+    if (!result.ok || !result.url) {
       console.warn('[api-replay] chain', i + 1, 'failed:', result.error);
-      errors.push('chain ' + (i + 1) + ': ' + result.error);
+      errors.push('chain ' + (i + 1) + ': ' + (result.error ?? 'no url'));
       continue;
     }
 
     const filename = result.suggestedFilename ?? 'export-' + Date.now() + '.xlsx';
-    const dataUrl = 'data:application/octet-stream;base64,' + result.base64;
     try {
-      await chrome.downloads.download({ url: dataUrl, filename, conflictAction: 'uniquify' });
+      // chrome.downloads.download uses Chrome's network stack — bypasses tab CORS
+      // (阿里 OSS 等不给 sycm 开 CORS 的 URL 必须走这条；且自动带必要 cookies).
+      await chrome.downloads.download({ url: result.url, filename, conflictAction: 'uniquify' });
       console.log('[api-replay] chain', i + 1, 'queued download:', filename);
     } catch (e) {
       console.warn('[api-replay] chain', i + 1, 'download failed:', (e as Error).message);

@@ -11,7 +11,7 @@ export type { CapturedRequest, ApiChain };
 
 /** key = tabId */
 const capturedByTab = new Map<number, Map<string, CapturedRequest>>();
-const downloadsByTab = new Map<number, Array<{ id: number; filename: string; at: number }>>();
+const downloadsByTab = new Map<number, Array<{ id: number; filename: string; url: string; at: number }>>();
 let listenersInstalled = false;
 
 export function startCapture(tabId: number): void {
@@ -50,6 +50,16 @@ export function stopCapture(tabId: number): { requests: CapturedRequest[]; chain
 
   // 漂亮地打印
   logChains(chains);
+
+  // 诊断：所有 POST URL + body 预览，方便看 submit 长什么样
+  const posts = interesting.filter(r => r.method === 'POST');
+  if (posts.length > 0) {
+    console.log(`[api-capture] ${posts.length} POST(s) seen in this session:`);
+    for (const p of posts) {
+      const body = p.bodyText?.slice(0, 200) ?? '';
+      console.log(`  POST ${p.responseStatus ?? '?'} ${shortUrl(p.url)}${body ? '  body=' + body : ''}`);
+    }
+  }
 
   return { requests, chains };
 }
@@ -133,7 +143,12 @@ function onResponseStarted(details: chrome.webRequest.WebResponseCacheDetails): 
 
 function onDownloadCreated(item: chrome.downloads.DownloadItem): void {
   for (const [, list] of downloadsByTab) {
-    list.push({ id: item.id, filename: basenameOf(item.filename) || '?', at: Date.now() });
+    list.push({
+      id: item.id,
+      filename: basenameOf(item.filename) || '?',
+      url: item.url || '',
+      at: Date.now(),
+    });
   }
 }
 
@@ -247,10 +262,14 @@ const FINAL_URL_HINTS = [
   /generate[_-]?report/i,
 ];
 
-/** URL 看着像 submit / start task */
+/** URL 看着像 submit / start task.
+ *  Boundary after keyword: end of string, non-letter (e.g. `.` `_` `-` `/`),
+ *  or uppercase letter (camelCase like `createReport`). Avoids matching
+ *  things like `/recreated` or `/createdAt`. */
 const SUBMIT_URL_PATTERNS = [
-  /\/(submit|start|create|export|generate|trigger)(\/|$|\?)/i,
-  /\/task\/?(submit|start|create)?$/i,
+  /\/(submit|start|create|export|generate|trigger)(?:[A-Z]|[^A-Za-z]|$)/,
+  /\/(Submit|Start|Create|Export|Generate|Trigger)(?:[A-Z]|[^A-Za-z]|$)/,
+  /\/task\/(submit|start|create|Submit|Start|Create)?$/,
 ];
 
 /** URL 看着像 poll / status check */
@@ -261,26 +280,39 @@ const POLL_URL_PATTERNS = [
 ];
 
 function detectChain(
-  download: { id: number; filename: string; at: number },
+  download: { id: number; filename: string; url: string; at: number },
   reqs: CapturedRequest[]
 ): ApiChain | null {
-  if (reqs.length === 0) return null;
+  if (reqs.length === 0 && !download.url) return null;
 
-  // 1. 找 final：最后一个看着像 binary download 的请求
+  // 1. 找 final：最后一个看着像 binary download 的请求；找不到就用 chrome.downloads URL 合成
+  //    (跨域 OSS / S3 下载常常 webRequest 拿不到完整 response header → isLikelyFinal 漏识)
   const finals = reqs.filter(isLikelyFinal);
-  if (finals.length === 0) {
+  const reasons: string[] = [];
+  let final: CapturedRequest;
+  if (finals.length > 0) {
+    final = finals[finals.length - 1];
+    reasons.push(`final: ${final.method} ${shortUrl(final.url)} [${final.responseContentType ?? '?'}]`);
+  } else if (download.url) {
+    final = {
+      requestId: 'synthesized-from-download',
+      url: download.url,
+      method: 'GET',
+      type: 'other',
+      startedAt: download.at,
+      responseStatus: 200,
+    };
+    reasons.push(`final (synthesized from chrome.downloads URL): GET ${shortUrl(download.url)}`);
+  } else {
     console.warn(
       '[api-capture] download #' + download.id + ' (' + download.filename + ')',
-      '— no plausible final request found in window'
+      '— no plausible final request and no download URL'
     );
     return null;
   }
-  const final = finals[finals.length - 1];
-  const reasons: string[] = [];
-  reasons.push(`final: ${final.method} ${shortUrl(final.url)} [${final.responseContentType ?? '?'}]`);
 
-  // 2. 找 polls：final 之前的 GET，URL 含 task_id 或 status/detail pattern
-  const polls = reqs
+  // 2. 找 polls：final 之前的 GET，URL 含 task_id 或 status/detail pattern (strict)
+  let polls = reqs
     .filter(r => r.requestId !== final.requestId)
     .filter(r => r.startedAt < final.startedAt)
     .filter(r => r.method === 'GET')
@@ -304,6 +336,16 @@ function detectChain(
     reasons.push(`submit: POST ${shortUrl(submit.url)}`);
   }
 
+  // 2b. 如果 strict 没 polls，但有 submit：用宽容启发——同目录 + 同 host 的 GET 当作候选
+  //     覆盖"list-style" poll 模式（生意参谋: /fetchData/createReport.json submit →
+  //     /fetchData/listReport.json poll，response 是任务列表，我们 replay 时按 task_id 找）
+  if (polls.length === 0 && submit) {
+    polls = lenientPollCandidates(reqs, submit, final);
+    if (polls.length > 0) {
+      reasons.push(`polls: ${polls.length} GET(s) on submit-sibling path (lenient)`);
+    }
+  }
+
   // 4. 信心评分
   let confidence: 'high' | 'medium' | 'low';
   if (submit && polls.length > 0) confidence = 'high'; // 完整三段
@@ -320,6 +362,47 @@ function detectChain(
     confidence,
     reasons,
   };
+}
+
+/** 宽容 poll 检测：submit 与 final 之间，同 host + 同目录 + JSON 响应的 GET。
+ *  用于"list-style"轮询模式：submit /xxx/create → poll /xxx/list → 列表里按 task_id 找。
+ *  本身没法判定哪些是必要的、哪些是噪音，由 replay 阶段轮询时尝试解析。 */
+function lenientPollCandidates(
+  reqs: CapturedRequest[],
+  submit: CapturedRequest,
+  final: CapturedRequest
+): CapturedRequest[] {
+  let submitHost: string, submitDir: string;
+  try {
+    const u = new URL(submit.url);
+    submitHost = u.host;
+    const parts = u.pathname.split('/');
+    parts.pop();
+    submitDir = parts.join('/') + '/';
+  } catch {
+    return [];
+  }
+
+  return reqs
+    .filter(r => r.requestId !== final.requestId && r.requestId !== submit.requestId)
+    .filter(r => r.method === 'GET')
+    .filter(r => r.startedAt >= submit.startedAt && r.startedAt <= final.startedAt)
+    .filter(r => {
+      const ct = (r.responseContentType ?? '').toLowerCase();
+      // Allow JSON or unknown CT; reject obvious non-JSON (html/css/etc)
+      if (!ct) return true;
+      if (ct.includes('json')) return true;
+      return false;
+    })
+    .filter(r => {
+      try {
+        const u = new URL(r.url);
+        return u.host === submitHost && u.pathname.startsWith(submitDir);
+      } catch {
+        return false;
+      }
+    })
+    .sort((a, b) => a.startedAt - b.startedAt);
 }
 
 function isLikelyFinal(r: CapturedRequest): boolean {
