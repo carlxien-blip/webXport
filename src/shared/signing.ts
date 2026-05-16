@@ -25,3 +25,41 @@ export function hasRequestBoundSignHeaders(req: CapturedRequest | undefined): bo
   if (!req?.requestHeaders) return false;
   return req.requestHeaders.some(h => REQUEST_BOUND_SIGN_HEADERS.includes(h.name.toLowerCase()));
 }
+
+// ─────────────────────────────────────────────────────────────────────
+// 字节系（抖店罗盘 / 抖音 / 巨量百应 / 千川）
+//
+// bdms (ByteDance Mobile Security) wraps window.fetch + XHR.open in the page,
+// auto-injecting a_bogus / msToken / verifyFp / fp into outgoing URLs.
+// To replay: strip the captured (stale) values, MAIN-world fetch the clean URL,
+// let bdms re-add fresh values for the (post-param-substitution) URL.
+// ─────────────────────────────────────────────────────────────────────
+
+/** Hosts where bdms is loaded and wraps fetch. */
+const BYTEDANCE_SIGNED_HOST_RE = /(?:^|\.)(jinritemai|douyin|bytedance|toutiao)\.com$/i;
+
+/** URL query parameters bdms generates per-request. We strip these so bdms
+ *  re-computes them for the substituted URL. */
+export const BYTEDANCE_SIGN_QUERY_PARAMS = [
+  'a_bogus', 'msToken', 'verifyFp', 'fp', '_lid',
+];
+
+export function isBytedanceSignedUrl(url: string | undefined): boolean {
+  if (!url) return false;
+  try {
+    return BYTEDANCE_SIGNED_HOST_RE.test(new URL(url).host);
+  } catch {
+    return false;
+  }
+}
+
+/** Returns true iff URL's query string includes any of bdms's signature params. */
+export function hasBytedanceSignQueryParams(url: string | undefined): boolean {
+  if (!url) return false;
+  try {
+    const params = new URL(url).searchParams;
+    return BYTEDANCE_SIGN_QUERY_PARAMS.some(p => params.has(p));
+  } catch {
+    return false;
+  }
+}

@@ -1,5 +1,5 @@
 import type { Script, ApiChain } from '../shared/types';
-import { REQUEST_BOUND_SIGN_HEADERS } from '../shared/signing';
+import { REQUEST_BOUND_SIGN_HEADERS, isBytedanceSignedUrl, hasBytedanceSignQueryParams } from '../shared/signing';
 
 export type DiagnosisLevel = 'success' | 'warning' | 'error';
 
@@ -56,7 +56,16 @@ export function diagnoseScript(script: Script): Diagnosis {
   }
 
   // Signature detection
-  const signWarnings = detectSignatures(script.apiChains);
+  //   - bdms-handled chains (字节系 single-step): positive note, no warning
+  //   - everything else: warn (script will likely fail on next-day replay)
+  const bdmsHandled = script.apiChains.filter(c =>
+    !c.submit && c.final && isBytedanceSignedUrl(c.final.url) && hasBytedanceSignQueryParams(c.final.url)
+  );
+  if (bdmsHandled.length > 0) {
+    bullets.push('✓ 字节系签名（a_bogus / msToken）通过 bdms 自动刷新');
+  }
+  const remainingChains = script.apiChains.filter(c => !bdmsHandled.includes(c));
+  const signWarnings = detectSignatures(remainingChains);
   if (signWarnings.length > 0) {
     for (const w of signWarnings) bullets.push(`⚠️ ${w}`);
     if (level === 'success') level = 'warning';

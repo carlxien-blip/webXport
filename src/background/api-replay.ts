@@ -11,6 +11,7 @@
 // 失败语义：返回 { ok: false, error }；调用方（runner）不做 click fallback，直接报错。
 
 import type { ApiChain } from '../shared/types';
+import { BYTEDANCE_SIGN_QUERY_PARAMS, isBytedanceSignedUrl } from '../shared/signing';
 
 export interface ApiReplayResult {
   ok: boolean;
@@ -31,6 +32,15 @@ export interface ApiReplayResult {
  */
 export async function replayApiChain(tabId: number, chain: ApiChain): Promise<ApiReplayResult> {
   console.log('[api-replay] replayApiChain enter tab=', tabId, 'chain has submit/polls/final:', !!chain.submit, chain.polls.length, !!chain.final);
+
+  // 字节系（抖店罗盘 等）走 MAIN world：bdms 在页面里包了 window.fetch，
+  // 自动给 URL 加 a_bogus / msToken。我们剥掉录制时的旧值，让 bdms 为
+  // 替换过日期的新 URL 重新签。多步链路暂不支持（现实例都是 sync GET）。
+  if (!chain.submit && chain.final && isBytedanceSignedUrl(chain.final.url)) {
+    console.log('[api-replay] bytedance single-step → MAIN-world fetch via bdms');
+    return replayBytedanceMainWorldFetch(tabId, chain);
+  }
+
   try {
     console.log('[api-replay] calling chrome.scripting.executeScript (ISOLATED world)...');
     // ISOLATED：默认世界，有 chrome.* API，对 fetch+credentials 足够。
@@ -526,6 +536,96 @@ function inTabReplay(chain: ApiChain): Promise<{ url?: string; base64?: string; 
       return { url: finalUrl, debug };
     } catch (e) {
       return { error: 'in-tab replay exception: ' + ((e as Error)?.message || String(e)), debug };
+    }
+  })();
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// 字节系 MAIN-world fetch path
+//
+// bdms wraps window.fetch on page load. We strip stale signing params from
+// the captured URL (a_bogus / msToken / verifyFp / fp / _lid), then fetch
+// the clean URL in MAIN world. bdms intercepts and re-signs with fresh
+// values bound to whatever date / params we just substituted in.
+// ─────────────────────────────────────────────────────────────────────
+
+async function replayBytedanceMainWorldFetch(
+  tabId: number,
+  chain: ApiChain
+): Promise<ApiReplayResult> {
+  if (!chain.final?.url) return { ok: false, error: 'bytedance replay: missing final url' };
+
+  const u = new URL(chain.final.url);
+  for (const p of BYTEDANCE_SIGN_QUERY_PARAMS) u.searchParams.delete(p);
+  const cleanUrl = u.toString();
+  console.log('[api-replay] bdms clean URL (signing params stripped):', cleanUrl.slice(0, 200));
+
+  // bdms loads early but single-spa / lazy-route apps can show 'complete' before
+  // it wraps fetch. Retry up to ~5s; if it's still native, server will reject.
+  for (let attempt = 0; attempt < 10; attempt++) {
+    try {
+      const injection = await chrome.scripting.executeScript({
+        target: { tabId },
+        world: 'MAIN',
+        func: bytedanceFetchInMain,
+        args: [cleanUrl],
+      });
+      if (injection.length === 0) return { ok: false, error: 'executeScript returned 0 frames' };
+      const result = injection[0].result as
+        | { base64?: string; error?: string; bdmsLoaded?: boolean }
+        | undefined;
+      if (!result) return { ok: false, error: 'MAIN-world fetch returned no result' };
+      if (result.bdmsLoaded === false) {
+        console.log('[api-replay] bdms not yet wrapping fetch, retry', attempt + 1);
+        await new Promise(r => setTimeout(r, 500));
+        continue;
+      }
+      if (result.error) return { ok: false, error: result.error };
+      if (!result.base64) return { ok: false, error: 'no base64 in MAIN-world result' };
+      return {
+        ok: true,
+        base64: result.base64,
+        suggestedFilename: chain.downloadFilename || 'export.xlsx',
+      };
+    } catch (e) {
+      return { ok: false, error: 'MAIN-world fetch threw: ' + (e as Error).message };
+    }
+  }
+  return { ok: false, error: 'bdms never wrapped fetch (10×500ms retries)' };
+}
+
+// Runs in MAIN world. Cannot use TS types or closure vars.
+function bytedanceFetchInMain(url: string): Promise<{ base64?: string; error?: string; bdmsLoaded?: boolean }> {
+  return (async () => {
+    // If fetch is still native, bdms hasn't installed its wrapper yet —
+    // signal caller to retry. (Empirically bdms.init runs in the first few
+    // hundred ms after document load.)
+    if (/\[native code\]/.test(fetch.toString())) {
+      return { bdmsLoaded: false };
+    }
+    try {
+      const resp = await fetch(url, { credentials: 'include' });
+      if (!resp.ok) return { error: 'HTTP ' + resp.status };
+      const blob = await resp.blob();
+      if (blob.size === 0) return { error: 'empty blob from server' };
+      const buf = await blob.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      // xlsx is a ZIP → starts with PK\x03\x04. Bytedance returns content-type
+      // text/plain even for binary xlsx, so the magic-byte check is the only
+      // reliable way to distinguish file vs JSON error page.
+      if (bytes[0] !== 0x50 || bytes[1] !== 0x4B) {
+        let preview = '';
+        try { preview = await blob.text(); } catch {}
+        return { error: 'expected xlsx (PK header) but got non-binary: ' + preview.slice(0, 300) };
+      }
+      let binary = '';
+      const chunk = 8192;
+      for (let i = 0; i < bytes.length; i += chunk) {
+        binary += String.fromCharCode.apply(null, Array.from(bytes.slice(i, i + chunk)));
+      }
+      return { base64: btoa(binary) };
+    } catch (e) {
+      return { error: 'fetch error: ' + ((e as Error)?.message || String(e)) };
     }
   })();
 }
