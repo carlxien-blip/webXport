@@ -223,11 +223,17 @@ function canonicalRoleFromFieldName(fieldName: string): string {
 
   const BEGIN = ['start', 'begin', 'from', 'after', 'since'];
   const END = ['end', 'until', 'before', 'thru'];
+
+  // Match a token if it equals OR starts/ends with a keyword — catches un-separated
+  // forms like `enddate` / `begintime` that snake/camel split wouldn't break.
+  const matchesAny = (token: string, keywords: string[]) =>
+    keywords.some(k => token === k || token.startsWith(k) || token.endsWith(k));
+
   // 'to' is risky (matches `to_address`) — only count it if also a date/time token exists
   const hasDateToken = tokens.some(t => t === 'date' || t === 'time' || t === 'day');
 
-  if (tokens.some(t => BEGIN.includes(t))) return 'begin_date';
-  if (tokens.some(t => END.includes(t))) return 'end_date';
+  if (tokens.some(t => matchesAny(t, BEGIN))) return 'begin_date';
+  if (tokens.some(t => matchesAny(t, END))) return 'end_date';
   if (hasDateToken && tokens.includes('to')) return 'end_date';
   if (tokens.includes('date') || tokens.includes('day')) return 'date';
   return norm;

@@ -1,4 +1,5 @@
 import type { Script, ApiChain } from '../shared/types';
+import { REQUEST_BOUND_SIGN_HEADERS } from '../shared/signing';
 
 export type DiagnosisLevel = 'success' | 'warning' | 'error';
 
@@ -75,14 +76,14 @@ const SIGNATURE_FIELDS_URL = [
   'msToken', 'verifyFp',
   'mtop_sign', 'm_h5_tk', 'm_h5_tk_enc',
 ];
+// Header sign fields = request-bound (handled automatically via _webmsxyw refresh)
+// + session-stable / advisory headers worth warning the user about.
 const SIGNATURE_FIELDS_HEADER = [
-  // ByteDance system
-  'x-bogus', 'a-bogus', 'x-mssdk-info',
-  // Xiaohongshu / 小红书 system — 千帆、电商、ark 都用这套
-  'x-s', 'x-t', 'x-s-common', 'x-mns',
-  // Alibaba / mtop system
+  ...REQUEST_BOUND_SIGN_HEADERS,
+  // Session-stable but signature-related — fine to keep on warning list so user
+  // is aware their script is on a signed platform.
+  'x-s-common', 'x-mns', 'x-mssdk-info',
   'x-mtop-sign', 'mtop_sign',
-  // Generic
   'x-csrf-token', 'x-sign', 'x-signature',
 ];
 

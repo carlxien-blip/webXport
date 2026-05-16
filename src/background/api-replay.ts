@@ -146,8 +146,20 @@ function inTabReplay(chain: ApiChain): Promise<{ url?: string; base64?: string; 
             credentials: 'include',
             headers: buildHeaders(chain.final),
           });
-          debug.push('final HTTP ' + resp.status + ' ct=' + (resp.headers.get('content-type') ?? '?'));
+          const ct = (resp.headers.get('content-type') ?? '').toLowerCase();
+          debug.push('final HTTP ' + resp.status + ' ct=' + (ct || '?'));
           if (!resp.ok) return { error: 'final HTTP ' + resp.status, debug };
+          // Server may return 200 OK + JSON error body (e.g. "-10086 系统内部错误").
+          // Detect non-binary responses upfront so we don't silently save an XLSX
+          // that's actually a JSON error page.
+          if (ct.startsWith('application/json') || ct.startsWith('text/html') || ct.startsWith('text/plain')) {
+            const preview = await resp.text();
+            return {
+              error: 'final returned non-binary content-type "' + ct + '" — server likely rejected signed request: '
+                + preview.slice(0, 300),
+              debug,
+            };
+          }
           const blob = await resp.blob();
           debug.push('blob size=' + blob.size + ' type=' + (blob.type || '?'));
           if (blob.size === 0) return { error: 'final returned empty blob', debug };

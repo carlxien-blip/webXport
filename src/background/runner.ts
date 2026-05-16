@@ -4,6 +4,7 @@ import { recordRunResult } from './storage';
 import { deliverToFrame, resolveFrameId } from './inject';
 import { replayApiChain } from './api-replay';
 import { applyValuesToChains, resolveValues } from './api-params';
+import { hasRequestBoundSignHeaders } from '../shared/signing';
 
 interface ActiveSession {
   scriptId: string;
@@ -210,7 +211,7 @@ async function runApiReplay(
     const chain = chainsToReplay[i];
     for (const slot of ['submit', 'final'] as const) {
       const req = chain[slot];
-      if (!req || !reqNeedsXhsSign(req)) continue;
+      if (!req || !hasRequestBoundSignHeaders(req)) continue;
       const sig = await getXhsSignFromPage(tabId, req.url, req.bodyText ?? '');
       if (sig?.xs && sig?.xt) {
         injectXhsSignHeaders(req, sig);
@@ -444,16 +445,6 @@ function finish(result: RunResult): void {
 // 签名重生成：小红书广告系 (千帆推广 / 聚光 / 千帆广告) 的 _webmsxyw
 // ─────────────────────────────────────────────────────────────────────
 
-/** Recorded request has x-s / x-t headers → it's from a signing platform.
- *  X-S-Common is session-stable (not request-bound) and reused from recording. */
-function reqNeedsXhsSign(req: CapturedRequest): boolean {
-  if (!req.requestHeaders) return false;
-  return req.requestHeaders.some(h => {
-    const n = h.name.toLowerCase();
-    return n === 'x-s' || n === 'x-t';
-  });
-}
-
 interface XhsSig { xs: string; xt: number }
 
 /** Call the page's own window._webmsxyw(url, body) in MAIN world to compute
@@ -512,9 +503,9 @@ async function getXhsSignFromPage(
   return null;
 }
 
-function injectXhsSignHeaders(submit: CapturedRequest, sig: XhsSig): void {
-  if (!submit.requestHeaders) return;
-  for (const h of submit.requestHeaders) {
+function injectXhsSignHeaders(req: CapturedRequest, sig: XhsSig): void {
+  if (!req.requestHeaders) return;
+  for (const h of req.requestHeaders) {
     const n = h.name.toLowerCase();
     if (n === 'x-s') h.value = sig.xs;
     if (n === 'x-t') h.value = String(sig.xt);
