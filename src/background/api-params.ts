@@ -108,13 +108,15 @@ function collectUrlHits(chains: ApiChain[]): Hit[] {
         const matches = findDateSubstrings(v);
         if (matches.length === 0) continue;
 
-        // Pair semantics by count within this single query value:
-        //   2 → first=begin_date, second=end_date
-        //   1 → date
-        //   3+ → date_1, date_2, ...
+        // Role semantics:
+        //   2 dates in ONE value → begin/end pair (抖店 filename "...20260501-20260503...")
+        //   1 date in value → use the query-param-name to pick role
+        //                     (post_begin_time → begin_date, post_end_time → end_date,
+        //                      generic 'date' → date)
+        //   3+ → date_1, date_2, ... (rare)
         const roles =
           matches.length === 2 ? ['begin_date', 'end_date']
-            : matches.length === 1 ? ['date']
+            : matches.length === 1 ? [canonicalRoleFromFieldName(k)]
               : matches.map((_, idx) => `date_${idx + 1}`);
 
         for (let j = 0; j < matches.length; j++) {
@@ -154,10 +156,19 @@ function findDateSubstrings(s: string): SubMatch[] {
     if (!yearOk(m[1])) continue;
     out.push({ start: m.index!, end: m.index! + 10, value: m[0], type: 'date_slash' });
   }
+  // 13-digit Unix ms timestamps, year 2000-2100 range
+  // (must come before 8-digit pass; otherwise the YYYYMMDD inside would shadow.
+  //  Actually 13 != 8 so 8-digit can't claim a 13-digit value; still good to be explicit.)
+  for (const m of s.matchAll(/\d{13}/g)) {
+    const ts = parseInt(m[0], 10);
+    if (ts < 946684800000 || ts > 4102444800000) continue;
+    if (out.some(o => m.index! >= o.start && m.index! < o.end)) continue;
+    out.push({ start: m.index!, end: m.index! + 13, value: m[0], type: 'date_unix_ms' });
+  }
   // 8-digit YYYYMMDD with year sanity check
   for (const m of s.matchAll(/\d{8}/g)) {
     if (!yearOk(m[0].slice(0, 4))) continue;
-    // Skip if this 8-digit run is inside a YYYY-MM-DD or YYYY/MM/DD match we already added
+    // Skip if this 8-digit run is inside a 10/13-digit match we already added
     if (out.some(o => m.index! >= o.start && m.index! < o.end)) continue;
     out.push({ start: m.index!, end: m.index! + 8, value: m[0], type: 'date_yyyymmdd' });
   }
@@ -204,15 +215,22 @@ function groupIntoParams(hits: Hit[]): ApiParam[] {
 }
 
 function canonicalRoleFromFieldName(fieldName: string): string {
-  const n = fieldName.toLowerCase();
-  if (/^(start|begin|from|after|since)/.test(n) || /(start|begin|from|after|since)(date|time|day)?$/.test(n)) {
-    return 'begin_date';
-  }
-  if (/^(end|to|until|before|thru)/.test(n) || /(end|to|until|before|thru)(date|time|day)?$/.test(n)) {
-    return 'end_date';
-  }
-  if (n === 'date' || n === 'day') return 'date';
-  return n.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase();
+  // Tokenize: split camelCase, snake_case, kebab-case → lowercase tokens.
+  // Need this to catch `post_begin_time` / `postBeginTime` etc. where the begin
+  // keyword isn't at the very start or end of the name.
+  const norm = fieldName.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase();
+  const tokens = norm.split(/[_\-\s]+/);
+
+  const BEGIN = ['start', 'begin', 'from', 'after', 'since'];
+  const END = ['end', 'until', 'before', 'thru'];
+  // 'to' is risky (matches `to_address`) — only count it if also a date/time token exists
+  const hasDateToken = tokens.some(t => t === 'date' || t === 'time' || t === 'day');
+
+  if (tokens.some(t => BEGIN.includes(t))) return 'begin_date';
+  if (tokens.some(t => END.includes(t))) return 'end_date';
+  if (hasDateToken && tokens.includes('to')) return 'end_date';
+  if (tokens.includes('date') || tokens.includes('day')) return 'date';
+  return norm;
 }
 
 function orderKey(name: string): string {
@@ -257,6 +275,9 @@ function parseSample(s: string, type: ApiParamType): Date | null {
   if (type === 'date_yyyymmdd' && /^\d{8}$/.test(s)) {
     return new Date(`${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}T00:00:00`);
   }
+  if (type === 'date_unix_ms' && /^\d{13}$/.test(s)) {
+    return new Date(parseInt(s, 10));
+  }
   return null;
 }
 
@@ -293,7 +314,7 @@ function resolveExpression(expr: string): Date {
   return addDays(startOfDay(now), -1);
 }
 
-function formatForType(d: Date, type: ApiParamType): string {
+function formatForType(d: Date, type: ApiParamType, sample?: string): string {
   const yyyy = d.getFullYear();
   const mm = String(d.getMonth() + 1).padStart(2, '0');
   const dd = String(d.getDate()).padStart(2, '0');
@@ -301,6 +322,20 @@ function formatForType(d: Date, type: ApiParamType): string {
     case 'date': return `${yyyy}-${mm}-${dd}`;
     case 'date_slash': return `${yyyy}/${mm}/${dd}`;
     case 'date_yyyymmdd': return `${yyyy}${mm}${dd}`;
+    case 'date_unix_ms': {
+      // Preserve the time-of-day from the recorded sample: begin_time was probably
+      // 00:00:00 of its day, end_time was 23:59:59 — same script, different patches,
+      // different time offsets. Without preserving, both would become midnight.
+      let timeOfDayMs = 0;
+      if (sample && /^\d{13}$/.test(sample)) {
+        const sMs = parseInt(sample, 10);
+        const sDate = new Date(sMs);
+        const sMidnight = new Date(sDate.getFullYear(), sDate.getMonth(), sDate.getDate()).getTime();
+        timeOfDayMs = sMs - sMidnight;
+      }
+      const targetMidnight = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+      return String(targetMidnight + timeOfDayMs);
+    }
   }
 }
 
@@ -333,7 +368,9 @@ export function applyValuesToChains(
   // Shallow copy each chain; mutate copies only.
   const out: ApiChain[] = chains.map(c => ({ ...c, submit: c.submit ? { ...c.submit } : undefined, final: { ...c.final } }));
 
-  // 1. Apply JSON body patches per chain (uses param.type — body sites are uniform per param).
+  // 1. Apply JSON body patches per chain. Format per param.type — if the body
+  //    field was originally YYYYMMDD (e.g. some 小红书 endpoints), we must
+  //    inject YYYYMMDD, not the canonical YYYY-MM-DD that `values` carries.
   const bodyByChain = new Map<number, ApiParam[]>();
   for (const p of params) {
     if (p.paths.length === 0) continue;
@@ -351,8 +388,9 @@ export function applyValuesToChains(
       continue;
     }
     for (const p of ps) {
-      const v = values[p.name];
-      if (v === undefined) continue;
+      if (values[p.name] === undefined) continue;
+      const date = reparseDisplayDate(values[p.name]);
+      const v = formatForType(date, p.type, p.sample);
       for (const ptr of p.paths) setByPointer(body, ptr, v);
     }
     chain.submit = { ...chain.submit, bodyText: JSON.stringify(body) };
@@ -400,7 +438,7 @@ export function applyValuesToChains(
       let next = orig;
       for (const m of ms) {
         const date = reparseDisplayDate(values[m.param.name]);
-        const formatted = formatForType(date, m.patch.type ?? m.param.type);
+        const formatted = formatForType(date, m.patch.type ?? m.param.type, m.param.sample);
         next = next.slice(0, m.patch.start) + formatted + next.slice(m.patch.end);
       }
       url.searchParams.set(qp, next);

@@ -1,4 +1,4 @@
-import type { Script, RunResult } from '../shared/types';
+import type { Script, RunResult, CapturedRequest } from '../shared/types';
 import type { ContentToBackground, RunState } from '../shared/messages';
 import { recordRunResult } from './storage';
 import { deliverToFrame, resolveFrameId } from './inject';
@@ -202,6 +202,25 @@ async function runApiReplay(
   console.log('[api-replay] tab=', tabId, 'chains=', chainsToReplay.length);
   await waitForTabComplete(tabId);
 
+  // For signed platforms (小红书 ad family etc.), recompute x-s/x-t for any
+  // captured request that originally had those headers — covers both:
+  //   - submit POSTs (千帆 / 聚光: signed by page-side _webmsxyw)
+  //   - single-step final GETs (创作者中心: API endpoint that signs every fetch)
+  for (let i = 0; i < chainsToReplay.length; i++) {
+    const chain = chainsToReplay[i];
+    for (const slot of ['submit', 'final'] as const) {
+      const req = chain[slot];
+      if (!req || !reqNeedsXhsSign(req)) continue;
+      const sig = await getXhsSignFromPage(tabId, req.url, req.bodyText ?? '');
+      if (sig?.xs && sig?.xt) {
+        injectXhsSignHeaders(req, sig);
+        console.log('[api-replay] chain', i + 1, slot, 'sign refreshed via _webmsxyw');
+      } else {
+        console.warn('[api-replay] chain', i + 1, slot, 'wanted sign refresh but _webmsxyw unavailable');
+      }
+    }
+  }
+
   // Set up active so downloads.ts archives correctly and getRunState reports it.
   active = {
     scriptId: script.id,
@@ -225,18 +244,22 @@ async function runApiReplay(
     console.log('[api-replay] chain', i + 1, '/', chainsToReplay.length, ':', chain.downloadFilename);
 
     const result = await replayApiChain(tabId, chain);
-    if (!result.ok || !result.url) {
+    if (!result.ok || (!result.url && !result.base64)) {
       console.warn('[api-replay] chain', i + 1, 'failed:', result.error);
-      errors.push('chain ' + (i + 1) + ': ' + (result.error ?? 'no url'));
+      errors.push('chain ' + (i + 1) + ': ' + (result.error ?? 'no url or base64'));
       continue;
     }
 
     const filename = result.suggestedFilename ?? 'export-' + Date.now() + '.xlsx';
+    // Pick the right URL to hand to chrome.downloads:
+    //   - base64 path (小红书 creator center, where sign is in headers): data: URL
+    //   - url path (OSS signed URLs, 抖店 url-signed GET, etc.): direct URL
+    const downloadUrl = result.base64
+      ? 'data:application/octet-stream;base64,' + result.base64
+      : result.url!;
     try {
-      // chrome.downloads.download uses Chrome's network stack — bypasses tab CORS
-      // (阿里 OSS 等不给 sycm 开 CORS 的 URL 必须走这条；且自动带必要 cookies).
-      await chrome.downloads.download({ url: result.url, filename, conflictAction: 'uniquify' });
-      console.log('[api-replay] chain', i + 1, 'queued download:', filename);
+      await chrome.downloads.download({ url: downloadUrl, filename, conflictAction: 'uniquify' });
+      console.log('[api-replay] chain', i + 1, 'queued download:', filename, result.base64 ? '(base64)' : '(url)');
     } catch (e) {
       console.warn('[api-replay] chain', i + 1, 'download failed:', (e as Error).message);
       errors.push('chain ' + (i + 1) + ' save: ' + (e as Error).message);
@@ -415,6 +438,87 @@ function finish(result: RunResult): void {
   if (!active) return;
   cancelDrain();
   active.resolve(result);
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// 签名重生成：小红书广告系 (千帆推广 / 聚光 / 千帆广告) 的 _webmsxyw
+// ─────────────────────────────────────────────────────────────────────
+
+/** Recorded request has x-s / x-t headers → it's from a signing platform.
+ *  X-S-Common is session-stable (not request-bound) and reused from recording. */
+function reqNeedsXhsSign(req: CapturedRequest): boolean {
+  if (!req.requestHeaders) return false;
+  return req.requestHeaders.some(h => {
+    const n = h.name.toLowerCase();
+    return n === 'x-s' || n === 'x-t';
+  });
+}
+
+interface XhsSig { xs: string; xt: number }
+
+/** Call the page's own window._webmsxyw(url, body) in MAIN world to compute
+ *  a fresh X-s + X-t for the (substituted) request. */
+async function getXhsSignFromPage(
+  tabId: number,
+  url: string,
+  bodyText?: string
+): Promise<XhsSig | null> {
+  // _webmsxyw wants the path (and query), not the full URL with host
+  let pathAndQuery: string;
+  try {
+    const u = new URL(url);
+    pathAndQuery = u.pathname + u.search;
+  } catch {
+    pathAndQuery = url;
+  }
+
+  // single-spa apps may lazy-load the signing module after the page reports
+  // 'complete'. Retry generously: 15 × 500ms = 7.5s.
+  let lastStatus = 'never-tried';
+  for (let attempt = 0; attempt < 15; attempt++) {
+    try {
+      const r = await chrome.scripting.executeScript({
+        target: { tabId },
+        world: 'MAIN',
+        func: (u: string, b: string) => {
+          const fn = (window as unknown as { _webmsxyw?: (u: string, b: string) => unknown })._webmsxyw;
+          if (typeof fn !== 'function') return { unavailable: true };
+          try {
+            const out = fn(u, b) as Record<string, unknown> | undefined;
+            if (!out) return { empty: true };
+            const xs = out['X-s'] ?? out['x-s'];
+            const xt = out['X-t'] ?? out['x-t'];
+            return { xs, xt };
+          } catch (e) {
+            return { error: (e as Error).message };
+          }
+        },
+        args: [pathAndQuery, bodyText ?? ''],
+      });
+      const res = r[0]?.result as { unavailable?: boolean; xs?: string; xt?: number; error?: string; empty?: boolean } | undefined;
+      if (res?.xs && typeof res.xt === 'number') {
+        return { xs: res.xs, xt: res.xt };
+      }
+      if (res?.unavailable) lastStatus = 'unavailable';
+      else if (res?.empty) lastStatus = 'empty';
+      else if (res?.error) lastStatus = 'error: ' + res.error;
+      else lastStatus = 'unknown';
+    } catch (e) {
+      lastStatus = 'executeScript err: ' + ((e as Error)?.message ?? String(e));
+    }
+    await new Promise(r => setTimeout(r, 500));
+  }
+  console.warn('[api-replay] xhs sign retry exhausted, last status:', lastStatus);
+  return null;
+}
+
+function injectXhsSignHeaders(submit: CapturedRequest, sig: XhsSig): void {
+  if (!submit.requestHeaders) return;
+  for (const h of submit.requestHeaders) {
+    const n = h.name.toLowerCase();
+    if (n === 'x-s') h.value = sig.xs;
+    if (n === 'x-t') h.value = String(sig.xt);
+  }
 }
 
 async function openOrFocusTab(url: string): Promise<chrome.tabs.Tab> {

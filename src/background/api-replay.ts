@@ -14,9 +14,12 @@ import type { ApiChain } from '../shared/types';
 
 export interface ApiReplayResult {
   ok: boolean;
-  /** 最终下载 URL（成功时）。由 background 用 chrome.downloads.download() 拉取，
-   *  绕开 tab 里 fetch 的 CORS（阿里 OSS 等不给 sycm.taobao.com 开 CORS 的场景必须走这条）。 */
+  /** 最终下载 URL（绝大多数情况）。由 background 用 chrome.downloads.download() 拉，
+   *  绕开 tab 里 fetch 的 CORS（阿里 OSS 等签名 URL 必须走这条）。 */
   url?: string;
+  /** base64 文件内容（小红书创作者中心等"sign 在 headers 里的 API GET"必须走这条——
+   *  chrome.downloads 不传我们注入的 x-s 头，所以只能 tab 里 fetch 拿 blob 转 base64）。 */
+  base64?: string;
   /** 用于推断 chrome.downloads filename 的提示（成功时） */
   suggestedFilename?: string;
   error?: string;
@@ -43,19 +46,21 @@ export async function replayApiChain(tabId: number, chain: ApiChain): Promise<Ap
       return { ok: false, error: 'executeScript returned 0 frames' };
     }
     const first = injection[0];
-    const result = first.result as { url?: string; error?: string; debug?: string[] } | undefined;
+    const result = first.result as { url?: string; base64?: string; error?: string; debug?: string[] } | undefined;
     if (result?.debug?.length) {
       console.log('[api-replay] in-tab debug breadcrumbs:');
       for (const line of result.debug) console.log('   →', line);
     }
     if (!result) return { ok: false, error: 'executeScript returned no result' };
     if (result.error) return { ok: false, error: result.error };
-    if (!result.url) return { ok: false, error: 'no url in result' };
+    if (!result.url && !result.base64) return { ok: false, error: 'no url or base64 in result' };
 
-    console.log('[api-replay] got final url:', result.url.slice(0, 120));
+    if (result.url) console.log('[api-replay] got final url:', result.url.slice(0, 120));
+    if (result.base64) console.log('[api-replay] got final blob, base64 length=', result.base64.length);
     return {
       ok: true,
       url: result.url,
+      base64: result.base64,
       suggestedFilename: chain.downloadFilename || 'export.xlsx',
     };
   } catch (e) {
@@ -71,7 +76,7 @@ export async function replayApiChain(tabId: number, chain: ApiChain): Promise<Ap
 //  - 返回值结构必须是 plain object（被 JSON 序列化回来）
 // ─────────────────────────────────────────────────────────────────────
 
-function inTabReplay(chain: ApiChain): Promise<{ url?: string; error?: string; debug?: string[] }> {
+function inTabReplay(chain: ApiChain): Promise<{ url?: string; base64?: string; error?: string; debug?: string[] }> {
   return (async () => {
     const debug: string[] = [];
     debug.push('entered ISOLATED world, chain has submit=' + !!chain.submit + ', polls=' + chain.polls.length + ', final=' + !!chain.final);
@@ -80,6 +85,25 @@ function inTabReplay(chain: ApiChain): Promise<{ url?: string; error?: string; d
 
     function isAborted(): boolean {
       return !!(window as unknown as { __webxport_api_abort?: boolean }).__webxport_api_abort;
+    }
+
+    // True if the request's recorded headers include x-s / x-t.
+    // Those platforms (小红书) sign every fetch; chrome.downloads bypasses headers,
+    // so for these we must fetch in-tab with the (pre-refreshed) signed headers.
+    function reqSignedByHeaders(req: { requestHeaders?: Array<{ name: string }> } | undefined): boolean {
+      if (!req?.requestHeaders) return false;
+      return req.requestHeaders.some(h => /^x-s$|^x-t$/i.test(h.name));
+    }
+
+    async function blobToB64(blob: Blob): Promise<string> {
+      const buf = await blob.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      let binary = '';
+      const chunk = 8192;
+      for (let i = 0; i < bytes.length; i += chunk) {
+        binary += String.fromCharCode.apply(null, Array.from(bytes.slice(i, i + chunk)));
+      }
+      return btoa(binary);
     }
 
     try {
@@ -105,9 +129,33 @@ function inTabReplay(chain: ApiChain): Promise<{ url?: string; error?: string; d
         return out;
       }
 
-      // ── 单步：直接交 URL 给 chrome.downloads ──
-      if (!chain.submit && chain.polls.length === 0) {
-        debug.push('single-step branch — returning URL for chrome.downloads.download');
+      // ── 单步：没 submit 的链路 ──
+      //
+      // 即使 chain.polls.length > 0 也走这条——「polls 但没 submit」往往是录制时
+      // 某些 GET 偶然 URL 含 `id=` / `/status` 被 POLL_URL_PATTERNS 误判为 poll。
+      // 没 submit 就没"等待任务完成"的语义，那些 GET 不需要重放。
+      if (!chain.submit) {
+        debug.push('single-step branch (no submit; ' + chain.polls.length + ' false-positive polls ignored)');
+
+        // sign 在 headers 里的 GET（小红书创作者中心 datacenter API）→ 必须 in-tab fetch
+        // 才能把我们注入的 x-s/x-t 带上；不然 chrome.downloads 不传 headers 服务器返错误页。
+        if (reqSignedByHeaders(chain.final)) {
+          debug.push('final has signed headers → fetching in-tab with fresh sign');
+          const resp = await fetch(chain.final.url, {
+            method: chain.final.method || 'GET',
+            credentials: 'include',
+            headers: buildHeaders(chain.final),
+          });
+          debug.push('final HTTP ' + resp.status + ' ct=' + (resp.headers.get('content-type') ?? '?'));
+          if (!resp.ok) return { error: 'final HTTP ' + resp.status, debug };
+          const blob = await resp.blob();
+          debug.push('blob size=' + blob.size + ' type=' + (blob.type || '?'));
+          if (blob.size === 0) return { error: 'final returned empty blob', debug };
+          const b64 = await blobToB64(blob);
+          return { base64: b64, debug };
+        }
+
+        // 默认：URL 直接交 chrome.downloads（OSS 签名 URL / 抖店 url-signed GET）
         return { url: chain.final.url, debug };
       }
 
@@ -189,25 +237,37 @@ function inTabReplay(chain: ApiChain): Promise<{ url?: string; error?: string; d
           if (fromKeys) return fromKeys;
           return findHexString(obj);
         }
+        // Candidate-priority-first: search the WHOLE tree for the highest-priority
+        // key before considering the next one. Otherwise a deeper `requestId`
+        // would win over a nearby `taskId` just because of recursion order
+        // (千帆 submit returns both — taskId is the right one).
         function findByKeys(obj: unknown): string | null {
-          if (obj === null || obj === undefined) return null;
-          if (typeof obj !== 'object') return null;
-          const o = obj as Record<string, unknown>;
-          for (const k of [
+          const PRIORITY = [
             'task_id', 'taskId', 'taskID', 'taskCode',
             'job_id', 'jobId', 'jobID',
             'report_id', 'reportId', 'reportID',
             'export_id', 'exportId', 'exportID',
             'request_id', 'requestId',
             'id',
-          ]) {
-            const v = o[k];
-            if (typeof v === 'string' && v.length > 0) return v;
-            if (typeof v === 'number' && Number.isInteger(v) && v > 100000) return String(v);
+          ];
+          function searchKey(o: unknown, key: string): string | null {
+            const stack: unknown[] = [o];
+            while (stack.length) {
+              const cur = stack.shift();
+              if (!cur || typeof cur !== 'object') continue;
+              const rec = cur as Record<string, unknown>;
+              if (key in rec) {
+                const v = rec[key];
+                if (typeof v === 'string' && v.length > 0) return v;
+                if (typeof v === 'number' && Number.isInteger(v) && v > 100000) return String(v);
+              }
+              for (const v of Object.values(rec)) stack.push(v);
+            }
+            return null;
           }
-          for (const v of Object.values(o)) {
-            const found = findByKeys(v);
-            if (found) return found;
+          for (const k of PRIORITY) {
+            const v = searchKey(obj, k);
+            if (v) return v;
           }
           return null;
         }

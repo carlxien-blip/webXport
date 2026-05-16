@@ -32,7 +32,7 @@ export function initDownloads(): void {
     const seq = session.downloadedFiles.length;
     const suffix = seq > 0 ? `_${seq + 1}` : '';
     const newBase = `${sub}_${date}${suffix}${ext}`;
-    const filename = `${ROOT_FOLDER}/${sub}/${date}/${newBase}`;
+    const filename = `${ROOT_FOLDER}/${sub}/${newBase}`;
     console.log('[webxport] redirecting download to:', filename);
     suggest({ filename, conflictAction: 'uniquify' });
     noteDownload(filename);

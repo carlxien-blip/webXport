@@ -91,7 +91,7 @@ export interface ApiChain {
 }
 
 /** v0.2 Phase 2: parameter exposed to AI / scheduler for date substitution. */
-export type ApiParamType = 'date' | 'date_slash' | 'date_yyyymmdd';
+export type ApiParamType = 'date' | 'date_slash' | 'date_yyyymmdd' | 'date_unix_ms';
 
 /** Patch a fixed char range inside a URL query-value (e.g. 8-digit date in filename). */
 export interface UrlPatch {

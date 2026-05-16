@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { Script, RunResult, ApiChain, ApiParam, CapturedRequest } from '../shared/types';
+import { diagnoseScript } from './diagnose';
 import type { RunState, LicenseStatusWire } from '../shared/messages';
 import {
   listScripts,
@@ -437,6 +438,8 @@ function DetailView({
         <div className="text-xs text-neutral-500 break-all">{script.targetUrl}</div>
       </div>
 
+      <DiagnosisCard script={script} />
+
       <div className="text-sm flex flex-col gap-2">
         <label className="flex items-center gap-2">
           <span className="w-20 text-neutral-500">每天</span>
@@ -464,7 +467,7 @@ function DetailView({
           />
         </label>
         <div className="text-xs text-neutral-400 ml-22">
-          下载到 Downloads/webxport/{folder || '(待填)'}/{'{日期}'}/...
+          下载到 Downloads/webxport/{folder || '(待填)'}/{folder || '(待填)'}_{'{日期}'}.xlsx
         </div>
       </div>
 
@@ -578,6 +581,24 @@ function RunHistoryRow({ run }: { run: RunResult }) {
 
 function pad2(n: number): string {
   return n.toString().padStart(2, '0');
+}
+
+function DiagnosisCard({ script }: { script: Script }) {
+  const d = diagnoseScript(script);
+  const cls =
+    d.level === 'success' ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+      : d.level === 'warning' ? 'bg-amber-50 border-amber-300 text-amber-900'
+        : 'bg-red-50 border-red-300 text-red-900';
+  return (
+    <div className={`border rounded p-3 flex flex-col gap-1 ${cls}`}>
+      <div className="font-medium text-sm">{d.title}</div>
+      {d.bullets.length > 0 && (
+        <ul className="text-xs flex flex-col gap-1 mt-1">
+          {d.bullets.map((b, i) => <li key={i}>{b}</li>)}
+        </ul>
+      )}
+    </div>
+  );
 }
 
 function ApiParamRow({ param }: { param: ApiParam }) {
