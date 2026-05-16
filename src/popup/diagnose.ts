@@ -1,5 +1,9 @@
-import type { Script, ApiChain } from '../shared/types';
-import { REQUEST_BOUND_SIGN_HEADERS, isBytedanceSignedUrl, hasBytedanceSignQueryParams } from '../shared/signing';
+import type { Script, ApiChain, CapturedRequest } from '../shared/types';
+import {
+  hasRequestBoundSignHeaders,
+  isBytedanceSignedUrl,
+  hasBytedanceSignQueryParams,
+} from '../shared/signing';
 
 export type DiagnosisLevel = 'success' | 'warning' | 'error';
 
@@ -56,15 +60,24 @@ export function diagnoseScript(script: Script): Diagnosis {
   }
 
   // Signature detection
-  //   - bdms-handled chains (字节系 single-step): positive note, no warning
-  //   - everything else: warn (script will likely fail on next-day replay)
+  //   - chains we auto-refresh per replay (xhs _webmsxyw, 字节系 bdms): positive note
+  //   - everything else (unhandled signature fields): warn
+  const xhsHandled = script.apiChains.filter(c => {
+    const reqs = [c.submit, c.final, ...c.polls].filter(Boolean) as CapturedRequest[];
+    return reqs.some(r => hasRequestBoundSignHeaders(r));
+  });
+  if (xhsHandled.length > 0) {
+    bullets.push('✓ 小红书签名（x-s / x-t）通过 _webmsxyw 自动刷新');
+  }
   const bdmsHandled = script.apiChains.filter(c =>
     !c.submit && c.final && isBytedanceSignedUrl(c.final.url) && hasBytedanceSignQueryParams(c.final.url)
   );
   if (bdmsHandled.length > 0) {
     bullets.push('✓ 字节系签名（a_bogus / msToken）通过 bdms 自动刷新');
   }
-  const remainingChains = script.apiChains.filter(c => !bdmsHandled.includes(c));
+  const remainingChains = script.apiChains.filter(c =>
+    !xhsHandled.includes(c) && !bdmsHandled.includes(c)
+  );
   const signWarnings = detectSignatures(remainingChains);
   if (signWarnings.length > 0) {
     for (const w of signWarnings) bullets.push(`⚠️ ${w}`);
@@ -79,19 +92,14 @@ export function diagnoseScript(script: Script): Diagnosis {
   return { level, title, bullets };
 }
 
+// Signature fields detectSignatures warns about. xhs (_webmsxyw) and 字节系 (bdms)
+// chains are filtered out before reaching this function, so their fields don't
+// appear here — only fields from platforms we DON'T auto-refresh yet.
 const SIGNATURE_FIELDS_URL = [
-  'a_bogus', 'X-Bogus', 'x-bogus',
   '_signature', 'signature', 'sign',
-  'msToken', 'verifyFp',
   'mtop_sign', 'm_h5_tk', 'm_h5_tk_enc',
 ];
-// Header sign fields = request-bound (handled automatically via _webmsxyw refresh)
-// + session-stable / advisory headers worth warning the user about.
 const SIGNATURE_FIELDS_HEADER = [
-  ...REQUEST_BOUND_SIGN_HEADERS,
-  // Session-stable but signature-related — fine to keep on warning list so user
-  // is aware their script is on a signed platform.
-  'x-s-common', 'x-mns', 'x-mssdk-info',
   'x-mtop-sign', 'mtop_sign',
   'x-csrf-token', 'x-sign', 'x-signature',
 ];
