@@ -44,6 +44,87 @@ function extractExt(name: string): string {
   return i > 0 ? name.slice(i).toLowerCase() : '';
 }
 
+// ─────────────────────────────────────────────────────────────────────
+// 下载完成后的内容校验
+//
+// chrome.downloads.download 的 Promise 在 Chrome 接收下载请求时就 resolve，
+// 不代表服务器实际返回的内容是我们要的（服务器可能 200 OK 返回 XML 错误页，
+// Chrome 按 Content-Type 把扩展名重写成 .xml）。这里在下载真正完成后再
+// 看一眼扩展名 / 大小，区分"真下到 xlsx"和"下到错误页"。
+// ─────────────────────────────────────────────────────────────────────
+
+export interface DownloadValidation {
+  ok: boolean;
+  reason?: string;
+}
+
+/** Hard-error extensions: virtually never legitimate for data exports.
+ *  If server returns text/html or text/xml, Chrome sniffs MIME and saves
+ *  with these extensions even if we suggested .xlsx. */
+const HARD_ERROR_EXTS = new Set(['.xml', '.html', '.htm']);
+/** Binary export formats. If file ends in one of these but is suspiciously
+ *  small (< 1KB), it's almost certainly an error payload masquerading. */
+const BINARY_EXPECTED_EXTS = new Set(['.xlsx', '.xls', '.pdf', '.zip']);
+
+export function waitForDownloadValidation(
+  id: number,
+  expectedExt: string,
+  timeoutMs = 60_000
+): Promise<DownloadValidation> {
+  return new Promise(resolve => {
+    let settled = false;
+    const finish = (v: DownloadValidation) => {
+      if (settled) return;
+      settled = true;
+      chrome.downloads.onChanged.removeListener(handler);
+      clearTimeout(timer);
+      resolve(v);
+    };
+
+    const timer = setTimeout(() => {
+      finish({ ok: false, reason: `下载等待超时（${timeoutMs}ms）` });
+    }, timeoutMs);
+
+    const handler = (delta: chrome.downloads.DownloadDelta) => {
+      if (delta.id !== id || !delta.state) return;
+      const s = delta.state.current;
+      if (s !== 'complete' && s !== 'interrupted') return;
+      chrome.downloads.search({ id }, items => {
+        finish(items[0] ? checkItem(items[0], expectedExt) : { ok: false, reason: '下载完成但 search 找不到记录' });
+      });
+    };
+    chrome.downloads.onChanged.addListener(handler);
+
+    // 可能在我们注册 listener 前下载就已经完成（data: URL 很快），先查一次。
+    chrome.downloads.search({ id }, items => {
+      const item = items[0];
+      if (item && (item.state === 'complete' || item.state === 'interrupted')) {
+        finish(checkItem(item, expectedExt));
+      }
+    });
+  });
+}
+
+function checkItem(item: chrome.downloads.DownloadItem, expectedExt: string): DownloadValidation {
+  if (item.state === 'interrupted') {
+    return { ok: false, reason: `Chrome 中止下载：${item.error || 'unknown'}` };
+  }
+  const actualExt = extractExt(item.filename.split(/[/\\]/).pop() ?? '');
+  if (HARD_ERROR_EXTS.has(actualExt)) {
+    const overrode = expectedExt && expectedExt !== actualExt;
+    return {
+      ok: false,
+      reason: overrode
+        ? `服务器返回 ${actualExt}（期望 ${expectedExt}）——多半是错误页或鉴权失败`
+        : `下载到 ${actualExt} 文件——多半是服务器错误页（录制时可能就已经失败）`,
+    };
+  }
+  if (BINARY_EXPECTED_EXTS.has(expectedExt) && item.fileSize > 0 && item.fileSize < 1000) {
+    return { ok: false, reason: `期望 ${expectedExt} 但文件只有 ${item.fileSize} 字节，多半是错误响应` };
+  }
+  return { ok: true };
+}
+
 function sanitize(name: string): string {
   return name.replace(/[/\\:*?"<>|]/g, '_').trim() || 'unnamed';
 }

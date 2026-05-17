@@ -5,6 +5,7 @@ import { deliverToFrame, resolveFrameId } from './inject';
 import { replayApiChain } from './api-replay';
 import { applyValuesToChains, resolveValues } from './api-params';
 import { hasRequestBoundSignHeaders } from '../shared/signing';
+import { waitForDownloadValidation } from './downloads';
 
 interface ActiveSession {
   scriptId: string;
@@ -239,6 +240,7 @@ async function runApiReplay(
   };
 
   const errors: string[] = [];
+  const pendingValidations: Promise<void>[] = [];
 
   for (let i = 0; i < chainsToReplay.length; i++) {
     const chain = chainsToReplay[i];
@@ -259,16 +261,32 @@ async function runApiReplay(
       ? 'data:application/octet-stream;base64,' + result.base64
       : result.url!;
     try {
-      await chrome.downloads.download({ url: downloadUrl, filename, conflictAction: 'uniquify' });
-      console.log('[api-replay] chain', i + 1, 'queued download:', filename, result.base64 ? '(base64)' : '(url)');
+      const downloadId = await chrome.downloads.download({ url: downloadUrl, filename, conflictAction: 'uniquify' });
+      console.log('[api-replay] chain', i + 1, 'queued download id=', downloadId, filename, result.base64 ? '(base64)' : '(url)');
+      const expectedExt = extractExt(filename);
+      const chainNo = i + 1;
+      pendingValidations.push(
+        waitForDownloadValidation(downloadId, expectedExt).then(v => {
+          if (!v.ok) {
+            console.warn('[api-replay] chain', chainNo, 'download validation failed:', v.reason);
+            errors.push('chain ' + chainNo + ' 下载校验失败：' + v.reason);
+          } else {
+            console.log('[api-replay] chain', chainNo, 'download validated OK');
+          }
+        })
+      );
     } catch (e) {
       console.warn('[api-replay] chain', i + 1, 'download failed:', (e as Error).message);
       errors.push('chain ' + (i + 1) + ' save: ' + (e as Error).message);
     }
   }
 
-  // 让 chrome.downloads.onDeterminingFilename → noteDownload 有时间执行
-  await new Promise(r => setTimeout(r, 500));
+  // Block on every download actually completing + passing content validation —
+  // chrome.downloads.download() resolves at queue time, not after the bytes
+  // arrive. Without this wait, server-error responses (XML/HTML pages saved
+  // as files) would be reported as "success" because we returned before the
+  // bytes landed.
+  await Promise.all(pendingValidations);
 
   return {
     startedAt,
@@ -510,6 +528,11 @@ function injectXhsSignHeaders(req: CapturedRequest, sig: XhsSig): void {
     if (n === 'x-s') h.value = sig.xs;
     if (n === 'x-t') h.value = String(sig.xt);
   }
+}
+
+function extractExt(name: string): string {
+  const i = name.lastIndexOf('.');
+  return i > 0 ? name.slice(i).toLowerCase() : '';
 }
 
 async function openOrFocusTab(url: string): Promise<chrome.tabs.Tab> {
