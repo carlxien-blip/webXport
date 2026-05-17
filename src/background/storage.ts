@@ -47,6 +47,15 @@ export async function upsertScript(script: Script): Promise<void> {
   await writeAll(data);
 }
 
+export async function patchScript(id: string, patch: Partial<Script>): Promise<Script | null> {
+  const data = await readAll();
+  const s = data.scripts.find((s) => s.id === id);
+  if (!s) return null;
+  Object.assign(s, patch, { updatedAt: Date.now() });
+  await writeAll(data);
+  return s;
+}
+
 export async function deleteScript(id: string): Promise<void> {
   const data = await readAll();
   data.scripts = data.scripts.filter((s) => s.id !== id);

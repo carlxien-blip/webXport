@@ -59,6 +59,22 @@ export const TOOLS = [
       required: [],
     },
   },
+  {
+    name: 'set_schedule',
+    description:
+      'Set or clear the daily auto-run time for a recorded script. The script will run once every 24 hours at the local time you specify (HH:mm, 24-hour). Pass timeOfDay = null or omit it to remove the schedule. Returns { name, schedule } where schedule is the normalized "HH:mm" or null if cleared. Use this to let an AI workflow own when data extractions happen (e.g. set "07:30" so a report is ready before the user arrives at their desk).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Script name as returned by list_scripts (exact match).' },
+        timeOfDay: {
+          type: ['string', 'null'],
+          description: 'Local time in "HH:mm" 24-hour format (e.g. "07:30", "23:00"). Null or empty string clears the schedule.',
+        },
+      },
+      required: ['name'],
+    },
+  },
 ];
 
 interface RawScript {
@@ -165,6 +181,11 @@ export async function handleTool(name: string, args: Record<string, unknown>): P
     }
     case 'get_run_status': {
       return await bridge.call('get_run_status', {});
+    }
+    case 'set_schedule': {
+      const scriptName = args.name as string;
+      const rawTime = args.timeOfDay as string | null | undefined;
+      return await bridge.call('set_schedule', { name: scriptName, timeOfDay: rawTime ?? null });
     }
     default:
       throw new Error(`Unknown tool: ${name}`);

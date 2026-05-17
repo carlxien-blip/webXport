@@ -1,5 +1,6 @@
-import { listScripts } from './storage';
+import { listScripts, patchScript } from './storage';
 import { runScript, getRunState } from './runner';
+import { scheduleScript, unscheduleScript } from './scheduler';
 import { isMcpAllowed } from './license';
 import type { Script, RunResult } from '../shared/types';
 
@@ -159,6 +160,8 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
       return await rpcGetRuns(params.name as string | undefined);
     case 'get_run_status':
       return rpcGetRunStatus();
+    case 'set_schedule':
+      return await rpcSetSchedule(params.name as string, params.timeOfDay as string | null | undefined);
     default:
       throw new Error(`未知方法: ${method}`);
   }
@@ -208,4 +211,39 @@ async function rpcGetRuns(name: string | undefined): Promise<unknown> {
 
 function rpcGetRunStatus(): unknown {
   return getRunState();
+}
+
+async function rpcSetSchedule(
+  name: string,
+  timeOfDay: string | null | undefined
+): Promise<{ name: string; schedule: string | null }> {
+  if (!name?.trim()) throw new Error('参数 name 必填');
+
+  const normalized = normalizeTimeOfDay(timeOfDay);
+
+  const all = await listScripts();
+  const target = all.find((s) => s.name === name);
+  if (!target) throw new Error(`脚本不存在：${name}`);
+
+  await patchScript(target.id, { schedule: { timeOfDay: normalized ?? '' } });
+  if (normalized) await scheduleScript(target.id, normalized);
+  else await unscheduleScript(target.id);
+
+  console.log('[webxport mcp] schedule changed via AI:', target.name, '→', normalized ?? '(cleared)');
+  return { name: target.name, schedule: normalized };
+}
+
+function normalizeTimeOfDay(raw: string | null | undefined): string | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw !== 'string') throw new Error('timeOfDay 必须是 "HH:mm" 字符串或 null');
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const m = /^(\d{1,2}):(\d{2})$/.exec(trimmed);
+  if (!m) throw new Error(`timeOfDay 格式应为 "HH:mm"（24 小时制），收到：${raw}`);
+  const hh = Number(m[1]);
+  const mm = Number(m[2]);
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) {
+    throw new Error(`timeOfDay 超出范围：${raw}`);
+  }
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
 }
