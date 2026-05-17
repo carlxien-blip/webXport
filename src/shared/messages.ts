@@ -29,7 +29,9 @@ export type PopupToBackground =
   | { type: 'script/run-state' }
   | { type: 'license/get' }
   | { type: 'license/apply'; license: string }
-  | { type: 'license/clear' };
+  | { type: 'license/clear' }
+  | { type: 'settings/get' }
+  | { type: 'settings/set'; settings: SettingsWire };
 
 export type RunPhase = 'replay' | 'draining';
 
@@ -53,7 +55,12 @@ export type BackgroundToPopup =
   | { type: 'script/list-result'; scripts: Script[] }
   | { type: 'script/get-result'; script: Script | null }
   | { type: 'script/run-state-result'; state: RunState }
-  | { type: 'license/result'; status: LicenseStatusWire };
+  | { type: 'license/result'; status: LicenseStatusWire }
+  | { type: 'settings/result'; settings: SettingsWire };
+
+export interface SettingsWire {
+  reportPlatforms: boolean;
+}
 
 /** Wire format of LicenseStatus (background/license.ts owns the impl). */
 export type LicenseStatusWire =

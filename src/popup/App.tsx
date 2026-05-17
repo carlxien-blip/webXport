@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { Script, RunResult, ApiChain, ApiParam, CapturedRequest } from '../shared/types';
 import { diagnoseScript } from './diagnose';
-import type { RunState, LicenseStatusWire } from '../shared/messages';
+import type { RunState, LicenseStatusWire, SettingsWire } from '../shared/messages';
 import {
   listScripts,
   deleteScript,
@@ -17,6 +17,8 @@ import {
   getLicense,
   applyLicense,
   clearLicense,
+  getSettings,
+  setSettings,
   type RecordingState,
 } from './api';
 
@@ -30,15 +32,19 @@ export function App() {
   const [rec, setRec] = useState<RecordingState>({ recording: false });
   const [run, setRun] = useState<RunState>({ running: false });
   const [license, setLicense] = useState<LicenseStatusWire | null>(null);
+  const [settings, setSettingsState] = useState<SettingsWire | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const refresh = async () => {
     try {
-      const [s, r, rs, lc] = await Promise.all([listScripts(), getRecordingState(), getRunState(), getLicense()]);
+      const [s, r, rs, lc, st] = await Promise.all([
+        listScripts(), getRecordingState(), getRunState(), getLicense(), getSettings(),
+      ]);
       setScripts(s);
       setRec(r);
       setRun(rs);
       setLicense(lc);
+      setSettingsState(st);
     } catch (e) {
       setError((e as Error).message);
     }
@@ -62,6 +68,13 @@ export function App() {
         onClear={async () => {
           const next = await clearLicense();
           setLicense(next);
+        }}
+      />
+      <SettingsBar
+        settings={settings}
+        onChange={async (next) => {
+          const updated = await setSettings(next);
+          setSettingsState(updated);
         }}
       />
       {error && <ErrorBar message={error} onClose={() => setError(null)} />}
@@ -246,6 +259,48 @@ function licenseSummary(status: LicenseStatusWire | null): string {
     case 'expired': return '激活码已过期 — 点开续费';
     case 'invalid': return `激活码失效：${status.reason}`;
   }
+}
+
+function SettingsBar({
+  settings,
+  onChange,
+}: {
+  settings: SettingsWire | null;
+  onChange: (next: SettingsWire) => Promise<void>;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  if (!settings) return null;
+
+  return (
+    <div className="border rounded text-xs bg-neutral-50 text-neutral-600 border-neutral-200">
+      <button
+        onClick={() => setExpanded(!expanded)}
+        className="w-full px-2 py-1 flex items-center gap-2"
+      >
+        <span className="flex-1 text-left">设置</span>
+        <span className="opacity-60">{expanded ? '▾' : '▸'}</span>
+      </button>
+      {expanded && (
+        <div className="px-2 pb-2 flex flex-col gap-2 border-t border-current/20 pt-2">
+          <label className="flex items-start gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={settings.reportPlatforms}
+              onChange={(e) => onChange({ ...settings, reportPlatforms: e.target.checked })}
+              className="mt-0.5"
+            />
+            <span className="flex-1">
+              <span className="font-medium text-neutral-800">上报已跑通的网站域名</span>
+              <span className="block text-neutral-500 mt-0.5">
+                仅上传域名（如 ark.xiaohongshu.com），不传 URL / 数据 / 身份信息。
+                用于 webxport.cn 的「社区跑通」公开列表。
+              </span>
+            </span>
+          </label>
+        </div>
+      )}
+    </div>
+  );
 }
 
 function ErrorBar({ message, onClose }: { message: string; onClose: () => void }) {

@@ -18,6 +18,7 @@ import { initDownloads } from './downloads';
 import { deliverToTab, broadcastStateRefresh } from './inject';
 import { ensureMcpConnected } from './mcp-bridge';
 import { getLicenseStatus, applyLicense, clearPaidLicense } from './license';
+import { readSettings, setReportPlatforms } from './platform-report';
 import { startCapture, stopCapture } from './api-capture';
 import { detectParams } from './api-params';
 
@@ -131,6 +132,11 @@ async function handlePopupMessage(msg: PopupToBackground, _sender: chrome.runtim
     case 'license/clear':
       await clearPaidLicense();
       return { type: 'license/result', status: await getLicenseStatus() };
+    case 'settings/get':
+      return { type: 'settings/result', settings: await readSettings() };
+    case 'settings/set':
+      await setReportPlatforms(msg.settings.reportPlatforms);
+      return { type: 'settings/result', settings: await readSettings() };
   }
 }
 

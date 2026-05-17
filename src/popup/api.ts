@@ -3,6 +3,7 @@ import type {
   BackgroundToPopup,
   RunState,
   LicenseStatusWire,
+  SettingsWire,
 } from '../shared/messages';
 import type { Script } from '../shared/types';
 
@@ -80,4 +81,14 @@ export async function applyLicense(license: string): Promise<LicenseStatusWire> 
 export async function clearLicense(): Promise<LicenseStatusWire> {
   const r = await send<Extract<BackgroundToPopup, { type: 'license/result' }>>({ type: 'license/clear' });
   return r.status;
+}
+
+export async function getSettings(): Promise<SettingsWire> {
+  const r = await send<Extract<BackgroundToPopup, { type: 'settings/result' }>>({ type: 'settings/get' });
+  return r.settings;
+}
+
+export async function setSettings(settings: SettingsWire): Promise<SettingsWire> {
+  const r = await send<Extract<BackgroundToPopup, { type: 'settings/result' }>>({ type: 'settings/set', settings });
+  return r.settings;
 }

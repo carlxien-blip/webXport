@@ -1,4 +1,5 @@
 import type { Script, RunResult, CapturedRequest } from '../shared/types';
+import { reportSuccessfulRun } from './platform-report';
 import type { ContentToBackground, RunState } from '../shared/messages';
 import { recordRunResult } from './storage';
 import { deliverToFrame, resolveFrameId } from './inject';
@@ -127,6 +128,9 @@ export async function runScript(
       result = await runApiReplay(script, startedAt, userParams);
       console.log('[webxport] API replay done:', result.status, result.error ?? '', 'files:', result.downloadedFiles.length);
       await recordRunResult(script.id, result);
+      if (result.status === 'success') {
+        reportSuccessfulRun(script.targetUrl).catch(() => { /* never throw from telemetry */ });
+      }
       return result;
     }
 
@@ -134,6 +138,9 @@ export async function runScript(
     result = await doRun(script, startedAt);
     console.log('[webxport] runScript done:', result.status, result.error ?? '', 'files:', result.downloadedFiles.length);
     await recordRunResult(script.id, result);
+    if (result.status === 'success') {
+      reportSuccessfulRun(script.targetUrl).catch(() => { /* never throw from telemetry */ });
+    }
     return result;
   } catch (e) {
     const result: RunResult = {
