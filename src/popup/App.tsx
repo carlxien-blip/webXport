@@ -157,16 +157,17 @@ function LicenseBar({
   const [err, setErr] = useState<string | null>(null);
 
   const tone = !status ? 'neutral'
-    : status.kind === 'paid' ? 'paid'
-      : status.kind === 'trial' ? 'trial'
+    : status.kind === 'active' ? 'active'
+      : status.kind === 'unactivated' ? 'neutral'
         : 'expired';
 
   const colorMap = {
-    paid: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-    trial: 'bg-blue-50 text-blue-700 border-blue-200',
+    active: 'bg-emerald-50 text-emerald-700 border-emerald-200',
     expired: 'bg-red-50 text-red-700 border-red-200',
     neutral: 'bg-neutral-50 text-neutral-600 border-neutral-200',
   };
+
+  const showClear = status?.kind === 'active' || status?.kind === 'expired' || status?.kind === 'invalid';
 
   return (
     <div className={`border rounded text-xs ${colorMap[tone]}`}>
@@ -179,17 +180,20 @@ function LicenseBar({
       </button>
       {expanded && (
         <div className="px-2 pb-2 flex flex-col gap-2 border-t border-current/20 pt-2">
-          {status?.kind === 'paid' && (
+          {status?.kind === 'active' && status.expiresAt && (
             <div className="text-neutral-700">
-              {status.email} · 到期：{new Date(status.expiresAt).toISOString().slice(0, 10)}
+              到期：{new Date(status.expiresAt).toISOString().slice(0, 10)}
+              {status.stale && '（离线模式，下次联网会重验）'}
             </div>
           )}
-          <textarea
+          {status?.kind === 'invalid' && (
+            <div className="text-red-600">原因：{status.reason}</div>
+          )}
+          <input
             value={input}
-            onChange={(e) => setInput(e.target.value)}
-            placeholder="粘贴 license（base64.base64 格式）"
-            className="font-mono text-xs border rounded p-1 bg-white text-neutral-800 resize-y"
-            rows={2}
+            onChange={(e) => setInput(e.target.value.toUpperCase())}
+            placeholder="XXXX-XXXX-XXXX-XXXX"
+            className="font-mono text-xs border rounded p-1 bg-white text-neutral-800 tracking-wider text-center"
           />
           {err && <div className="text-red-600">{err}</div>}
           <div className="flex gap-1">
@@ -210,9 +214,9 @@ function LicenseBar({
               }}
               className="flex-1 px-2 py-1 rounded bg-blue-600 text-white disabled:bg-neutral-300"
             >
-              {busy ? '校验中…' : '应用 license'}
+              {busy ? '校验中…' : '激活'}
             </button>
-            {status?.kind === 'paid' && (
+            {showClear && (
               <button
                 disabled={busy}
                 onClick={async () => {
@@ -225,11 +229,9 @@ function LicenseBar({
               </button>
             )}
           </div>
-          {status && (status.kind === 'trial' || status.kind === 'trial-expired' || status.kind === 'paid-expired') && (
-            <div className="text-neutral-500">
-              试用结束 / 过期后 MCP 接入会停用（录制 / 重放 / 定时不受影响）。¥30 / 月、¥288 / 年。
-            </div>
-          )}
+          <div className="text-neutral-500">
+            没有激活码？去 <a href="http://39.105.33.77:8080/login" target="_blank" rel="noreferrer" className="underline">webxport.cn</a> 登录后开始 14 天免费试用。
+          </div>
         </div>
       )}
     </div>
@@ -239,10 +241,10 @@ function LicenseBar({
 function licenseSummary(status: LicenseStatusWire | null): string {
   if (!status) return '加载中…';
   switch (status.kind) {
-    case 'trial': return `试用中 · 还有 ${status.daysLeft} 天`;
-    case 'trial-expired': return '试用已结束 — 点开激活付费';
-    case 'paid': return `已激活 · 还有 ${status.daysLeft} 天`;
-    case 'paid-expired': return 'license 已过期 — 点开续费';
+    case 'unactivated': return '未激活 · 点开粘贴激活码';
+    case 'active': return status.expiresAt ? `已激活 · 还有 ${status.daysLeft} 天` : '已激活';
+    case 'expired': return '激活码已过期 — 点开续费';
+    case 'invalid': return `激活码失效：${status.reason}`;
   }
 }
 

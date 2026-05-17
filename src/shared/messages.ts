@@ -57,10 +57,10 @@ export type BackgroundToPopup =
 
 /** Wire format of LicenseStatus (background/license.ts owns the impl). */
 export type LicenseStatusWire =
-  | { kind: 'trial'; daysLeft: number; expiresAt: number }
-  | { kind: 'trial-expired'; trialEndedAt: number }
-  | { kind: 'paid'; email: string; daysLeft: number; expiresAt: number }
-  | { kind: 'paid-expired'; email: string; expiredAt: number };
+  | { kind: 'unactivated' }
+  | { kind: 'active'; tier: string; daysLeft: number; expiresAt: number | null; stale: boolean }
+  | { kind: 'expired'; expiredAt: number | null }
+  | { kind: 'invalid'; reason: string };
 
 export interface StateQueryReply {
   recording: false | { name: string; stepCount: number };
