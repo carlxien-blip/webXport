@@ -216,7 +216,12 @@ function rpcGetRunStatus(): unknown {
 async function rpcSetSchedule(
   name: string,
   timeOfDay: string | null | undefined
-): Promise<{ name: string; schedule: string | null }> {
+): Promise<{
+  name: string;
+  schedule: string | null;
+  timezone: string;
+  nextRunAt: string | null;
+}> {
   if (!name?.trim()) throw new Error('参数 name 必填');
 
   const normalized = normalizeTimeOfDay(timeOfDay);
@@ -229,8 +234,33 @@ async function rpcSetSchedule(
   if (normalized) await scheduleScript(target.id, normalized);
   else await unscheduleScript(target.id);
 
-  console.log('[webxport mcp] schedule changed via AI:', target.name, '→', normalized ?? '(cleared)');
-  return { name: target.name, schedule: normalized };
+  // 返回时区 + 下次执行 UTC 时间戳，让 AI 能够立刻确认理解一致——
+  // 不然 AI 传 "07:30" 时只能猜服务端是按它的本地时还是 UTC 解释
+  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const nextRunAt = normalized ? computeNextRunUtc(normalized) : null;
+
+  console.log(
+    '[webxport mcp] schedule changed via AI:',
+    target.name,
+    '→',
+    normalized ?? '(cleared)',
+    'tz=' + timezone,
+    'nextRun=' + (nextRunAt ?? 'none')
+  );
+  return { name: target.name, schedule: normalized, timezone, nextRunAt };
+}
+
+/** Mirror of scheduler.ts logic: next occurrence of HH:mm in local time, as
+ *  a UTC ISO-8601 string. AI uses this to validate it understood the timezone
+ *  intent correctly. */
+function computeNextRunUtc(timeOfDay: string): string {
+  const [hh, mm] = timeOfDay.split(':').map(Number);
+  const next = new Date();
+  next.setHours(hh, mm, 0, 0);
+  if (next.getTime() <= Date.now()) {
+    next.setDate(next.getDate() + 1);
+  }
+  return next.toISOString();
 }
 
 function normalizeTimeOfDay(raw: string | null | undefined): string | null {

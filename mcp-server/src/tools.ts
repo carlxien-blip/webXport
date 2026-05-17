@@ -62,14 +62,14 @@ export const TOOLS = [
   {
     name: 'set_schedule',
     description:
-      'Set or clear the daily auto-run time for a recorded script. The script will run once every 24 hours at the local time you specify (HH:mm, 24-hour). Pass timeOfDay = null or omit it to remove the schedule. Returns { name, schedule } where schedule is the normalized "HH:mm" or null if cleared. Use this to let an AI workflow own when data extractions happen (e.g. set "07:30" so a report is ready before the user arrives at their desk).',
+      'Set or clear the daily auto-run time for a recorded script. **The time is interpreted in the LOCAL TIMEZONE of the user\'s computer (the one running Chrome), NOT UTC.** If you don\'t know the user\'s timezone, ask them or look at the timezone field in the response of a previous call. Returns { name, schedule, timezone, nextRunAt } — `timezone` is the IANA name resolved on the user\'s machine (e.g. "Asia/Shanghai"); `nextRunAt` is an ISO-8601 UTC timestamp of when the script will next fire, so you can verify your interpretation. Pass timeOfDay = null or omit it to clear. Example use: "set 07:30" so a report is ready before the user arrives at their desk.',
     inputSchema: {
       type: 'object',
       properties: {
         name: { type: 'string', description: 'Script name as returned by list_scripts (exact match).' },
         timeOfDay: {
           type: ['string', 'null'],
-          description: 'Local time in "HH:mm" 24-hour format (e.g. "07:30", "23:00"). Null or empty string clears the schedule.',
+          description: 'Time in "HH:mm" 24-hour format, **interpreted in the user\'s local timezone** (e.g. "07:30", "23:00"). Null or empty string clears the schedule.',
         },
       },
       required: ['name'],
