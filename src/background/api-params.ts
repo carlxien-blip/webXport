@@ -91,6 +91,21 @@ function matchWholeDateString(s: string): ApiParamType | null {
 // URL query 检测（抖店 等把日期编进 filename 的平台）
 // ─────────────────────────────────────────────────────────────────────
 
+/** Query param names whose values look date-like but are part of cloud-storage
+ *  signed URLs (AWS S3 v4, Aliyun OSS, Tencent COS). AI must not substitute
+ *  these — changing them breaks the signature. */
+const SIGNATURE_QUERY_PARAM_NAMES = new Set([
+  // AWS S3 v4
+  'x-amz-credential', 'x-amz-date', 'x-amz-signature',
+  'x-amz-signedheaders', 'x-amz-expires', 'x-amz-algorithm',
+  'x-amz-security-token',
+  // Aliyun OSS
+  'signature', 'expires', 'ossaccesskeyid', 'security-token',
+  // Tencent COS
+  'q-sign-time', 'q-key-time', 'q-signature', 'q-sign-algorithm',
+  'q-ak', 'q-header-list', 'q-url-param-list',
+]);
+
 function collectUrlHits(chains: ApiChain[]): Hit[] {
   const hits: Hit[] = [];
   for (let i = 0; i < chains.length; i++) {
@@ -98,6 +113,10 @@ function collectUrlHits(chains: ApiChain[]): Hit[] {
     for (const target of ['submit', 'final'] as const) {
       const req = chain[target];
       if (!req) continue;
+      // Multi-step: final URL gets replaced by what we extract from poll
+      // response at runtime, so date params we'd detect here would never
+      // actually get substituted — they'd just clutter the UI as phantom params.
+      if (target === 'final' && chain.submit) continue;
       let url: URL;
       try {
         url = new URL(req.url);
@@ -105,6 +124,7 @@ function collectUrlHits(chains: ApiChain[]): Hit[] {
         continue;
       }
       for (const [k, v] of url.searchParams) {
+        if (SIGNATURE_QUERY_PARAM_NAMES.has(k.toLowerCase())) continue;
         const matches = findDateSubstrings(v);
         if (matches.length === 0) continue;
 

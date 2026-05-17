@@ -42,39 +42,46 @@ export function diagnoseScript(script: Script): Diagnosis {
     if (level === 'success') level = 'warning';
   } else {
     const names = script.apiParams.map(p => p.name).join('、');
-    bullets.push(`✓ 检测到 ${script.apiParams.length} 个可调参数：${names}`);
+    bullets.push(`AI 可传入参数：${names}`);
   }
 
-  // Chain confidence
+  // "Polls but no submit" with task_id / /task/ pattern in poll URLs = we
+  // almost certainly missed the submit POST during recording (our URL keyword
+  // regex didn't match the platform's naming). Without submit, api-replay
+  // falls back to chain.final.url which is the recording-day signed download
+  // URL — expired by next call. This is unrecoverable for the current script;
+  // user must re-record. Surface clearly as error, not as warning.
+  const missedSubmit = script.apiChains.filter(c =>
+    !c.submit && c.polls.some(p => /task_id=|\/task\//i.test(p.url))
+  );
+  if (missedSubmit.length > 0) {
+    bullets.push(
+      '⚠️ 录制时漏抓了"创建任务"请求——会用过期的下载链接，必须重录一次'
+    );
+    level = 'error';
+  }
+
+  // Low confidence is actionable (user needs to re-record) — keep warning.
+  // Medium confidence is informational only — drop from default view; the per-chain
+  // confidence pill in "捕获的 API 链路" carries the same info for debugging.
   const lowConf = script.apiChains.filter(c => c.confidence === 'low');
-  const medConf = script.apiChains.filter(c => c.confidence === 'medium');
   if (lowConf.length > 0) {
     bullets.push(
-      `⚠️ ${lowConf.length} 条链路 confidence=low（缺少 submit 或 poll 结构），重放可能不稳`
+      `⚠️ ${lowConf.length} 条下载链路不完整，重放可能不稳——建议重录`
     );
     if (level === 'success') level = 'warning';
-  } else if (medConf.length > 0) {
-    bullets.push(
-      `${medConf.length} 条链路 confidence=medium——单步同步下载或链路推断不完整，多数情况可用`
-    );
   }
 
-  // Signature detection
-  //   - chains we auto-refresh per replay (xhs _webmsxyw, 字节系 bdms): positive note
-  //   - everything else (unhandled signature fields): warn
+  // Signature detection: warn only for platforms we DON'T auto-refresh.
+  // Handled chains (xhs _webmsxyw, 字节系 bdms) stay silent — successful runs
+  // are the user-visible signal that signing works.
   const xhsHandled = script.apiChains.filter(c => {
     const reqs = [c.submit, c.final, ...c.polls].filter(Boolean) as CapturedRequest[];
     return reqs.some(r => hasRequestBoundSignHeaders(r));
   });
-  if (xhsHandled.length > 0) {
-    bullets.push('✓ 小红书签名（x-s / x-t）通过 _webmsxyw 自动刷新');
-  }
   const bdmsHandled = script.apiChains.filter(c =>
     !c.submit && c.final && isBytedanceSignedUrl(c.final.url) && hasBytedanceSignQueryParams(c.final.url)
   );
-  if (bdmsHandled.length > 0) {
-    bullets.push('✓ 字节系签名（a_bogus / msToken）通过 bdms 自动刷新');
-  }
   const remainingChains = script.apiChains.filter(c =>
     !xhsHandled.includes(c) && !bdmsHandled.includes(c)
   );

@@ -602,16 +602,12 @@ function DiagnosisCard({ script }: { script: Script }) {
 }
 
 function ApiParamRow({ param }: { param: ApiParam }) {
-  const sites = param.paths.length + (param.urlPatches?.length ?? 0);
-  const where = param.urlPatches?.length
-    ? param.paths.length ? 'body+URL' : 'URL'
-    : 'body';
   return (
     <div className="border rounded px-2 py-1 flex items-center justify-between gap-2 text-xxs">
       <div className="flex flex-col">
         <span className="font-mono font-medium text-neutral-800">{param.name}</span>
         <span className="text-neutral-400">
-          {param.type} · {sites} 处 ({where}) · 录制值 <span className="font-mono">{param.sample}</span>
+          录制时 <span className="font-mono">{humanizeDateSample(param.sample, param.type)}</span>
         </span>
       </div>
       <div className="font-mono text-neutral-600 whitespace-nowrap">
@@ -619,6 +615,24 @@ function ApiParamRow({ param }: { param: ApiParam }) {
       </div>
     </div>
   );
+}
+
+/** Format a recorded sample (any of our internal date types) as YYYY-MM-DD
+ *  for the param row UI. Falls back to raw value on parse failure. */
+function humanizeDateSample(sample: string, type: ApiParam['type']): string {
+  if (type === 'date' && /^\d{4}-\d{2}-\d{2}$/.test(sample)) return sample;
+  if (type === 'date_slash' && /^\d{4}\/\d{2}\/\d{2}$/.test(sample)) return sample.replace(/\//g, '-');
+  if (type === 'date_yyyymmdd' && /^\d{8}$/.test(sample)) {
+    return `${sample.slice(0, 4)}-${sample.slice(4, 6)}-${sample.slice(6, 8)}`;
+  }
+  if (type === 'date_unix_ms' && /^\d{13}$/.test(sample)) {
+    const d = new Date(parseInt(sample, 10));
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${dd}`;
+  }
+  return sample;
 }
 
 function ApiChainCard({ chain }: { chain: ApiChain }) {

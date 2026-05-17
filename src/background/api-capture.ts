@@ -265,11 +265,14 @@ const FINAL_URL_HINTS = [
 /** URL 看着像 submit / start task.
  *  Boundary after keyword: end of string, non-letter (e.g. `.` `_` `-` `/`),
  *  or uppercase letter (camelCase like `createReport`). Avoids matching
- *  things like `/recreated` or `/createdAt`. */
+ *  things like `/recreated` or `/createdAt`.
+ *
+ *  `commit` 加入是因为小红书广告系（leona）用 `commit_task`，不在传统命名里。
+ *  `enqueue` 是异步任务系统的常见动词。 */
 const SUBMIT_URL_PATTERNS = [
-  /\/(submit|start|create|export|generate|trigger)(?:[A-Z]|[^A-Za-z]|$)/,
-  /\/(Submit|Start|Create|Export|Generate|Trigger)(?:[A-Z]|[^A-Za-z]|$)/,
-  /\/task\/(submit|start|create|Submit|Start|Create)?$/,
+  /\/(submit|start|create|export|generate|trigger|commit|enqueue)(?:[A-Z]|[^A-Za-z]|$)/,
+  /\/(Submit|Start|Create|Export|Generate|Trigger|Commit|Enqueue)(?:[A-Z]|[^A-Za-z]|$)/,
+  /\/task\/(submit|start|create|commit|Submit|Start|Create|Commit)?$/,
 ];
 
 /** URL 看着像 poll / status check */
