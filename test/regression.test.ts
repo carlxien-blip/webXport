@@ -1,0 +1,194 @@
+// 回归测试集 — 锁定今天积累下来的 chain 检测 + 参数检测行为。
+//
+// 加新规则前先 `npm test`；通过后再改。改坏哪条会立刻指出来。
+
+import { describe, it, expect } from 'vitest';
+import { detectChain } from '../src/background/api-capture';
+import { detectParams } from '../src/background/api-params';
+import type { CapturedRequest, ApiChain } from '../src/shared/types';
+
+// ─────────────────────────────────────────────────────────────────────
+// Fixture builder
+// ─────────────────────────────────────────────────────────────────────
+
+interface FakeReqInput {
+  url: string;
+  method?: string;
+  startedAt?: number;
+  bodyText?: string;
+  responseContentType?: string;
+  responseStatus?: number;
+}
+
+let idCounter = 0;
+function req(input: FakeReqInput): CapturedRequest {
+  return {
+    requestId: 'r' + (++idCounter),
+    url: input.url,
+    method: input.method ?? 'GET',
+    type: 'xmlhttprequest',
+    startedAt: input.startedAt ?? Date.now(),
+    bodyText: input.bodyText,
+    responseStatus: input.responseStatus ?? 200,
+    responseContentType: input.responseContentType ?? 'application/json',
+  };
+}
+
+function downloadEvent(filename: string, at: number) {
+  return { id: 1, filename, url: '', at };
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// detectChain — chain classifier
+// ─────────────────────────────────────────────────────────────────────
+
+describe('detectChain', () => {
+  it('万相台 style: cross-subdomain submit → poll → OSS final classifies as high', () => {
+    const t0 = 1_000_000;
+    const submit = req({
+      url: 'https://one.alimama.com/report/createDownLoadTask.json',
+      method: 'POST',
+      startedAt: t0,
+      bodyText: '{"startTime":"2026-05-12","endTime":"2026-05-15"}',
+    });
+    const poll = req({
+      url: 'https://bpcommon.alimama.com/commonapi/report/async/findPage.json?relationType=1',
+      startedAt: t0 + 5000,
+    });
+    const finalBin = req({
+      url: 'https://download.oss-cn.aliyuncs.com/report.zip',
+      startedAt: t0 + 30_000,
+      responseContentType: 'application/zip',
+    });
+    const dl = downloadEvent('report.zip', t0 + 31_000);
+    const chain = detectChain(dl, [submit, poll, finalBin]);
+    expect(chain).not.toBeNull();
+    expect(chain!.submit?.url).toContain('createDownLoadTask');
+    expect(chain!.polls.length).toBeGreaterThan(0);
+    expect(chain!.confidence).toBe('high');
+  });
+
+  it('巨量千川 style: download_id query is recognized as poll, submit without keyword is fallback-matched', () => {
+    const t0 = 2_000_000;
+    const submit = req({
+      url: 'https://qianchuan.jinritemai.com/ad/api/data/v1/common/statQuery',
+      method: 'POST',
+      startedAt: t0,
+      bodyText: '{"start":"2026-05-12 00:00:00","end":"2026-05-15 23:59:59"}',
+    });
+    const poll = req({
+      url: 'https://qianchuan.jinritemai.com/ad/api/data/v1/common/get_download_url?download_id=7641128181893742626',
+      startedAt: t0 + 1000,
+    });
+    const finalBin = req({
+      url: 'https://lf26-stats-sign.oceanengine.com/foo-2026-05-12-2026-05-15-x.xlsx?x-signature=abc',
+      startedAt: t0 + 2000,
+      responseContentType: 'application/octet-stream',
+    });
+    const dl = downloadEvent('foo.xlsx', t0 + 2500);
+    const chain = detectChain(dl, [submit, poll, finalBin]);
+    expect(chain).not.toBeNull();
+    expect(chain!.polls.some(p => p.url.includes('download_id='))).toBe(true);
+    expect(chain!.submit?.url).toContain('statQuery'); // matched via fallback (no submit keyword)
+  });
+
+  it('lenient poll matches across alimama subdomains (one. ↔ bpcommon.)', () => {
+    const t0 = 3_000_000;
+    const submit = req({
+      url: 'https://one.alimama.com/report/createDownLoadTask.json',
+      method: 'POST',
+      startedAt: t0,
+      bodyText: '{}',
+    });
+    // No task_id keyword — would only pass via lenient (same root domain, no dir constraint)
+    const poll = req({
+      url: 'https://bpcommon.alimama.com/api/v2/list',
+      startedAt: t0 + 1000,
+    });
+    const finalBin = req({
+      url: 'https://oss.aliyuncs.com/foo.xlsx',
+      startedAt: t0 + 2000,
+      responseContentType: 'application/octet-stream',
+    });
+    const dl = downloadEvent('foo.xlsx', t0 + 2500);
+    const chain = detectChain(dl, [submit, poll, finalBin]);
+    expect(chain).not.toBeNull();
+    expect(chain!.polls.length).toBeGreaterThan(0);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────
+// detectParams — parameter type detection
+// ─────────────────────────────────────────────────────────────────────
+
+// Build a chain where submit.bodyText is JSON and submit.url has query params —
+// reflects how detectParams looks at both body strings and URL query values.
+function makeChain(opts: { submitUrl: string; bodyText?: string; finalUrl?: string }): ApiChain {
+  const t0 = 100_000;
+  return {
+    downloadId: 1,
+    downloadFilename: 'x.xlsx',
+    submit: req({ url: opts.submitUrl, method: 'POST', startedAt: t0, bodyText: opts.bodyText ?? '{}' }),
+    polls: [],
+    final: req({ url: opts.finalUrl ?? 'https://x.com/file.xlsx', startedAt: t0 + 1000 }),
+    confidence: 'medium',
+    reasons: [],
+  };
+}
+
+describe('detectParams', () => {
+  it('plain YYYY-MM-DD in body detected as date', () => {
+    const ch = makeChain({
+      submitUrl: 'https://x.com/submit',
+      bodyText: '{"begin_date":"2026-05-12","end_date":"2026-05-15"}',
+    });
+    const params = detectParams([ch]);
+    expect(params.length).toBe(2);
+    expect(params.every(p => p.type === 'date')).toBe(true);
+  });
+
+  it('"YYYY-MM-DD HH:MM:SS" detected as date_with_time, time portion preserved in sample (巨量千川)', () => {
+    const ch = makeChain({
+      submitUrl: 'https://x.com/submit',
+      bodyText: '{"start":"2026-05-12 00:00:00","end":"2026-05-15 23:59:59"}',
+    });
+    const params = detectParams([ch]);
+    const begin = params.find(p => p.sample === '2026-05-12 00:00:00');
+    const end = params.find(p => p.sample === '2026-05-15 23:59:59');
+    expect(begin?.type).toBe('date_with_time');
+    expect(end?.type).toBe('date_with_time');
+  });
+
+  it('16-digit ID in URL (巨量千川 aavid) is NOT misclassified as date_unix_ms', () => {
+    // aavid=1816116436012548 (16 digits). The leading 13 digits sit in the
+    // 2027-ms range, so without the lookaround fix this used to slip through.
+    // begin_date=2026-05-12 is the legit date param that SHOULD be picked up.
+    const ch = makeChain({
+      submitUrl: 'https://x.com/submit?aavid=1816116436012548&begin_date=2026-05-12',
+    });
+    const params = detectParams([ch]);
+    const dateParam = params.find(p => p.type === 'date');
+    const tsParam = params.find(p => p.type === 'date_unix_ms');
+    expect(dateParam).toBeTruthy();
+    expect(tsParam).toBeFalsy(); // ← the key regression assertion
+  });
+
+  it('legitimate 13-digit ms timestamp in URL IS detected (创作者中心)', () => {
+    // Standalone 13-digit run, not embedded in longer number
+    const ch = makeChain({
+      submitUrl: 'https://x.com/submit?begin=1778688000000&end=1778947199000',
+    });
+    const params = detectParams([ch]);
+    expect(params.filter(p => p.type === 'date_unix_ms').length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('YYYYMMDD detected as date_yyyymmdd', () => {
+    const ch = makeChain({
+      submitUrl: 'https://x.com/submit',
+      bodyText: '{"begin_date":"20260512","end_date":"20260515"}',
+    });
+    const params = detectParams([ch]);
+    expect(params.length).toBe(2);
+    expect(params.every(p => p.type === 'date_yyyymmdd')).toBe(true);
+  });
+});

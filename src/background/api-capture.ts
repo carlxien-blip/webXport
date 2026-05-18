@@ -290,7 +290,8 @@ const POLL_URL_PATTERNS = [
   /get[_-]?download[_-]?url/i,
 ];
 
-function detectChain(
+/** Exported for regression tests (test/regression.test.ts) — production callers go via stopCapture(). */
+export function detectChain(
   download: { id: number; filename: string; url: string; at: number },
   reqs: CapturedRequest[]
 ): ApiChain | null {
