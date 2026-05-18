@@ -284,8 +284,10 @@ const SUBMIT_URL_PATTERNS = [
 /** URL 看着像 poll / status check */
 const POLL_URL_PATTERNS = [
   /task[_-]?id=/i,
+  /(download|report|export|job|file)[_-]?id=/i,
   /\/task\/(detail|status|progress|result)/i,
   /\/(status|progress|result)(\/|$|\?)/i,
+  /get[_-]?download[_-]?url/i,
 ];
 
 function detectChain(
@@ -334,7 +336,7 @@ function detectChain(
 
   // 3. 找 submit：在最早的 poll（或 final）之前的 POST，URL 含 submit/start/create
   const submitDeadline = polls.length > 0 ? polls[0].startedAt : final.startedAt;
-  const submit = reqs
+  let submit = reqs
     .filter(r => r.requestId !== final.requestId)
     .filter(r => r.startedAt < submitDeadline)
     .filter(r => r.method === 'POST')
@@ -343,6 +345,31 @@ function detectChain(
 
   if (submit) {
     reasons.push(`submit: POST ${shortUrl(submit.url)}`);
+  }
+
+  // 3b. submit 关键词没匹中但已有 poll：取 earliest poll 之前、同 host 的最后一个 POST。
+  //     覆盖巨量千川这种平台——submit endpoint 叫 statQuery/dataAnalysis，不含
+  //     submit/create/export 关键词。Poll URL 仍然走标准 download_id 检测。
+  if (!submit && polls.length > 0) {
+    let pollHost: string;
+    try {
+      pollHost = new URL(polls[0].url).host;
+    } catch {
+      pollHost = '';
+    }
+    if (pollHost) {
+      submit = reqs
+        .filter(r => r.requestId !== final.requestId)
+        .filter(r => r.startedAt < polls[0].startedAt)
+        .filter(r => r.method === 'POST')
+        .filter(r => {
+          try { return new URL(r.url).host === pollHost; } catch { return false; }
+        })
+        .sort((a, b) => b.startedAt - a.startedAt)[0];
+      if (submit) {
+        reasons.push(`submit: POST ${shortUrl(submit.url)} (no keyword, latest POST before poll on same host)`);
+      }
+    }
   }
 
   // 2b. 如果 strict 没 polls，但有 submit：用宽容启发——同目录 + 同 host 的 GET 当作候选

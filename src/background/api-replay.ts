@@ -266,6 +266,7 @@ function inTabReplay(chain: ApiChain): Promise<{ url?: string; base64?: string; 
         function findByKeys(obj: unknown): string | null {
           const PRIORITY = [
             'task_id', 'taskId', 'taskID', 'taskCode',
+            'download_id', 'downloadId', 'downloadID',
             'job_id', 'jobId', 'jobID',
             'report_id', 'reportId', 'reportID',
             'export_id', 'exportId', 'exportID',
@@ -389,6 +390,7 @@ function inTabReplay(chain: ApiChain): Promise<{ url?: string; base64?: string; 
             const u = new URL(pollUrlTemplate);
             for (const key of [
               'task_id', 'taskId', 'taskID',
+              'download_id', 'downloadId', 'downloadID',
               'job_id', 'jobId', 'jobID',
               'report_id', 'reportId', 'reportID',
               'export_id', 'exportId', 'exportID',
@@ -418,6 +420,7 @@ function inTabReplay(chain: ApiChain): Promise<{ url?: string; base64?: string; 
             const u = new URL(urlStr);
             for (const key of [
               'task_id', 'taskId', 'taskID',
+              'download_id', 'downloadId', 'downloadID',
               'job_id', 'jobId', 'jobID',
               'report_id', 'reportId', 'reportID',
               'export_id', 'exportId', 'exportID',
