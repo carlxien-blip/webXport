@@ -84,6 +84,10 @@ function matchWholeDateString(s: string): ApiParamType | null {
   if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return yearOk(s.slice(0, 4)) ? 'date' : null;
   if (/^\d{4}\/\d{2}\/\d{2}$/.test(s)) return yearOk(s.slice(0, 4)) ? 'date_slash' : null;
   if (/^\d{8}$/.test(s)) return yearOk(s.slice(0, 4)) ? 'date_yyyymmdd' : null;
+  // YYYY-MM-DD HH:MM:SS or YYYY-MM-DDTHH:MM:SS — common for "datetime range with
+  // second precision" (巨量千川 statQuery uses this). Time portion is preserved
+  // on substitution so begin stays at 00:00:00 / end stays at 23:59:59.
+  if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}$/.test(s)) return yearOk(s.slice(0, 4)) ? 'date_with_time' : null;
   return null;
 }
 
@@ -305,6 +309,9 @@ function parseSample(s: string, type: ApiParamType): Date | null {
   if (type === 'date_unix_ms' && /^\d{13}$/.test(s)) {
     return new Date(parseInt(s, 10));
   }
+  if (type === 'date_with_time' && /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}$/.test(s)) {
+    return new Date(s.slice(0, 10) + 'T00:00:00');
+  }
   return null;
 }
 
@@ -362,6 +369,17 @@ function formatForType(d: Date, type: ApiParamType, sample?: string): string {
       }
       const targetMidnight = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
       return String(targetMidnight + timeOfDayMs);
+    }
+    case 'date_with_time': {
+      // Preserve the time-of-day suffix from the sample: begin is recorded as
+      // "2026-05-12 00:00:00" (start of day), end as "2026-05-15 23:59:59" (end of
+      // day). Swap only the leading YYYY-MM-DD; keep " HH:MM:SS" or "THH:MM:SS"
+      // verbatim from sample so server's range semantics stay correct.
+      const newDate = `${yyyy}-${mm}-${dd}`;
+      if (sample && /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}$/.test(sample)) {
+        return newDate + sample.slice(10);
+      }
+      return newDate + ' 00:00:00';
     }
   }
 }
