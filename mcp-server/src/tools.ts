@@ -60,6 +60,26 @@ export const TOOLS = [
     },
   },
   {
+    name: 'get_recent_logs',
+    description:
+      'Fetch recent service-worker console logs from the webxport Chrome extension background. Use when a script run fails or behaves unexpectedly — the logs contain api-capture / api-replay debug breadcrumbs that show submit URLs, poll iterations, response snippets, etc. Default returns last 200 entries (newest last). Pass `levels: ["warn","error"]` to filter to problems only.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        limit: {
+          type: 'number',
+          description: 'Max entries to return (default 200, max 500).',
+        },
+        levels: {
+          type: 'array',
+          items: { type: 'string', enum: ['log', 'warn', 'error'] },
+          description: 'Optional: filter to specific log levels. Omit to get all.',
+        },
+      },
+      required: [],
+    },
+  },
+  {
     name: 'update_script_params',
     description:
       'Update the default values of a recorded script\'s date parameters. Use when the stored defaults are stale or wrong — e.g. a freshly recorded script has `default: "yesterday"` but you want it to pull "3d_ago" each day. Pass `params` as { paramName: newDefault } where newDefault is a relative expression ("yesterday", "today", "Nd_ago") or absolute "YYYY-MM-DD". Only the listed params are updated; other params keep their current default. Returns the updated param list.',
@@ -203,6 +223,11 @@ export async function handleTool(name: string, args: Record<string, unknown>): P
       const scriptName = args.name as string;
       const paramOverrides = (args.params as Record<string, string> | undefined) ?? {};
       return await bridge.call('update_script_params', { name: scriptName, params: paramOverrides });
+    }
+    case 'get_recent_logs': {
+      const limit = (args.limit as number | undefined) ?? 200;
+      const levels = args.levels as string[] | undefined;
+      return await bridge.call('get_recent_logs', { limit, levels });
     }
     case 'set_schedule': {
       const scriptName = args.name as string;

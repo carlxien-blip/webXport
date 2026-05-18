@@ -21,9 +21,11 @@ import { getLicenseStatus, applyLicense, clearPaidLicense } from './license';
 import { readSettings, setReportPlatforms } from './platform-report';
 import { startCapture, stopCapture } from './api-capture';
 import { detectParams } from './api-params';
+import { installLogBuffer } from './log-buffer';
 
 const DRAFT_KEY = 'webxport.draft';
 
+installLogBuffer();
 initScheduler();
 initDownloads();
 ensureMcpConnected();

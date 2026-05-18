@@ -2,6 +2,8 @@ import { listScripts, patchScript } from './storage';
 import { runScript, getRunState } from './runner';
 import { scheduleScript, unscheduleScript } from './scheduler';
 import { isMcpAllowed } from './license';
+import { getRecentLogs } from './log-buffer';
+import type { LogEntry } from './log-buffer';
 import type { Script, RunResult } from '../shared/types';
 
 const HOST = '127.0.0.1';
@@ -167,6 +169,11 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
         params.name as string,
         (params.params as Record<string, string> | undefined) ?? {}
       );
+    case 'get_recent_logs':
+      return rpcGetRecentLogs(
+        params.limit as number | undefined,
+        params.levels as LogEntry['level'][] | undefined
+      );
     default:
       throw new Error(`未知方法: ${method}`);
   }
@@ -266,6 +273,20 @@ function computeNextRunUtc(timeOfDay: string): string {
     next.setDate(next.getDate() + 1);
   }
   return next.toISOString();
+}
+
+function rpcGetRecentLogs(
+  limit: number | undefined,
+  levels: LogEntry['level'][] | undefined
+): { entries: { level: string; ts: string; message: string }[] } {
+  const raw = getRecentLogs(limit, levels);
+  return {
+    entries: raw.map(e => ({
+      level: e.level,
+      ts: new Date(e.ts).toISOString(),
+      message: e.message,
+    })),
+  };
 }
 
 async function rpcUpdateScriptParams(
