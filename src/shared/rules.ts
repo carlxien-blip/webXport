@@ -1,0 +1,227 @@
+// 检测规则集中处。v0.2 路线图 #2：把所有"会随新平台扩展"的可调旋钮抽到这里，
+// 后续支持从 webxport.cn/rules.json 拉远程版本，新平台不发版即可适配。
+//
+// 不放在这里的：
+//   - 结构化逻辑（lenient poll 同主域判断、submit fallback "earliest poll 前同
+//     host 最后一个 POST" 等）—— 这些是行为，不是数据，必须随版本发布
+//   - 正则的 lookaround（如 (?<!\d)\d{13}(?!\d)）—— 算法层面已定型，不调
+
+import type { ApiParamType } from './types';
+
+/** Regex stored as a string + flags so it can roundtrip JSON. */
+export interface RegexSpec {
+  p: string;
+  /** Default 'i' (case-insensitive). Pass empty string to opt out. */
+  f?: string;
+}
+
+export interface RuleSet {
+  /** Semver-ish or date-based. Lets us track which rules version produced a chain. */
+  version: string;
+
+  // ── 时间窗口 / 范围 ──────────────────────────────────────────
+  /** Look-back window when correlating download events with API requests. */
+  chainWindowMs: number;
+  /** Year sanity for date detection. */
+  yearMin: number;
+  yearMax: number;
+
+  // ── URL 模式（regex） ────────────────────────────────────────
+  patterns: {
+    /** POST URL 看着像 submit / start task */
+    submitUrl: RegexSpec[];
+    /** GET URL 看着像 poll / status check */
+    pollUrl: RegexSpec[];
+    /** URL 看着像最终下载（响应 CT 不老实时兜底）*/
+    finalUrlHints: RegexSpec[];
+    /** 响应 Content-Type 看着像二进制下载 */
+    binaryContentTypes: RegexSpec[];
+    /** 噪声域名（黑名单） */
+    noiseDomains: RegexSpec[];
+    /** 噪声路径（黑名单） */
+    noisePaths: RegexSpec[];
+    /** 噪声完整 URL（黑名单） */
+    noiseUrls: RegexSpec[];
+    /** pickPollTemplate 偏好的 path 关键词 */
+    preferredPollPaths: RegexSpec[];
+  };
+
+  // ── api-replay 用到的 key 列表 ───────────────────────────────
+  /** findTaskId 搜索顺序（按优先级） */
+  taskIdKeys: string[];
+  /** URL query 中作 task_id 占位的 key 名 */
+  taskIdUrlParamKeys: string[];
+  /** findDownloadableUrl 在 object 里探的 key 名 */
+  downloadableUrlKeys: string[];
+  /** 签名 query 参数（不要被 AI 替换）*/
+  signatureUrlParams: string[];
+
+  // ── api-params 默认参数类型（保留以防后续配置） ───────────────
+  defaultParamType: ApiParamType;
+}
+
+export const DEFAULT_RULES: RuleSet = {
+  version: '2026-05-18.1',
+  chainWindowMs: 600_000,
+  yearMin: 2020,
+  yearMax: 2030,
+
+  patterns: {
+    submitUrl: [
+      { p: '\\/(submit|start|create|export|generate|trigger|commit|enqueue)(?:[A-Z]|[^A-Za-z]|$)', f: '' },
+      { p: '\\/(Submit|Start|Create|Export|Generate|Trigger|Commit|Enqueue)(?:[A-Z]|[^A-Za-z]|$)', f: '' },
+      { p: '\\/task\\/(submit|start|create|commit|Submit|Start|Create|Commit)?$', f: '' },
+    ],
+    pollUrl: [
+      { p: 'task[_-]?id=' },
+      { p: '(download|report|export|job|file)[_-]?id=' },
+      { p: '\\/task\\/(detail|status|progress|result)' },
+      { p: '\\/(status|progress|result)(\\/|$|\\?)' },
+      { p: 'get[_-]?download[_-]?url' },
+    ],
+    finalUrlHints: [
+      { p: '\\.(xlsx?|csv|pdf|zip|docx?)(\\?|$)' },
+      { p: 'download[_-]?file' },
+      { p: 'export[_-]?(file|data|report)' },
+      { p: 'generate[_-]?report' },
+    ],
+    binaryContentTypes: [
+      { p: 'application\\/octet-stream' },
+      { p: 'application\\/vnd\\.openxmlformats' },
+      { p: 'application\\/vnd\\.ms-excel' },
+      { p: 'application\\/zip' },
+      { p: 'application\\/x-zip' },
+      { p: 'application\\/pdf' },
+      { p: 'text\\/csv' },
+    ],
+    noiseDomains: [
+      { p: '^tracker\\.' },
+      { p: '^apm[-.]?fe\\.' },
+      { p: '^apm\\.' },
+      { p: '^mon\\.' },
+      { p: '^mcs\\.' },
+      { p: 'tracker$' },
+      { p: 'telemetry' },
+      { p: 'sentry' },
+      { p: '^lf3-config\\.' },
+      { p: '-config\\.bytetcc\\.' },
+      { p: '^spider-tracker\\.' },
+    ],
+    noisePaths: [
+      { p: '^\\/track(\\/|$)' },
+      { p: '^\\/collect(\\/|$)' },
+      { p: '^\\/event(\\/|$)' },
+      { p: '^\\/pixel(\\/|$)' },
+      { p: '^\\/beacon(\\/|$)' },
+      { p: '^\\/monitor_browser(\\/|$)' },
+    ],
+    noiseUrls: [
+      { p: 'mcs\\.zijieapi\\.com\\/list' },
+      { p: 'mon\\.zijieapi\\.com\\/monitor_browser' },
+      { p: 'lf3-config\\.bytetcc\\.com' },
+      { p: 'apm-fe\\.xiaohongshu\\.com' },
+      { p: 'apm\\.xiaohongshu\\.com' },
+      { p: 'spider-tracker\\.xiaohongshu\\.com' },
+    ],
+    preferredPollPaths: [
+      { p: 'url\\b|query|getdownload|fetchurl|geturl' },
+    ],
+  },
+
+  taskIdKeys: [
+    'task_id', 'taskId', 'taskID', 'taskCode',
+    'download_id', 'downloadId', 'downloadID',
+    'job_id', 'jobId', 'jobID',
+    'report_id', 'reportId', 'reportID',
+    'export_id', 'exportId', 'exportID',
+    'request_id', 'requestId',
+    'id',
+  ],
+  taskIdUrlParamKeys: [
+    'task_id', 'taskId', 'taskID',
+    'download_id', 'downloadId', 'downloadID',
+    'job_id', 'jobId', 'jobID',
+    'report_id', 'reportId', 'reportID',
+    'export_id', 'exportId', 'exportID',
+    'id',
+  ],
+  downloadableUrlKeys: [
+    'url', 'download_url', 'downloadUrl',
+    'file_url', 'fileUrl',
+    'data_url', 'dataUrl',
+    'href',
+    'ossUrl', 'oss_url',
+    'reportUrl', 'report_url',
+  ],
+  signatureUrlParams: [
+    // AWS S3 v4
+    'x-amz-credential', 'x-amz-date', 'x-amz-signature',
+    'x-amz-signedheaders', 'x-amz-expires', 'x-amz-algorithm',
+    'x-amz-security-token',
+    // Aliyun OSS
+    'signature', 'expires', 'ossaccesskeyid', 'security-token',
+    // Tencent COS
+    'q-sign-time', 'q-key-time', 'q-signature', 'q-sign-algorithm',
+    'q-ak', 'q-header-list', 'q-url-param-list',
+  ],
+
+  defaultParamType: 'date',
+};
+
+// ─────────────────────────────────────────────────────────────────────
+// 编译缓存：把 RegexSpec 转 RegExp 一次，复用
+// ─────────────────────────────────────────────────────────────────────
+
+export interface CompiledRules {
+  raw: RuleSet;
+  patterns: {
+    submitUrl: RegExp[];
+    pollUrl: RegExp[];
+    finalUrlHints: RegExp[];
+    binaryContentTypes: RegExp[];
+    noiseDomains: RegExp[];
+    noisePaths: RegExp[];
+    noiseUrls: RegExp[];
+    preferredPollPaths: RegExp[];
+  };
+}
+
+function compileRegex(spec: RegexSpec): RegExp {
+  return new RegExp(spec.p, spec.f ?? 'i');
+}
+
+function compileGroup(specs: RegexSpec[]): RegExp[] {
+  return specs.map(compileRegex);
+}
+
+let cached: CompiledRules | null = null;
+let cachedFor: RuleSet | null = null;
+
+/** Get current effective rules. Returns the compiled+raw bundle.
+ *  Future: this is where remote-rules overlay will plug in. */
+export function getRules(): CompiledRules {
+  // For now always use DEFAULT_RULES. Phase 2 adds remote overlay.
+  if (cached && cachedFor === DEFAULT_RULES) return cached;
+  const rs = DEFAULT_RULES;
+  cached = {
+    raw: rs,
+    patterns: {
+      submitUrl: compileGroup(rs.patterns.submitUrl),
+      pollUrl: compileGroup(rs.patterns.pollUrl),
+      finalUrlHints: compileGroup(rs.patterns.finalUrlHints),
+      binaryContentTypes: compileGroup(rs.patterns.binaryContentTypes),
+      noiseDomains: compileGroup(rs.patterns.noiseDomains),
+      noisePaths: compileGroup(rs.patterns.noisePaths),
+      noiseUrls: compileGroup(rs.patterns.noiseUrls),
+      preferredPollPaths: compileGroup(rs.patterns.preferredPollPaths),
+    },
+  };
+  cachedFor = rs;
+  return cached;
+}
+
+/** Force re-compile (call after remote rules loaded into module state in phase 2). */
+export function invalidateRulesCache(): void {
+  cached = null;
+  cachedFor = null;
+}

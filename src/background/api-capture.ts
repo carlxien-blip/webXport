@@ -4,6 +4,7 @@
 // Phase 1c：持久化前的最后一站。类型已搬到 shared/types.ts 供 popup 使用。
 
 import type { CapturedRequest, ApiChain } from '../shared/types';
+import { getRules } from '../shared/rules';
 
 console.log('[api-capture] module loaded — v0.2 phase 1c');
 
@@ -47,9 +48,10 @@ export function stopCapture(tabId: number): { requests: CapturedRequest[]; chain
   }
 
   // 对每个下载事件，回推链路
+  const rules = getRules();
   const chains: ApiChain[] = [];
   for (const d of downloads) {
-    const windowReqs = interesting.filter(r => r.startedAt <= d.at && r.startedAt > d.at - 600_000);
+    const windowReqs = interesting.filter(r => r.startedAt <= d.at && r.startedAt > d.at - rules.raw.chainWindowMs);
     const chain = detectChain(d, windowReqs);
     if (chain) chains.push(chain);
   }
@@ -180,11 +182,12 @@ function basenameOf(path: string | undefined): string {
 
 /** 早期硬剔：这些域名/路径完全不进 buffer */
 function isNoise(url: string): boolean {
-  for (const re of NOISE_URL_PATTERNS) if (re.test(url)) return true;
+  const rules = getRules();
+  for (const re of rules.patterns.noiseUrls) if (re.test(url)) return true;
   try {
     const u = new URL(url);
-    for (const re of NOISE_DOMAIN_PATTERNS) if (re.test(u.hostname)) return true;
-    for (const re of NOISE_PATH_PATTERNS) if (re.test(u.pathname)) return true;
+    for (const re of rules.patterns.noiseDomains) if (re.test(u.hostname)) return true;
+    for (const re of rules.patterns.noisePaths) if (re.test(u.pathname)) return true;
   } catch {
     // bad URL, treat as noise
     return true;
@@ -213,82 +216,13 @@ function isMaybeRelevantType(t: chrome.webRequest.ResourceType): boolean {
   return t === 'xmlhttprequest' || t === 'other';
 }
 
-// 黑名单（按需扩充）
-const NOISE_DOMAIN_PATTERNS = [
-  /^tracker\./i,
-  /^apm[-.]?fe\./i,
-  /^apm\./i,
-  /^mon\./i,
-  /^mcs\./i,
-  /tracker$/i,
-  /telemetry/i,
-  /sentry/i,
-  /^lf3-config\./i,
-  /-config\.bytetcc\./i,
-  /^spider-tracker\./i,
-];
-
-const NOISE_PATH_PATTERNS = [
-  /^\/track(\/|$)/i,
-  /^\/collect(\/|$)/i,
-  /^\/event(\/|$)/i,
-  /^\/pixel(\/|$)/i,
-  /^\/beacon(\/|$)/i,
-  /^\/monitor_browser(\/|$)/i,
-];
-
-const NOISE_URL_PATTERNS = [
-  /mcs\.zijieapi\.com\/list/i,
-  /mon\.zijieapi\.com\/monitor_browser/i,
-  /lf3-config\.bytetcc\.com/i,
-  /apm-fe\.xiaohongshu\.com/i,
-  /apm\.xiaohongshu\.com/i,
-  /spider-tracker\.xiaohongshu\.com/i,
-];
+// 噪声黑名单（域名/路径/URL）现已外置到 src/shared/rules.ts。
 
 // ─────────────────────────────────────────────────────────────────────
 // 链路推断
 // ─────────────────────────────────────────────────────────────────────
 
-const BINARY_CT_PATTERNS = [
-  /application\/octet-stream/i,
-  /application\/vnd\.openxmlformats/i,
-  /application\/vnd\.ms-excel/i,
-  /application\/zip/i,
-  /application\/x-zip/i,
-  /application\/pdf/i,
-  /text\/csv/i,
-];
-
-/** URL 看着像最终下载（即使响应 content-type 不老实） */
-const FINAL_URL_HINTS = [
-  /\.(xlsx?|csv|pdf|zip|docx?)(\?|$)/i,
-  /download[_-]?file/i,
-  /export[_-]?(file|data|report)/i,
-  /generate[_-]?report/i,
-];
-
-/** URL 看着像 submit / start task.
- *  Boundary after keyword: end of string, non-letter (e.g. `.` `_` `-` `/`),
- *  or uppercase letter (camelCase like `createReport`). Avoids matching
- *  things like `/recreated` or `/createdAt`.
- *
- *  `commit` 加入是因为小红书广告系（leona）用 `commit_task`，不在传统命名里。
- *  `enqueue` 是异步任务系统的常见动词。 */
-const SUBMIT_URL_PATTERNS = [
-  /\/(submit|start|create|export|generate|trigger|commit|enqueue)(?:[A-Z]|[^A-Za-z]|$)/,
-  /\/(Submit|Start|Create|Export|Generate|Trigger|Commit|Enqueue)(?:[A-Z]|[^A-Za-z]|$)/,
-  /\/task\/(submit|start|create|commit|Submit|Start|Create|Commit)?$/,
-];
-
-/** URL 看着像 poll / status check */
-const POLL_URL_PATTERNS = [
-  /task[_-]?id=/i,
-  /(download|report|export|job|file)[_-]?id=/i,
-  /\/task\/(detail|status|progress|result)/i,
-  /\/(status|progress|result)(\/|$|\?)/i,
-  /get[_-]?download[_-]?url/i,
-];
+// submit / poll / final / binary CT / final URL hint 模式已外置到 src/shared/rules.ts。
 
 /** Exported for regression tests (test/regression.test.ts) — production callers go via stopCapture(). */
 export function detectChain(
@@ -323,12 +257,14 @@ export function detectChain(
     return null;
   }
 
+  const rules = getRules();
+
   // 2. 找 polls：final 之前的 GET，URL 含 task_id 或 status/detail pattern (strict)
   let polls = reqs
     .filter(r => r.requestId !== final.requestId)
     .filter(r => r.startedAt < final.startedAt)
     .filter(r => r.method === 'GET')
-    .filter(r => POLL_URL_PATTERNS.some(p => p.test(r.url)))
+    .filter(r => rules.patterns.pollUrl.some(p => p.test(r.url)))
     .sort((a, b) => a.startedAt - b.startedAt);
 
   if (polls.length > 0) {
@@ -341,7 +277,7 @@ export function detectChain(
     .filter(r => r.requestId !== final.requestId)
     .filter(r => r.startedAt < submitDeadline)
     .filter(r => r.method === 'POST')
-    .filter(r => SUBMIT_URL_PATTERNS.some(p => p.test(r.url)))
+    .filter(r => rules.patterns.submitUrl.some(p => p.test(r.url)))
     .sort((a, b) => b.startedAt - a.startedAt)[0];
 
   if (submit) {
@@ -448,8 +384,9 @@ function sameRootDomain(a: string, b: string): boolean {
 function isLikelyFinal(r: CapturedRequest): boolean {
   if (r.responseStatus !== 200) return false;
   const ct = (r.responseContentType ?? '').toLowerCase();
-  if (BINARY_CT_PATTERNS.some(p => p.test(ct))) return true;
-  if (FINAL_URL_HINTS.some(p => p.test(r.url))) return true;
+  const rules = getRules();
+  if (rules.patterns.binaryContentTypes.some(p => p.test(ct))) return true;
+  if (rules.patterns.finalUrlHints.some(p => p.test(r.url))) return true;
   return false;
 }
 

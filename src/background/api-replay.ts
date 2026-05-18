@@ -11,6 +11,7 @@
 // 失败语义：返回 { ok: false, error }；调用方（runner）不做 click fallback，直接报错。
 
 import type { ApiChain } from '../shared/types';
+import { getRules } from '../shared/rules';
 import { BYTEDANCE_SIGN_QUERY_PARAMS, isBytedanceSignedUrl } from '../shared/signing';
 
 export interface ApiReplayResult {
@@ -41,6 +42,15 @@ export async function replayApiChain(tabId: number, chain: ApiChain): Promise<Ap
     return replayBytedanceMainWorldFetch(tabId, chain);
   }
 
+  // Pass key lists into the in-tab function (which is JSON-serialized and can't
+  // access module imports). Regex stay in the BG-side code; key arrays travel.
+  const rules = getRules().raw;
+  const keyLists = {
+    taskIdKeys: rules.taskIdKeys,
+    taskIdUrlParamKeys: rules.taskIdUrlParamKeys,
+    downloadableUrlKeys: rules.downloadableUrlKeys,
+  };
+
   try {
     console.log('[api-replay] calling chrome.scripting.executeScript (ISOLATED world)...');
     // ISOLATED：默认世界，有 chrome.* API，对 fetch+credentials 足够。
@@ -48,7 +58,7 @@ export async function replayApiChain(tabId: number, chain: ApiChain): Promise<Ap
     const injection = await chrome.scripting.executeScript({
       target: { tabId },
       func: inTabReplay,
-      args: [chain],
+      args: [chain, keyLists],
     });
     console.log('[api-replay] executeScript returned, frames:', injection.length);
 
@@ -86,7 +96,10 @@ export async function replayApiChain(tabId: number, chain: ApiChain): Promise<Ap
 //  - 返回值结构必须是 plain object（被 JSON 序列化回来）
 // ─────────────────────────────────────────────────────────────────────
 
-function inTabReplay(chain: ApiChain): Promise<{ url?: string; base64?: string; error?: string; debug?: string[] }> {
+function inTabReplay(
+  chain: ApiChain,
+  keyLists: { taskIdKeys: string[]; taskIdUrlParamKeys: string[]; downloadableUrlKeys: string[] }
+): Promise<{ url?: string; base64?: string; error?: string; debug?: string[] }> {
   return (async () => {
     const debug: string[] = [];
     debug.push('entered ISOLATED world, chain has submit=' + !!chain.submit + ', polls=' + chain.polls.length + ', final=' + !!chain.final);
@@ -199,7 +212,7 @@ function inTabReplay(chain: ApiChain): Promise<{ url?: string; base64?: string; 
         }
         if (typeof obj !== 'object') return null;
         const o = obj as Record<string, unknown>;
-        for (const k of ['url', 'download_url', 'downloadUrl', 'file_url', 'fileUrl', 'data_url', 'dataUrl', 'href', 'ossUrl', 'oss_url', 'reportUrl', 'report_url']) {
+        for (const k of keyLists.downloadableUrlKeys) {
           const v = o[k];
           if (typeof v === 'string' && /^https?:\/\//.test(v)) return v;
         }
@@ -264,15 +277,7 @@ function inTabReplay(chain: ApiChain): Promise<{ url?: string; base64?: string; 
         // would win over a nearby `taskId` just because of recursion order
         // (千帆 submit returns both — taskId is the right one).
         function findByKeys(obj: unknown): string | null {
-          const PRIORITY = [
-            'task_id', 'taskId', 'taskID', 'taskCode',
-            'download_id', 'downloadId', 'downloadID',
-            'job_id', 'jobId', 'jobID',
-            'report_id', 'reportId', 'reportID',
-            'export_id', 'exportId', 'exportID',
-            'request_id', 'requestId',
-            'id',
-          ];
+          const PRIORITY = keyLists.taskIdKeys;
           function searchKey(o: unknown, key: string): string | null {
             const stack: unknown[] = [o];
             while (stack.length) {
@@ -388,14 +393,7 @@ function inTabReplay(chain: ApiChain): Promise<{ url?: string; base64?: string; 
         if (taskId) {
           try {
             const u = new URL(pollUrlTemplate);
-            for (const key of [
-              'task_id', 'taskId', 'taskID',
-              'download_id', 'downloadId', 'downloadID',
-              'job_id', 'jobId', 'jobID',
-              'report_id', 'reportId', 'reportID',
-              'export_id', 'exportId', 'exportID',
-              'id',
-            ]) {
+            for (const key of keyLists.taskIdUrlParamKeys) {
               if (u.searchParams.has(key)) {
                 u.searchParams.set(key, taskId);
                 debug.push('substituted ' + key + '=' + taskId + ' in poll URL');
@@ -418,14 +416,7 @@ function inTabReplay(chain: ApiChain): Promise<{ url?: string; base64?: string; 
           if (!taskId) return urlStr;
           try {
             const u = new URL(urlStr);
-            for (const key of [
-              'task_id', 'taskId', 'taskID',
-              'download_id', 'downloadId', 'downloadID',
-              'job_id', 'jobId', 'jobID',
-              'report_id', 'reportId', 'reportID',
-              'export_id', 'exportId', 'exportID',
-              'id',
-            ]) {
+            for (const key of keyLists.taskIdUrlParamKeys) {
               if (u.searchParams.has(key)) {
                 u.searchParams.set(key, taskId);
                 break;
