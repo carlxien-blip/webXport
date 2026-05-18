@@ -40,10 +40,16 @@ export function stopCapture(tabId: number): { requests: CapturedRequest[]; chain
     'downloads=', downloads.length
   );
 
+  // DEBUG: dump every interesting request so we can see what classifier had to work with
+  console.log('[api-capture][debug] interesting requests dump:');
+  for (const r of interesting) {
+    console.log('  ', r.method, r.responseStatus, (r.responseContentType ?? '?').slice(0, 30), r.url.slice(0, 120));
+  }
+
   // 对每个下载事件，回推链路
   const chains: ApiChain[] = [];
   for (const d of downloads) {
-    const windowReqs = interesting.filter(r => r.startedAt <= d.at && r.startedAt > d.at - 30_000);
+    const windowReqs = interesting.filter(r => r.startedAt <= d.at && r.startedAt > d.at - 600_000);
     const chain = detectChain(d, windowReqs);
     if (chain) chains.push(chain);
   }
@@ -375,20 +381,15 @@ function lenientPollCandidates(
   submit: CapturedRequest,
   final: CapturedRequest
 ): CapturedRequest[] {
-  let submitHost: string, submitDir: string;
+  let submitHost: string;
   try {
-    const u = new URL(submit.url);
-    submitHost = u.host;
-    const parts = u.pathname.split('/');
-    parts.pop();
-    submitDir = parts.join('/') + '/';
+    submitHost = new URL(submit.url).host;
   } catch {
     return [];
   }
 
   return reqs
     .filter(r => r.requestId !== final.requestId && r.requestId !== submit.requestId)
-    .filter(r => r.method === 'GET')
     .filter(r => r.startedAt >= submit.startedAt && r.startedAt <= final.startedAt)
     .filter(r => {
       const ct = (r.responseContentType ?? '').toLowerCase();
@@ -400,12 +401,20 @@ function lenientPollCandidates(
     .filter(r => {
       try {
         const u = new URL(r.url);
-        return u.host === submitHost && u.pathname.startsWith(submitDir);
+        return sameRootDomain(u.host, submitHost);
       } catch {
         return false;
       }
     })
     .sort((a, b) => a.startedAt - b.startedAt);
+}
+
+/** alimama 系把 createDownloadTask 放在 one.alimama.com，把 getDownloadUrl 放在
+ *  bpcommon.alimama.com——同主域不同子域。此函数判同主域（取末尾两段） */
+function sameRootDomain(a: string, b: string): boolean {
+  const aRoot = a.split('.').slice(-2).join('.');
+  const bRoot = b.split('.').slice(-2).join('.');
+  return aRoot === bRoot;
 }
 
 function isLikelyFinal(r: CapturedRequest): boolean {

@@ -7,6 +7,39 @@ import { replayApiChain } from './api-replay';
 import { applyValuesToChains, resolveValues } from './api-params';
 import { hasRequestBoundSignHeaders } from '../shared/signing';
 import { waitForDownloadValidation } from './downloads';
+import { unzipSync } from 'fflate';
+
+/** If bytes are a single-file ZIP, return that inner file. Otherwise null.
+ *  Lets us turn 万相台 / similar platforms' zip-wrapped reports back into a plain xlsx. */
+function tryExtractSingleFileZip(bytes: Uint8Array): { bytes: Uint8Array; filename: string } | null {
+  if (bytes.length < 4 || bytes[0] !== 0x50 || bytes[1] !== 0x4b || bytes[2] !== 0x03 || bytes[3] !== 0x04) {
+    return null;
+  }
+  try {
+    const entries = unzipSync(bytes);
+    const names = Object.keys(entries).filter(n => !n.endsWith('/'));
+    if (names.length !== 1) return null;
+    return { bytes: entries[names[0]], filename: names[0] };
+  } catch {
+    return null;
+  }
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunk = 8192;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode.apply(null, Array.from(bytes.slice(i, i + chunk)));
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
 
 interface ActiveSession {
   scriptId: string;
@@ -20,6 +53,8 @@ interface ActiveSession {
   resolve: (r: RunResult) => void;
   /** 'click' = 传统 content-script 重放; 'api' = chrome.scripting fetch 重放 */
   mode: 'click' | 'api';
+  /** Per-chain filename overrides (e.g. after unzip). Indexed by chain position. */
+  apiFilenameOverrides: string[];
 }
 
 const RUN_TIMEOUT_MS = 5 * 60_000;
@@ -244,6 +279,7 @@ async function runApiReplay(
       // no-op; API replay doesn't use the click-replay completion machinery
     },
     mode: 'api',
+    apiFilenameOverrides: [],
   };
 
   const errors: string[] = [];
@@ -260,13 +296,42 @@ async function runApiReplay(
       continue;
     }
 
-    const filename = result.suggestedFilename ?? 'export-' + Date.now() + '.xlsx';
-    // Pick the right URL to hand to chrome.downloads:
-    //   - base64 path (小红书 creator center, where sign is in headers): data: URL
-    //   - url path (OSS signed URLs, 抖店 url-signed GET, etc.): direct URL
-    const downloadUrl = result.base64
-      ? 'data:application/octet-stream;base64,' + result.base64
-      : result.url!;
+    let filename = result.suggestedFilename ?? 'export-' + Date.now() + '.xlsx';
+    let base64 = result.base64;
+    let urlForDownload = result.url;
+
+    // Auto-extract single-file zips (e.g. 万相台's OSS-packaged xlsx)
+    if (filename.toLowerCase().endsWith('.zip')) {
+      try {
+        let bytes: Uint8Array | null = null;
+        if (base64) {
+          bytes = base64ToBytes(base64);
+        } else if (urlForDownload) {
+          const r = await fetch(urlForDownload);
+          if (r.ok) bytes = new Uint8Array(await r.arrayBuffer());
+        }
+        if (bytes) {
+          const extracted = tryExtractSingleFileZip(bytes);
+          if (extracted) {
+            console.log('[api-replay] chain', i + 1, 'unwrapped zip → ', extracted.filename, extracted.bytes.length, 'bytes');
+            base64 = bytesToBase64(extracted.bytes);
+            urlForDownload = undefined;
+            // Preserve the user's archive-folder filename prefix, swap extension to inner file's
+            const innerExt = extracted.filename.includes('.') ? extracted.filename.split('.').pop() : 'xlsx';
+            filename = filename.replace(/\.zip$/i, '.' + innerExt);
+            // chrome.downloads ignores the filename param for data: URLs (gives generic "下载"),
+            // and downloads.ts onDeterminingFilename can't read this local var — stash on session.
+            if (active) active.apiFilenameOverrides[i] = filename;
+          }
+        }
+      } catch (e) {
+        console.warn('[api-replay] chain', i + 1, 'zip extraction failed, keeping original:', (e as Error).message);
+      }
+    }
+
+    const downloadUrl = base64
+      ? 'data:application/octet-stream;base64,' + base64
+      : urlForDownload!;
     try {
       const downloadId = await chrome.downloads.download({ url: downloadUrl, filename, conflictAction: 'uniquify' });
       console.log('[api-replay] chain', i + 1, 'queued download id=', downloadId, filename, result.base64 ? '(base64)' : '(url)');
@@ -339,6 +404,7 @@ async function doRun(script: Script, startedAt: number): Promise<RunResult> {
         resolve(r);
       },
       mode: 'click',
+      apiFilenameOverrides: [],
     };
 
     dispatchReplay(tabId, script, 0).then(

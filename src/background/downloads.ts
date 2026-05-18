@@ -19,13 +19,21 @@ export function initDownloads(): void {
     const date = todayLocal();
 
     // For API replay (data: URL), Chrome generates a generic name (e.g. "下载") with
-    // no extension. Use the chain's recorded filename to recover the real extension.
+    // no extension. Use the chain's recorded filename to recover the real extension —
+    // but only if Chrome's name has no extension. (Runner may have passed an explicit
+    // filename, e.g. when it unwrapped a zip → xlsx; trust that over the recording.)
     let origBase = item.filename.split(/[/\\]/).pop() ?? item.filename;
-    if (session.mode === 'api' && session.script.apiChains?.length) {
+    if (!extractExt(origBase) && session.mode === 'api' && session.script.apiChains?.length) {
       const chainIdx = session.downloadedFiles.length;
-      const chain = session.script.apiChains[chainIdx];
-      if (chain?.downloadFilename) {
-        origBase = chain.downloadFilename;
+      // Runner-set override (e.g. unzipped xlsx) wins over the chain's recorded filename
+      const override = session.apiFilenameOverrides[chainIdx];
+      if (override) {
+        origBase = override;
+      } else {
+        const chain = session.script.apiChains[chainIdx];
+        if (chain?.downloadFilename) {
+          origBase = chain.downloadFilename;
+        }
       }
     }
     const ext = extractExt(origBase);
