@@ -37,10 +37,10 @@ export function diagnoseScript(script: Script): Diagnosis {
   // Param detection result
   if (!script.apiParams?.length) {
     bullets.push(
-      '⚠️ 没检测到日期参数——这个平台的请求把日期藏起来了（加密 / 前端本地算）。AI 不能传日期，每天只能跑录制时的固定语义'
+      '⚠️ 这个平台没法让 AI 改日期。每天跑的都是录制时选的那个时间范围'
     );
     bullets.push(
-      '建议：重录时改点"昨天 / 近 7 天"这种快捷按钮（位置每天不变，重放稳定）。已经是按钮的就不用动'
+      '建议：重录时改点"昨天 / 近 7 天"这种快捷按钮，每天就能稳定拉到对应天数的数据'
     );
     if (level === 'success') level = 'warning';
   } else {
@@ -70,12 +70,12 @@ export function diagnoseScript(script: Script): Diagnosis {
   const blobFinals = script.apiChains.filter(c => c.final?.url?.startsWith('blob:'));
   if (blobFinals.length > 0) {
     bullets.push(
-      '⚠️ 下载的是浏览器临时对象（blob:）——这个平台的报表是前端 JS 现拼的，URL 重放不了'
+      '⚠️ 这个平台的报表是浏览器现场拼出来的，没有真实下载链接'
     );
     bullets.push(
-      '建议：删掉脚本重录，全程点"昨天/近 7 天"快捷按钮走 click 重放路径'
+      '已自动改用"模拟点击"方式重放（每天让浏览器自己点导出按钮），无需操作'
     );
-    level = 'error';
+    if (level === 'success') level = 'warning';
   }
 
   // Low confidence is actionable (user needs to re-record) — keep warning.
@@ -158,8 +158,7 @@ function detectSignatures(chains: ApiChain[]): string[] {
   }
 
   if (found.size === 0) return [];
-  const list = Array.from(found).join('、');
   return [
-    `请求里含签名字段 [${list}]——签名是录制日算的，AI 调用大概率会被服务器拒（"-10086 / 签名错误" 之类）`,
+    '请求里带了平台的临时安全签名——这签名跟录制那一天绑死的，AI 之后再用会被平台拒绝。建议重录',
   ];
 }

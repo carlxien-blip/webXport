@@ -157,9 +157,17 @@ export async function runScript(
   try {
     let result: RunResult;
 
+    // If every chain's final URL is a blob: (typical of 微信小店-style platforms
+    // where xlsx is assembled client-side from JSON), the recorded URL is a
+    // dead memory-scoped reference. API replay would just fetch into ERR_FAILED.
+    // Route directly to click replay — let the page do its own export.
+    const allBlobFinals = script.apiChains?.length
+      ? script.apiChains.every(c => c.final?.url?.startsWith('blob:'))
+      : false;
+
     // v0.2: API replay is the only path when the script has captured chains.
     // No click fallback — if API fails, surface the error so caller can fix it.
-    if (script.apiChains && script.apiChains.length > 0) {
+    if (script.apiChains && script.apiChains.length > 0 && !allBlobFinals) {
       result = await runApiReplay(script, startedAt, userParams);
       console.log('[webxport] API replay done:', result.status, result.error ?? '', 'files:', result.downloadedFiles.length);
       await recordRunResult(script.id, result);
