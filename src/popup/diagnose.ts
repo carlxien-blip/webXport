@@ -37,7 +37,10 @@ export function diagnoseScript(script: Script): Diagnosis {
   // Param detection result
   if (!script.apiParams?.length) {
     bullets.push(
-      '⚠️ 没检测到日期参数——AI 调用只能跑录制时的固定条件（适合每天/每周跑相同条件的定时任务）'
+      '⚠️ 没检测到日期参数——这个平台的请求把日期藏起来了（加密 / 前端本地算）。AI 不能传日期，每天只能跑录制时的固定语义'
+    );
+    bullets.push(
+      '建议：重录时改点"昨天 / 近 7 天"这种快捷按钮（位置每天不变，重放稳定）。已经是按钮的就不用动'
     );
     if (level === 'success') level = 'warning';
   } else {
@@ -57,6 +60,20 @@ export function diagnoseScript(script: Script): Diagnosis {
   if (missedSubmit.length > 0) {
     bullets.push(
       '⚠️ 录制时漏抓了"创建任务"请求——会用过期的下载链接，必须重录一次'
+    );
+    level = 'error';
+  }
+
+  // blob: URL final means xlsx was assembled client-side from JSON data (微信小店 case).
+  // The blob lives in the recording tab's memory and dies with it — can't be re-fetched.
+  // API replay will fail with ERR_FAILED next time. Flag as unrecoverable.
+  const blobFinals = script.apiChains.filter(c => c.final?.url?.startsWith('blob:'));
+  if (blobFinals.length > 0) {
+    bullets.push(
+      '⚠️ 下载的是浏览器临时对象（blob:）——这个平台的报表是前端 JS 现拼的，URL 重放不了'
+    );
+    bullets.push(
+      '建议：删掉脚本重录，全程点"昨天/近 7 天"快捷按钮走 click 重放路径'
     );
     level = 'error';
   }
