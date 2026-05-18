@@ -1,5 +1,5 @@
 import type { Script, RunResult, CapturedRequest } from '../shared/types';
-import { reportSuccessfulRun } from './platform-report';
+import { reportSuccessfulRun, reportFailedRun } from './platform-report';
 import type { ContentToBackground, RunState } from '../shared/messages';
 import { recordRunResult } from './storage';
 import { deliverToFrame, resolveFrameId } from './inject';
@@ -173,6 +173,8 @@ export async function runScript(
       await recordRunResult(script.id, result);
       if (result.status === 'success') {
         reportSuccessfulRun(script.targetUrl).catch(() => { /* never throw from telemetry */ });
+      } else {
+        reportFailedRun(script, result).catch(() => { /* never throw from telemetry */ });
       }
       return result;
     }

@@ -297,6 +297,21 @@ function SettingsBar({
               </span>
             </span>
           </label>
+          <label className="flex items-start gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={settings.reportFailures}
+              onChange={(e) => onChange({ ...settings, reportFailures: e.target.checked })}
+              className="mt-0.5"
+            />
+            <span className="flex-1">
+              <span className="font-medium text-neutral-800">脚本失败时上报诊断信息</span>
+              <span className="block text-neutral-500 mt-0.5">
+                帮我们快速适配新平台。仅传脱敏的请求结构（域名、路径、字段名）+ 最近 80 行扩展日志；
+                <strong>不传请求 body 内容、不传数据、不传账号信息</strong>。
+              </span>
+            </span>
+          </label>
         </div>
       )}
     </div>

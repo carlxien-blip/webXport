@@ -18,7 +18,7 @@ import { initDownloads } from './downloads';
 import { deliverToTab, broadcastStateRefresh } from './inject';
 import { ensureMcpConnected } from './mcp-bridge';
 import { getLicenseStatus, applyLicense, clearPaidLicense } from './license';
-import { readSettings, setReportPlatforms } from './platform-report';
+import { readSettings, setReportPlatforms, setReportFailures } from './platform-report';
 import { startCapture, stopCapture } from './api-capture';
 import { detectParams } from './api-params';
 import { installLogBuffer } from './log-buffer';
@@ -138,6 +138,7 @@ async function handlePopupMessage(msg: PopupToBackground, _sender: chrome.runtim
       return { type: 'settings/result', settings: await readSettings() };
     case 'settings/set':
       await setReportPlatforms(msg.settings.reportPlatforms);
+      await setReportFailures(msg.settings.reportFailures);
       return { type: 'settings/result', settings: await readSettings() };
   }
 }

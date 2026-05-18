@@ -60,6 +60,7 @@ export type BackgroundToPopup =
 
 export interface SettingsWire {
   reportPlatforms: boolean;
+  reportFailures: boolean;
 }
 
 /** Wire format of LicenseStatus (background/license.ts owns the impl). */
