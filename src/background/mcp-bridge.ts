@@ -162,6 +162,11 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
       return rpcGetRunStatus();
     case 'set_schedule':
       return await rpcSetSchedule(params.name as string, params.timeOfDay as string | null | undefined);
+    case 'update_script_params':
+      return await rpcUpdateScriptParams(
+        params.name as string,
+        (params.params as Record<string, string> | undefined) ?? {}
+      );
     default:
       throw new Error(`未知方法: ${method}`);
   }
@@ -261,6 +266,36 @@ function computeNextRunUtc(timeOfDay: string): string {
     next.setDate(next.getDate() + 1);
   }
   return next.toISOString();
+}
+
+async function rpcUpdateScriptParams(
+  name: string,
+  overrides: Record<string, string>
+): Promise<{ name: string; params: { name: string; default: string }[] }> {
+  if (!name?.trim()) throw new Error('参数 name 必填');
+  const overrideKeys = Object.keys(overrides);
+  if (overrideKeys.length === 0) throw new Error('params 不能为空');
+
+  const all = await listScripts();
+  const target = all.find((s) => s.name === name);
+  if (!target) throw new Error(`脚本不存在：${name}`);
+
+  const current = target.apiParams ?? [];
+  const unknown = overrideKeys.filter((k) => !current.some((p) => p.name === k));
+  if (unknown.length > 0) {
+    throw new Error(`未知参数：${unknown.join(', ')}。当前参数：${current.map((p) => p.name).join(', ')}`);
+  }
+
+  const next = current.map((p) =>
+    overrides[p.name] !== undefined ? { ...p, default: overrides[p.name].trim() } : p
+  );
+  await patchScript(target.id, { apiParams: next });
+
+  console.log('[webxport mcp] params updated via AI:', target.name, overrides);
+  return {
+    name: target.name,
+    params: next.map((p) => ({ name: p.name, default: p.default })),
+  };
 }
 
 function normalizeTimeOfDay(raw: string | null | undefined): string | null {

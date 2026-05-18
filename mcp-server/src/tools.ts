@@ -60,6 +60,23 @@ export const TOOLS = [
     },
   },
   {
+    name: 'update_script_params',
+    description:
+      'Update the default values of a recorded script\'s date parameters. Use when the stored defaults are stale or wrong — e.g. a freshly recorded script has `default: "yesterday"` but you want it to pull "3d_ago" each day. Pass `params` as { paramName: newDefault } where newDefault is a relative expression ("yesterday", "today", "Nd_ago") or absolute "YYYY-MM-DD". Only the listed params are updated; other params keep their current default. Returns the updated param list.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Script name (exact match).' },
+        params: {
+          type: 'object',
+          description: 'Param-name → new-default mapping. Keys must match existing param names from list_scripts.',
+          additionalProperties: { type: 'string' },
+        },
+      },
+      required: ['name', 'params'],
+    },
+  },
+  {
     name: 'set_schedule',
     description:
       'Set or clear the daily auto-run time for a recorded script. **The time is interpreted in the LOCAL TIMEZONE of the user\'s computer (the one running Chrome), NOT UTC.** If you don\'t know the user\'s timezone, ask them or look at the timezone field in the response of a previous call. Returns { name, schedule, timezone, nextRunAt } — `timezone` is the IANA name resolved on the user\'s machine (e.g. "Asia/Shanghai"); `nextRunAt` is an ISO-8601 UTC timestamp of when the script will next fire, so you can verify your interpretation. Pass timeOfDay = null or omit it to clear. Example use: "set 07:30" so a report is ready before the user arrives at their desk.',
@@ -181,6 +198,11 @@ export async function handleTool(name: string, args: Record<string, unknown>): P
     }
     case 'get_run_status': {
       return await bridge.call('get_run_status', {});
+    }
+    case 'update_script_params': {
+      const scriptName = args.name as string;
+      const paramOverrides = (args.params as Record<string, string> | undefined) ?? {};
+      return await bridge.call('update_script_params', { name: scriptName, params: paramOverrides });
     }
     case 'set_schedule': {
       const scriptName = args.name as string;
