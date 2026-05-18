@@ -177,16 +177,17 @@ function findDateSubstrings(s: string): SubMatch[] {
     out.push({ start: m.index!, end: m.index! + 10, value: m[0], type: 'date_slash' });
   }
   // 13-digit Unix ms timestamps, year 2000-2100 range
-  // (must come before 8-digit pass; otherwise the YYYYMMDD inside would shadow.
-  //  Actually 13 != 8 so 8-digit can't claim a 13-digit value; still good to be explicit.)
-  for (const m of s.matchAll(/\d{13}/g)) {
+  // (?<!\d) and (?!\d) prevent matching the leading 13 digits of a longer
+  // numeric run — e.g. 巨量千川's 16-digit aavid 1816116436012548 used to
+  // shadow as a "valid 2027 timestamp"; this lookaround rejects it.
+  for (const m of s.matchAll(/(?<!\d)\d{13}(?!\d)/g)) {
     const ts = parseInt(m[0], 10);
     if (ts < 946684800000 || ts > 4102444800000) continue;
     if (out.some(o => m.index! >= o.start && m.index! < o.end)) continue;
     out.push({ start: m.index!, end: m.index! + 13, value: m[0], type: 'date_unix_ms' });
   }
-  // 8-digit YYYYMMDD with year sanity check
-  for (const m of s.matchAll(/\d{8}/g)) {
+  // 8-digit YYYYMMDD with year sanity check (same lookaround protection)
+  for (const m of s.matchAll(/(?<!\d)\d{8}(?!\d)/g)) {
     if (!yearOk(m[0].slice(0, 4))) continue;
     // Skip if this 8-digit run is inside a 10/13-digit match we already added
     if (out.some(o => m.index! >= o.start && m.index! < o.end)) continue;
