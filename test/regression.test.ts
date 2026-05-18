@@ -5,6 +5,7 @@
 import { describe, it, expect } from 'vitest';
 import { detectChain } from '../src/background/api-capture';
 import { detectParams } from '../src/background/api-params';
+import { DEFAULT_RULES, validateRuleSet, getRules, setRemoteRules, type RuleSet } from '../src/shared/rules';
 import type { CapturedRequest, ApiChain } from '../src/shared/types';
 
 // ─────────────────────────────────────────────────────────────────────
@@ -190,5 +191,64 @@ describe('detectParams', () => {
     const params = detectParams([ch]);
     expect(params.length).toBe(2);
     expect(params.every(p => p.type === 'date_yyyymmdd')).toBe(true);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────
+// validateRuleSet — gatekeeper for remote-loaded rules
+// ─────────────────────────────────────────────────────────────────────
+
+describe('validateRuleSet', () => {
+  it('bundled DEFAULT_RULES is itself valid', () => {
+    expect(validateRuleSet(DEFAULT_RULES)).toBe(true);
+  });
+
+  it('rejects missing version', () => {
+    const bad = { ...DEFAULT_RULES, version: undefined };
+    expect(validateRuleSet(bad)).toBe(false);
+  });
+
+  it('rejects malformed regex pattern (so it cannot crash detection)', () => {
+    const bad: any = JSON.parse(JSON.stringify(DEFAULT_RULES));
+    bad.patterns.pollUrl.push({ p: '[unterminated' });
+    expect(validateRuleSet(bad)).toBe(false);
+  });
+
+  it('rejects negative chainWindowMs', () => {
+    const bad = { ...DEFAULT_RULES, chainWindowMs: -1 };
+    expect(validateRuleSet(bad)).toBe(false);
+  });
+
+  it('rejects non-array taskIdKeys', () => {
+    const bad: any = { ...DEFAULT_RULES, taskIdKeys: 'not-an-array' };
+    expect(validateRuleSet(bad)).toBe(false);
+  });
+});
+
+describe('remote rules overlay', () => {
+  it('setRemoteRules makes a new keyword detectable; null reverts', () => {
+    // Default does NOT recognize "shipout_id=" — confirm baseline first.
+    const submitDefault: CapturedRequest = req({
+      url: 'https://x.com/foo/bar?shipout_id=12345&aavid=1',
+      method: 'GET',
+      startedAt: 100,
+    });
+    setRemoteRules(null);
+    const baselineMatch = getRules().patterns.pollUrl.some(p => p.test(submitDefault.url));
+    expect(baselineMatch).toBe(false);
+
+    // Push a custom rule set that adds `shipout_id=` to pollUrl patterns.
+    const custom: RuleSet = JSON.parse(JSON.stringify(DEFAULT_RULES));
+    custom.version = 'test.shipout';
+    custom.patterns.pollUrl.push({ p: 'shipout[_-]?id=' });
+    setRemoteRules(custom);
+
+    const overlayMatch = getRules().patterns.pollUrl.some(p => p.test(submitDefault.url));
+    expect(overlayMatch).toBe(true);
+    expect(getRules().raw.version).toBe('test.shipout');
+
+    // Revert and confirm clean state for downstream tests.
+    setRemoteRules(null);
+    expect(getRules().raw.version).toBe(DEFAULT_RULES.version);
   });
 });

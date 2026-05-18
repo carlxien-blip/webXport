@@ -22,10 +22,12 @@ import { readSettings, setReportPlatforms, setReportFailures } from './platform-
 import { startCapture, stopCapture } from './api-capture';
 import { detectParams } from './api-params';
 import { installLogBuffer } from './log-buffer';
+import { initRulesLoader } from './rules-loader';
 
 const DRAFT_KEY = 'webxport.draft';
 
 installLogBuffer();
+void initRulesLoader();
 initScheduler();
 initDownloads();
 ensureMcpConnected();

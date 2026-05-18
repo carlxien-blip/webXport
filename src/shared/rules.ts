@@ -196,13 +196,23 @@ function compileGroup(specs: RegexSpec[]): RegExp[] {
 
 let cached: CompiledRules | null = null;
 let cachedFor: RuleSet | null = null;
+let remoteRules: RuleSet | null = null;
 
-/** Get current effective rules. Returns the compiled+raw bundle.
- *  Future: this is where remote-rules overlay will plug in. */
+/** Called by rules-loader after fetching from webxport.cn. Pass null to revert
+ *  to bundled DEFAULT_RULES (used when remote returns malformed payload). */
+export function setRemoteRules(rs: RuleSet | null): void {
+  remoteRules = rs;
+  invalidateRulesCache();
+}
+
+export function getActiveRulesVersion(): string {
+  return (remoteRules ?? DEFAULT_RULES).version;
+}
+
+/** Get current effective rules. Remote overlay if loaded; otherwise bundled. */
 export function getRules(): CompiledRules {
-  // For now always use DEFAULT_RULES. Phase 2 adds remote overlay.
-  if (cached && cachedFor === DEFAULT_RULES) return cached;
-  const rs = DEFAULT_RULES;
+  const rs = remoteRules ?? DEFAULT_RULES;
+  if (cached && cachedFor === rs) return cached;
   cached = {
     raw: rs,
     patterns: {
@@ -220,8 +230,47 @@ export function getRules(): CompiledRules {
   return cached;
 }
 
-/** Force re-compile (call after remote rules loaded into module state in phase 2). */
 export function invalidateRulesCache(): void {
   cached = null;
   cachedFor = null;
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// 校验：远程载荷必须长得像 RuleSet 才能采纳
+// ─────────────────────────────────────────────────────────────────────
+
+function isRegexSpecArray(v: unknown): v is RegexSpec[] {
+  return Array.isArray(v) && v.every(x =>
+    x && typeof x === 'object' && typeof (x as RegexSpec).p === 'string'
+  );
+}
+
+function isStringArray(v: unknown): v is string[] {
+  return Array.isArray(v) && v.every(x => typeof x === 'string');
+}
+
+/** True if `obj` parses as a valid RuleSet. Also confirms every regex compiles
+ *  (so a malformed pattern can't slip through and crash detection at runtime). */
+export function validateRuleSet(obj: unknown): obj is RuleSet {
+  if (!obj || typeof obj !== 'object') return false;
+  const o = obj as Record<string, unknown>;
+  if (typeof o.version !== 'string') return false;
+  if (typeof o.chainWindowMs !== 'number' || o.chainWindowMs < 1000) return false;
+  if (typeof o.yearMin !== 'number' || typeof o.yearMax !== 'number') return false;
+  if (!o.patterns || typeof o.patterns !== 'object') return false;
+  const p = o.patterns as Record<string, unknown>;
+  const patternGroups = [
+    'submitUrl', 'pollUrl', 'finalUrlHints', 'binaryContentTypes',
+    'noiseDomains', 'noisePaths', 'noiseUrls', 'preferredPollPaths',
+  ];
+  for (const g of patternGroups) {
+    if (!isRegexSpecArray(p[g])) return false;
+    for (const spec of p[g] as RegexSpec[]) {
+      try { new RegExp(spec.p, spec.f ?? 'i'); } catch { return false; }
+    }
+  }
+  for (const k of ['taskIdKeys', 'taskIdUrlParamKeys', 'downloadableUrlKeys', 'signatureUrlParams'] as const) {
+    if (!isStringArray(o[k])) return false;
+  }
+  return true;
 }
