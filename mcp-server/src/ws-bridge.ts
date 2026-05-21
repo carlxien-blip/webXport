@@ -1,8 +1,23 @@
 import { WebSocketServer, WebSocket } from 'ws';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
 
 const PORT_RANGE_START = 7654;
 const PORT_RANGE_END = 7659;
 const HOST = '127.0.0.1';
+
+/** 从 package.json 读版本——避免在代码里 hardcode 然后忘了 bump。 */
+const SERVER_VERSION: string = (() => {
+  try {
+    const here = dirname(fileURLToPath(import.meta.url));
+    // dist/ws-bridge.js → ../package.json
+    const pkg = JSON.parse(readFileSync(join(here, '..', 'package.json'), 'utf8')) as { version?: string };
+    return pkg.version ?? '0.0.0';
+  } catch {
+    return '0.0.0';
+  }
+})();
 
 interface PendingCall {
   resolve: (result: unknown) => void;
@@ -92,7 +107,7 @@ class WSBridge {
     // 发 server-hello 后等扩展发 client-hello 才注册——hello 没收到的连接就一直
     // 待在 limbo（直到关闭超时），不影响其他 Profile。
     ws.send(
-      JSON.stringify({ type: 'webxport-server-hello', port: this.port, version: '0.3.0' })
+      JSON.stringify({ type: 'webxport-server-hello', port: this.port, version: SERVER_VERSION })
     );
 
     let registered: ExtensionConn | null = null;

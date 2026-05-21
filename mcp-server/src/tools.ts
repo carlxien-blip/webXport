@@ -287,14 +287,16 @@ export async function handleTool(name: string, args: Record<string, unknown>): P
         return data.runs.map(summarizeRun);
       }
       const perProfile = await bridge.callAll('get_runs', { name: undefined });
+      const profileLabels = new Map(bridge.listProfiles().map((p) => [p.profileId, p.profileLabel]));
       const merged: { name: string; profile: string; runs: ReturnType<typeof summarizeRun>[] }[] = [];
-      for (const [, outcome] of perProfile) {
+      for (const [profileId, outcome] of perProfile) {
         if (!outcome.ok) continue;
         const list = outcome.result as { name: string; runs: RawRun[] }[];
+        const label = profileLabels.get(profileId) ?? profileId.slice(0, 6);
         for (const entry of list) {
           merged.push({
             name: entry.name,
-            profile: '(unknown)', // extension 的 get_runs 响应里没带 profile——后续可加
+            profile: label,
             runs: entry.runs.map(summarizeRun),
           });
         }
@@ -329,10 +331,14 @@ export async function handleTool(name: string, args: Record<string, unknown>): P
       const levels = args.levels as string[] | undefined;
       // 日志按 Profile 加前缀聚合——调试多 Profile 时方便看哪条日志来自哪个 Profile
       const perProfile = await bridge.callAll('get_recent_logs', { limit, levels });
+      const profileLabels = new Map(bridge.listProfiles().map((p) => [p.profileId, p.profileLabel]));
       const merged: { profile: string; entries: LogEntry[] }[] = [];
-      for (const [, outcome] of perProfile) {
+      for (const [profileId, outcome] of perProfile) {
         if (!outcome.ok) continue;
-        merged.push({ profile: '(unknown)', entries: outcome.result as LogEntry[] });
+        merged.push({
+          profile: profileLabels.get(profileId) ?? profileId.slice(0, 6),
+          entries: outcome.result as LogEntry[],
+        });
       }
       return merged;
     }
