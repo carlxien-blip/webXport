@@ -1,4 +1,5 @@
 import { getActiveSession, noteDownload } from './runner';
+import { extractBusinessDateRange } from '../shared/filename-date';
 
 const ROOT_FOLDER = 'webxport';
 
@@ -16,7 +17,6 @@ export function initDownloads(): void {
       return;
     }
     const sub = sanitize(session.script.archive.folderName || session.script.name || 'unnamed');
-    const date = todayLocal();
 
     // For API replay (data: URL), Chrome generates a generic name (e.g. "下载") with
     // no extension. Use the chain's recorded filename to recover the real extension —
@@ -39,7 +39,14 @@ export function initDownloads(): void {
     const ext = extractExt(origBase);
     const seq = session.downloadedFiles.length;
     const suffix = seq > 0 ? `_${seq + 1}` : '';
-    const newBase = `${sub}_${date}${suffix}${ext}`;
+    // 业务日期优先于「今天」——拉昨天 / 上周的数据时归档名应该带数据日期，
+    // 不能用 new Date()。从平台给的 filename 抠（Shopee: "...2026_05_13-2026_05_16.csv"
+    // → 业务日期范围 2026-05-13 到 2026-05-16）。抠不到才退到今天。
+    const range = extractBusinessDateRange(origBase);
+    const dateLabel = range
+      ? (range.begin === range.end ? range.begin : `${range.begin}_to_${range.end}`)
+      : todayLocal();
+    const newBase = `${sub}_${dateLabel}${suffix}${ext}`;
     const filename = `${ROOT_FOLDER}/${sub}/${newBase}`;
     console.log('[webxport] redirecting download to:', filename);
     suggest({ filename, conflictAction: 'uniquify' });
@@ -144,3 +151,4 @@ function todayLocal(): string {
   const dd = String(d.getDate()).padStart(2, '0');
   return `${yyyy}-${mm}-${dd}`;
 }
+

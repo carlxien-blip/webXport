@@ -1153,13 +1153,31 @@ function pad2(n: number): string {
 
 function DiagnosisCard({ script }: { script: Script }) {
   const d = diagnoseScript(script);
+  const [copied, setCopied] = useState(false);
   const cls =
     d.level === 'success' ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
       : d.level === 'warning' ? 'bg-amber-50 border-amber-300 text-amber-900'
         : 'bg-red-50 border-red-300 text-red-900';
   return (
     <div className={`border rounded p-3 flex flex-col gap-1 ${cls}`}>
-      <div className="font-medium text-sm">{d.title}</div>
+      <div className="flex items-center justify-between gap-2">
+        <div className="font-medium text-sm">{d.title}</div>
+        <button
+          onClick={async () => {
+            try {
+              await navigator.clipboard.writeText(buildDiagnosticDump(script));
+              setCopied(true);
+              setTimeout(() => setCopied(false), 2000);
+            } catch {
+              setCopied(false);
+            }
+          }}
+          className="text-[10px] px-1.5 py-0.5 rounded border border-current opacity-70 hover:opacity-100 shrink-0"
+          title="把链路结构 + 参数信息复制到剪贴板，发给开发者排查"
+        >
+          {copied ? '✓ 已复制' : '📋 复制诊断'}
+        </button>
+      </div>
       {d.bullets.length > 0 && (
         <ul className="text-xs flex flex-col gap-1 mt-1">
           {d.bullets.map((b, i) => <li key={i}>{b}</li>)}
@@ -1167,6 +1185,82 @@ function DiagnosisCard({ script }: { script: Script }) {
       )}
     </div>
   );
+}
+
+/** 把 script 的关键诊断信息序列化成可粘贴的文本，给「DevTools 被禁用」
+ *  的指纹浏览器用户用——他们 ctrl-C 不到 console，靠这个按钮一键复制。 */
+function buildDiagnosticDump(script: Script): string {
+  const lines: string[] = [];
+  lines.push(`# webXport 诊断信息`);
+  lines.push(`脚本: ${script.name}`);
+  lines.push(`URL: ${script.targetUrl}`);
+  lines.push(`归属 Profile: ${script.ownerProfileLabel ?? '(空)'}`);
+  lines.push(`步骤数: ${script.steps.length}`);
+  lines.push(`链路数: ${script.apiChains?.length ?? 0}`);
+  lines.push('');
+  (script.apiChains ?? []).forEach((c, i) => {
+    lines.push(`--- chain ${i + 1} (confidence=${c.confidence}) ---`);
+    lines.push(`download: ${c.downloadFilename}`);
+    lines.push(`reasons: ${c.reasons.join(' | ')}`);
+    dumpReq(lines, 'submit', c.submit);
+    if (c.polls.length === 0) {
+      lines.push(`polls: (无)`);
+    } else {
+      c.polls.forEach((p, j) => dumpReq(lines, `poll[${j}]`, p));
+    }
+    dumpReq(lines, 'final', c.final);
+    lines.push('');
+  });
+  lines.push(`apiParams: ${JSON.stringify(script.apiParams ?? [], null, 2)}`);
+  lines.push('');
+  const last = script.runs[0];
+  if (last) {
+    lines.push(`最近运行: ${new Date(last.startedAt).toLocaleString()} status=${last.status}`);
+    if (last.error) lines.push(`  error: ${last.error.slice(0, 500)}`);
+  }
+  lines.push('');
+  lines.push(`# 注：响应体当前录制管线没存（chrome.webRequest 限制），需要时另开口子`);
+  return lines.join('\n');
+}
+
+function dumpReq(lines: string[], label: string, req: CapturedRequest | undefined): void {
+  if (!req) {
+    lines.push(`${label}: (无)`);
+    return;
+  }
+  lines.push(`${label}: ${req.method} ${req.url}`);
+  lines.push(`  resp: status=${req.responseStatus ?? '?'} ct=${req.responseContentType ?? '?'} len=${req.responseContentLength ?? '?'}`);
+  if (req.bodyText) {
+    const body = req.bodyText.length > 500
+      ? req.bodyText.slice(0, 500) + `… (truncated, total ${req.bodyText.length})`
+      : req.bodyText;
+    lines.push(`  body: ${body}`);
+  }
+  const interesting = pickInterestingHeaders(req.requestHeaders);
+  if (interesting.length > 0) {
+    lines.push(`  headers: ${interesting.join(' ; ')}`);
+  }
+}
+
+/** 请求头筛选 + 脱敏：cookie / authorization / bearer / set-cookie 一律打码（保留头名）；
+ *  长度 > 80 的值也截断（避免完整签名泄漏）；只挑跟链路诊断有关的关键头 + 自定义 X-* 头。 */
+function pickInterestingHeaders(headers: CapturedRequest['requestHeaders']): string[] {
+  if (!headers) return [];
+  const SENSITIVE = /^(cookie|set-cookie|authorization|proxy-authorization)$/i;
+  const KEEP = /^(content-type|accept|origin|referer|x-.+)$/i;
+  const out: string[] = [];
+  for (const h of headers) {
+    const name = h.name.toLowerCase();
+    if (SENSITIVE.test(name)) {
+      out.push(`${h.name}=<REDACTED>`);
+      continue;
+    }
+    if (!KEEP.test(name)) continue;
+    let value = h.value ?? '';
+    if (value.length > 80) value = value.slice(0, 80) + `…(${value.length})`;
+    out.push(`${h.name}=${value}`);
+  }
+  return out;
 }
 
 function ApiParamRow({ param }: { param: ApiParam }) {
@@ -1195,6 +1289,13 @@ function humanizeDateSample(sample: string, type: ApiParam['type']): string {
   }
   if (type === 'date_unix_ms' && /^\d{13}$/.test(sample)) {
     const d = new Date(parseInt(sample, 10));
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${dd}`;
+  }
+  if (type === 'date_unix_s' && /^\d{10}$/.test(sample)) {
+    const d = new Date(parseInt(sample, 10) * 1000);
     const y = d.getFullYear();
     const m = String(d.getMonth() + 1).padStart(2, '0');
     const dd = String(d.getDate()).padStart(2, '0');

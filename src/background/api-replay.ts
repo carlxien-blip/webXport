@@ -206,21 +206,40 @@ function inTabReplay(
 
       // findDownloadableUrl: recursively search any JSON for a URL field that
       // looks like a downloadable file (or an OSS/S3-style signed URL).
+      // Accepts BOTH absolute (https://...) and path-absolute relative URLs
+      // (/api/...). Shopee returns `data.download_url: "/api/pas/v1/.../direct_download/?export_id=..."`
+      // — relative to the same host as the submit, must be resolved against
+      // submitOrigin before fetch().
+      const submitOrigin = (() => {
+        try { return new URL(chain.submit.url).origin; } catch { return ''; }
+      })();
+      function resolveUrl(u: string): string {
+        if (/^https?:\/\//.test(u)) return u;
+        if (u.startsWith('/') && submitOrigin) return submitOrigin + u;
+        return u; // fallback — let fetch fail naturally
+      }
       function findDownloadableUrl(obj: unknown): string | null {
         if (obj === null || obj === undefined) return null;
         if (typeof obj === 'string') {
-          if (!/^https?:\/\//.test(obj)) return null;
+          const isAbs = /^https?:\/\//.test(obj);
+          const isPath = obj.startsWith('/') && obj.length > 1 && !obj.startsWith('//');
+          if (!isAbs && !isPath) return null;
           // Direct ext or known CDN host or query containing Signature/Expires
-          if (/\.(xlsx?|csv|pdf|zip|docx?)(\?|$)/i.test(obj)) return obj;
-          if (/\.(oss|cos|s3|cloudfront|qcloud|amazonaws|cdn)\./i.test(obj)) return obj;
-          if (/[?&](Signature|Expires|sign|signature)=/i.test(obj)) return obj;
+          if (/\.(xlsx?|csv|pdf|zip|docx?)(\?|$)/i.test(obj)) return resolveUrl(obj);
+          if (/\.(oss|cos|s3|cloudfront|qcloud|amazonaws|cdn)\./i.test(obj)) return resolveUrl(obj);
+          if (/[?&](Signature|Expires|sign|signature)=/i.test(obj)) return resolveUrl(obj);
           return null;
         }
         if (typeof obj !== 'object') return null;
         const o = obj as Record<string, unknown>;
         for (const k of keyLists.downloadableUrlKeys) {
           const v = o[k];
-          if (typeof v === 'string' && /^https?:\/\//.test(v)) return v;
+          if (typeof v !== 'string') continue;
+          if (/^https?:\/\//.test(v)) return v;
+          // 关键修复：相对路径也接收（如 Shopee data.download_url: "/api/.../direct_download/?export_id=..."）
+          if (v.startsWith('/') && v.length > 1 && !v.startsWith('//')) {
+            return resolveUrl(v);
+          }
         }
         for (const v of Object.values(o)) {
           const found = findDownloadableUrl(v);

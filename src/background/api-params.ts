@@ -188,6 +188,14 @@ function findDateSubstrings(s: string): SubMatch[] {
     if (out.some(o => m.index! >= o.start && m.index! < o.end)) continue;
     out.push({ start: m.index!, end: m.index! + 13, value: m[0], type: 'date_unix_ms' });
   }
+  // 10-digit Unix seconds, year 2000-2100. Used by Shopee (from=1779292800),
+  // Aliexpress, some TikTok ads endpoints. Same lookaround discipline as ms.
+  for (const m of s.matchAll(/(?<!\d)\d{10}(?!\d)/g)) {
+    const ts = parseInt(m[0], 10);
+    if (ts < 946684800 || ts > 4102444800) continue;
+    if (out.some(o => m.index! >= o.start && m.index! < o.end)) continue;
+    out.push({ start: m.index!, end: m.index! + 10, value: m[0], type: 'date_unix_s' });
+  }
   // 8-digit YYYYMMDD with year sanity check (same lookaround protection)
   for (const m of s.matchAll(/(?<!\d)\d{8}(?!\d)/g)) {
     if (!yearOk(m[0].slice(0, 4))) continue;
@@ -307,6 +315,9 @@ function parseSample(s: string, type: ApiParamType): Date | null {
   if (type === 'date_unix_ms' && /^\d{13}$/.test(s)) {
     return new Date(parseInt(s, 10));
   }
+  if (type === 'date_unix_s' && /^\d{10}$/.test(s)) {
+    return new Date(parseInt(s, 10) * 1000);
+  }
   if (type === 'date_with_time' && /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}$/.test(s)) {
     return new Date(s.slice(0, 10) + 'T00:00:00');
   }
@@ -367,6 +378,19 @@ function formatForType(d: Date, type: ApiParamType, sample?: string): string {
       }
       const targetMidnight = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
       return String(targetMidnight + timeOfDayMs);
+    }
+    case 'date_unix_s': {
+      // Same time-of-day preservation as ms variant, but in seconds. Shopee
+      // begin uses 00:00:00 of day, end uses 23:59:59 — keep that offset on substitute.
+      let timeOfDayS = 0;
+      if (sample && /^\d{10}$/.test(sample)) {
+        const sSec = parseInt(sample, 10);
+        const sDate = new Date(sSec * 1000);
+        const sMidnight = Math.floor(new Date(sDate.getFullYear(), sDate.getMonth(), sDate.getDate()).getTime() / 1000);
+        timeOfDayS = sSec - sMidnight;
+      }
+      const targetMidnight = Math.floor(new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() / 1000);
+      return String(targetMidnight + timeOfDayS);
     }
     case 'date_with_time': {
       // Preserve the time-of-day suffix from the sample: begin is recorded as

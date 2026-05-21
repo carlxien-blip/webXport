@@ -5,6 +5,7 @@
 import { describe, it, expect } from 'vitest';
 import { detectChain } from '../src/background/api-capture';
 import { detectParams } from '../src/background/api-params';
+import { extractBusinessDateRange } from '../src/shared/filename-date';
 import { DEFAULT_RULES, validateRuleSet, getRules, setRemoteRules, type RuleSet } from '../src/shared/rules';
 import { hasRequestBoundSignHeaders, isXhsSignedUrl } from '../src/shared/signing';
 import type { CapturedRequest, ApiChain } from '../src/shared/types';
@@ -184,6 +185,17 @@ describe('detectParams', () => {
     expect(params.filter(p => p.type === 'date_unix_ms').length).toBeGreaterThanOrEqual(1);
   });
 
+  it('10-digit Unix seconds detected as date_unix_s (Shopee from=/to=)', () => {
+    // 1779292800 = 2026-05-21 00:00:00 UTC, 1779379199 = end of day
+    const ch = makeChain({
+      submitUrl: 'https://seller.shopee.tw/portal/marketing/pas/index?from=1779292800&to=1779379199',
+    });
+    const params = detectParams([ch]);
+    expect(params.filter(p => p.type === 'date_unix_s').length).toBe(2);
+    // Should NOT be misclassified as ms
+    expect(params.filter(p => p.type === 'date_unix_ms').length).toBe(0);
+  });
+
   it('YYYYMMDD detected as date_yyyymmdd', () => {
     const ch = makeChain({
       submitUrl: 'https://x.com/submit',
@@ -230,6 +242,41 @@ describe('validateRuleSet', () => {
 // hasRequestBoundSignHeaders — xhs _webmsxyw refresh gate
 // 回归：万相台/阿里妈妈也送 `x-t` header，不能误判为 xhs 触发 7.5s 重试
 // ─────────────────────────────────────────────────────────────────────
+
+// ─────────────────────────────────────────────────────────────────────
+// extractBusinessDateRange — 归档文件名按业务日期，不用 today
+// ─────────────────────────────────────────────────────────────────────
+
+describe('extractBusinessDateRange', () => {
+  it('Shopee CSV: 抠出日期范围 begin/end', () => {
+    expect(extractBusinessDateRange('蝦皮廣告-總體-數據-2026_05_13-2026_05_16.csv'))
+      .toEqual({ begin: '2026-05-13', end: '2026-05-16' });
+  });
+
+  it('单日期: begin === end', () => {
+    expect(extractBusinessDateRange('小红书_笔记_2026-05-20.xlsx'))
+      .toEqual({ begin: '2026-05-20', end: '2026-05-20' });
+  });
+
+  it('YYYYMMDD 紧凑格式', () => {
+    expect(extractBusinessDateRange('report_20260520.xlsx'))
+      .toEqual({ begin: '2026-05-20', end: '2026-05-20' });
+  });
+
+  it('文件名里没日期 → null（调用方退到今天）', () => {
+    expect(extractBusinessDateRange('report.csv')).toBeNull();
+    expect(extractBusinessDateRange('export-final.xlsx')).toBeNull();
+  });
+
+  it('避开长 ID（16 位 aavid 等）被误判为 YYYYMMDD', () => {
+    // aavid 1816116436012548 含 18161164 等连续 8 位，但 lookaround 限定了独立 8 位
+    expect(extractBusinessDateRange('report_aavid1816116436012548.xlsx')).toBeNull();
+  });
+
+  it('非法月日（年份合规但月日不合规）→ 跳过', () => {
+    expect(extractBusinessDateRange('weird_2026-13-45.csv')).toBeNull();
+  });
+});
 
 describe('hasRequestBoundSignHeaders', () => {
   it('小红书 host + x-s/x-t → true (need refresh)', () => {
