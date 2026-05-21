@@ -26,7 +26,7 @@ import { pullAndMerge, flushQueue } from './cloud-sync';
 import { getDirtyState, bootstrapDirtyIfNeeded, needsOwnerBootstrap, markOwnerBootstrapped } from './sync-queue';
 import { readSettings, setReportPlatforms, setReportFailures } from './platform-report';
 import { getProfile, setProfileLabel } from './profile';
-import { startCapture, stopCapture } from './api-capture';
+import { startCapture, stopCapture, attachResponseBody } from './api-capture';
 import { detectParams } from './api-params';
 import { installLogBuffer } from './log-buffer';
 import { initRulesLoader } from './rules-loader';
@@ -64,6 +64,24 @@ chrome.runtime.onMessage.addListener((msg: PopupToBackground | ContentToBackgrou
 
   if (msg.type === 'rec/step') {
     queueAppendStep((msg as Extract<ContentToBackground, { type: 'rec/step' }>).step);
+    sendResponse({ type: 'ok' } satisfies BackgroundToPopup);
+    return false;
+  }
+
+  if (msg.type === 'rec/response-body') {
+    const tabId = sender.tab?.id;
+    if (tabId !== undefined) {
+      const r = msg as Extract<ContentToBackground, { type: 'rec/response-body' }>;
+      attachResponseBody(tabId, {
+        url: r.url,
+        method: r.method,
+        startedAt: r.startedAt,
+        status: r.status,
+        bodyText: r.bodyText,
+        bodyTruncated: r.bodyTruncated,
+        bodyOmitted: r.bodyOmitted,
+      });
+    }
     sendResponse({ type: 'ok' } satisfies BackgroundToPopup);
     return false;
   }

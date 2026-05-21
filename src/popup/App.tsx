@@ -1218,8 +1218,6 @@ function buildDiagnosticDump(script: Script): string {
     lines.push(`最近运行: ${new Date(last.startedAt).toLocaleString()} status=${last.status}`);
     if (last.error) lines.push(`  error: ${last.error.slice(0, 500)}`);
   }
-  lines.push('');
-  lines.push(`# 注：响应体当前录制管线没存（chrome.webRequest 限制），需要时另开口子`);
   return lines.join('\n');
 }
 
@@ -1234,7 +1232,16 @@ function dumpReq(lines: string[], label: string, req: CapturedRequest | undefine
     const body = req.bodyText.length > 500
       ? req.bodyText.slice(0, 500) + `… (truncated, total ${req.bodyText.length})`
       : req.bodyText;
-    lines.push(`  body: ${body}`);
+    lines.push(`  req body: ${body}`);
+  }
+  // 响应体（MAIN-world fetch-interceptor 抓的）：JSON/text 截 500，binary 标记原因
+  if (req.responseBodyText) {
+    const text = req.responseBodyText;
+    const shown = text.length > 500 ? text.slice(0, 500) + `… (cut, total ${text.length})` : text;
+    const truncated = req.responseBodyTruncated ? ' [16KB-capped]' : '';
+    lines.push(`  resp body${truncated}: ${shown}`);
+  } else if (req.responseBodyOmitted) {
+    lines.push(`  resp body: <skipped: ${req.responseBodyOmitted}>`);
   }
   const interesting = pickInterestingHeaders(req.requestHeaders);
   if (interesting.length > 0) {

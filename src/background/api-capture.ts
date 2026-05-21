@@ -76,6 +76,46 @@ export function isCapturing(tabId: number): boolean {
   return capturedByTab.has(tabId);
 }
 
+/** MAIN-world fetch-interceptor 抛上来的响应体匹配回对应的 CapturedRequest。
+ *  没有 requestId（MAIN 拿不到 webRequest 的内部 id），按 (method + url) +
+ *  startedAt 最近邻匹配。容差 5s 处理两边 Date.now() 漂移。 */
+export function attachResponseBody(
+  tabId: number,
+  payload: {
+    url: string;
+    method: string;
+    startedAt: number;
+    status: number;
+    bodyText?: string;
+    bodyTruncated?: boolean;
+    bodyOmitted?: 'binary' | 'too-large' | 'error';
+  }
+): void {
+  const buf = capturedByTab.get(tabId);
+  if (!buf) return; // not recording this tab
+
+  const MATCH_WINDOW_MS = 5000;
+  let best: CapturedRequest | null = null;
+  let bestDelta = Infinity;
+  for (const r of buf.values()) {
+    if (r.method !== payload.method) continue;
+    if (r.url !== payload.url) continue;
+    const delta = Math.abs(r.startedAt - payload.startedAt);
+    if (delta > MATCH_WINDOW_MS) continue;
+    if (delta < bestDelta) {
+      bestDelta = delta;
+      best = r;
+    }
+  }
+  if (!best) return; // 匹配不上——可能是录制开始前的请求、或被 noise 过滤了
+  if (payload.bodyText !== undefined) {
+    best.responseBodyText = payload.bodyText;
+    if (payload.bodyTruncated) best.responseBodyTruncated = true;
+  } else if (payload.bodyOmitted) {
+    best.responseBodyOmitted = payload.bodyOmitted;
+  }
+}
+
 // ─────────────────────────────────────────────────────────────────────
 // 监听器
 // ─────────────────────────────────────────────────────────────────────

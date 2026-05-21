@@ -6,7 +6,18 @@ export type ContentToBackground =
   | { type: 'replay/step-done'; index: number }
   | { type: 'replay/step-failed'; index: number; error: string }
   | { type: 'replay/frame-switch'; index: number }
-  | { type: 'replay/complete' };
+  | { type: 'replay/complete' }
+  | {
+      type: 'rec/response-body';
+      url: string;
+      method: string;
+      startedAt: number;
+      status: number;
+      contentType: string | null;
+      bodyText?: string;
+      bodyTruncated?: boolean;
+      bodyOmitted?: 'binary' | 'too-large' | 'error';
+    };
 
 export type BackgroundToContent =
   | { type: 'rec/start'; name: string; stepCount: number }

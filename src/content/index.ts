@@ -43,6 +43,16 @@ function kickoffReplay(script: import('../shared/types').Script, fromIndex: numb
   });
 }
 
+function setRecordingFlagInMainWorld(active: boolean): void {
+  // 翻 MAIN-world fetch-interceptor 的录制 flag。MAIN 和 ISOLATED 共享 DOM 但
+  // 不共享 JS，所以靠 window.postMessage 跨 world 通信。
+  try {
+    window.postMessage({ tag: 'webxport/recording-state', active }, window.location.origin);
+  } catch {
+    // 部分 about: / chrome: 页面 postMessage 会抛——静默
+  }
+}
+
 function handleBackgroundMessage(
   msg: BackgroundToContent,
   _sender: chrome.runtime.MessageSender,
@@ -51,10 +61,12 @@ function handleBackgroundMessage(
   switch (msg.type) {
     case 'rec/start':
       startRecording(msg.name, msg.stepCount);
+      setRecordingFlagInMainWorld(true);
       sendResponse({ ok: true });
       return false;
     case 'rec/stop':
       stopRecording();
+      setRecordingFlagInMainWorld(false);
       sendResponse({ ok: true });
       return false;
     case 'rec/step-count':
@@ -86,5 +98,25 @@ if (!window.__webxport_content_initialized__) {
   document.addEventListener('__webxport_refresh_state__', refreshState);
   document.addEventListener('__webxport_abort_replay__', () => abortReplay());
   chrome.runtime.onMessage.addListener(handleBackgroundMessage);
+
+  // 监听 MAIN-world fetch-interceptor 抛回来的响应体，转给 background 让它挂到
+  // 对应 CapturedRequest 上。只在 e.source === window 时接受（防外部网页冒充）。
+  window.addEventListener('message', (e: MessageEvent) => {
+    if (e.source !== window) return;
+    const d = e.data as { tag?: string } | undefined;
+    if (!d || d.tag !== 'webxport/fetch-response') return;
+    const msg: ContentToBackground = {
+      type: 'rec/response-body',
+      url: (d as { url: string }).url,
+      method: (d as { method: string }).method,
+      startedAt: (d as { startedAt: number }).startedAt,
+      status: (d as { status: number }).status,
+      contentType: (d as { contentType: string | null }).contentType,
+      bodyText: (d as { bodyText?: string }).bodyText,
+      bodyTruncated: (d as { bodyTruncated?: boolean }).bodyTruncated,
+      bodyOmitted: (d as { bodyOmitted?: 'binary' | 'too-large' | 'error' }).bodyOmitted,
+    };
+    chrome.runtime.sendMessage(msg).catch(() => {});
+  });
 }
 refreshState();

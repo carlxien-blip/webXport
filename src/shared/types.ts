@@ -73,6 +73,15 @@ export interface CapturedRequest {
   responseStatus?: number;
   responseContentType?: string;
   responseContentLength?: number;
+  /** Response body (text only, truncated to ~16KB). Captured by MAIN-world
+   *  fetch/XHR interceptor — chrome.webRequest can't get this. Used for:
+   *  (a) chain detection (e.g. spotting `data.download_url` in submit response),
+   *  (b) diagnostic dumps when a chain fails. */
+  responseBodyText?: string;
+  /** True if response body was truncated (i.e. original was > 16KB). */
+  responseBodyTruncated?: boolean;
+  /** True if we intentionally skipped reading body (binary content). */
+  responseBodyOmitted?: 'binary' | 'too-large' | 'error';
 }
 
 export interface ApiChain {
