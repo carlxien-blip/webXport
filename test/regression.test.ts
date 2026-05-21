@@ -6,6 +6,7 @@ import { describe, it, expect } from 'vitest';
 import { detectChain } from '../src/background/api-capture';
 import { detectParams } from '../src/background/api-params';
 import { DEFAULT_RULES, validateRuleSet, getRules, setRemoteRules, type RuleSet } from '../src/shared/rules';
+import { hasRequestBoundSignHeaders, isXhsSignedUrl } from '../src/shared/signing';
 import type { CapturedRequest, ApiChain } from '../src/shared/types';
 
 // ─────────────────────────────────────────────────────────────────────
@@ -222,6 +223,38 @@ describe('validateRuleSet', () => {
   it('rejects non-array taskIdKeys', () => {
     const bad: any = { ...DEFAULT_RULES, taskIdKeys: 'not-an-array' };
     expect(validateRuleSet(bad)).toBe(false);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────
+// hasRequestBoundSignHeaders — xhs _webmsxyw refresh gate
+// 回归：万相台/阿里妈妈也送 `x-t` header，不能误判为 xhs 触发 7.5s 重试
+// ─────────────────────────────────────────────────────────────────────
+
+describe('hasRequestBoundSignHeaders', () => {
+  it('小红书 host + x-s/x-t → true (need refresh)', () => {
+    const r = req({ url: 'https://ad.xiaohongshu.com/api/foo' });
+    r.requestHeaders = [{ name: 'X-S', value: 'abc' }, { name: 'X-t', value: '1700000000' }];
+    expect(hasRequestBoundSignHeaders(r)).toBe(true);
+  });
+
+  it('万相台 / 阿里妈妈 host + x-t → false (NOT xhs, do NOT call _webmsxyw)', () => {
+    const r = req({ url: 'https://one.alimama.com/report/createDownLoadTask.json' });
+    r.requestHeaders = [{ name: 'x-t', value: '1700000000' }];
+    expect(hasRequestBoundSignHeaders(r)).toBe(false);
+  });
+
+  it('xiaohongshu host without x-s/x-t → false', () => {
+    const r = req({ url: 'https://www.xiaohongshu.com/explore' });
+    r.requestHeaders = [{ name: 'content-type', value: 'application/json' }];
+    expect(hasRequestBoundSignHeaders(r)).toBe(false);
+  });
+
+  it('isXhsSignedUrl matches subdomains, rejects look-alikes', () => {
+    expect(isXhsSignedUrl('https://ad.xiaohongshu.com/x')).toBe(true);
+    expect(isXhsSignedUrl('https://creator.xiaohongshu.com/x')).toBe(true);
+    expect(isXhsSignedUrl('https://xiaohongshu.com.evil.com/x')).toBe(false);
+    expect(isXhsSignedUrl('https://alimama.com/x')).toBe(false);
   });
 });
 

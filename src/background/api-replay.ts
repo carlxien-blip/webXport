@@ -110,11 +110,17 @@ function inTabReplay(
       return !!(window as unknown as { __webxport_api_abort?: boolean }).__webxport_api_abort;
     }
 
-    // True if the request's recorded headers include x-s / x-t.
-    // Those platforms (小红书) sign every fetch; chrome.downloads bypasses headers,
-    // so for these we must fetch in-tab with the (pre-refreshed) signed headers.
-    function reqSignedByHeaders(req: { requestHeaders?: Array<{ name: string }> } | undefined): boolean {
-      if (!req?.requestHeaders) return false;
+    // True if the request's recorded headers include x-s / x-t AND host is xhs.
+    // Those platforms (小红书 *.xiaohongshu.com) sign every fetch; chrome.downloads
+    // bypasses headers, so we must fetch in-tab with the (pre-refreshed) signed
+    // headers. Host gate prevents firing on alimama / similar that happen to send
+    // an `x-t` timestamp of their own. (Mirror of shared/signing.ts; this runs
+    // inside chrome.scripting.executeScript so can't import.)
+    function reqSignedByHeaders(req: { url?: string; requestHeaders?: Array<{ name: string }> } | undefined): boolean {
+      if (!req?.requestHeaders || !req?.url) return false;
+      let host = '';
+      try { host = new URL(req.url).host; } catch { return false; }
+      if (!/(?:^|\.)xiaohongshu\.com$/i.test(host)) return false;
       return req.requestHeaders.some(h => /^x-s$|^x-t$/i.test(h.name));
     }
 
