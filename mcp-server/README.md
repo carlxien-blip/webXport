@@ -2,6 +2,17 @@
 
 MCP server that lets AI agents (Claude Code / Cursor / Codex / Cherry Studio, anything MCP-capable) call your locally-recorded webXport browser workflows.
 
+## Changelog
+
+### 0.3.0 (2026-05-22)
+- **Multi-Profile support**: server now accepts concurrent WebSocket connections from multiple Chrome Profiles (cross-border sellers running multi-shop setups). `list_scripts` aggregates across all Profiles; each script entry includes a `profile` field for AI to disambiguate same-name scripts.
+- **`run_script` / `set_schedule` / `update_script_params` / `get_runs(name)`**: when same script name exists in multiple Profiles, pass `profile` arg to specify which one. Single-match case auto-routes.
+- **Breaking**: `get_recent_logs` return shape changed from flat `LogEntry[]` to `[{profile, entries: LogEntry[]}]` (so logs from each Profile are annotated). AI prompts written for 0.2.0 may need updating.
+- **Breaking**: `get_runs` without `name` returns flat list with `profile` field per entry instead of grouped-by-name (server-side flattening; same data).
+
+### 0.2.0
+- Initial public release.
+
 ## Install (in your AI client)
 
 **Prerequisite**: webXport Chrome extension installed and logged in. https://chromewebstore.google.com/detail/apdnkhgfafpdaomlomplocldgbmipmoh
