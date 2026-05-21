@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { Script, RunResult, ApiChain, ApiParam, CapturedRequest, Step, SelectorBundle } from '../shared/types';
 import { diagnoseScript } from './diagnose';
-import type { RunState, LicenseStatusWire, SettingsWire, AuthWire, UpdateStateWire, SyncStateWire } from '../shared/messages';
+import type { RunState, LicenseStatusWire, SettingsWire, AuthWire, UpdateStateWire, SyncStateWire, ProfileWire } from '../shared/messages';
 import {
   listScripts,
   deleteScript,
@@ -23,6 +23,8 @@ import {
   flushSync,
   getSettings,
   setSettings,
+  getProfile,
+  setProfileLabel,
   type RecordingState,
 } from './api';
 import { URLS } from '../shared/api-base';
@@ -41,12 +43,13 @@ export function App() {
   const [update, setUpdate] = useState<UpdateStateWire | null>(null);
   const [sync, setSync] = useState<SyncStateWire | null>(null);
   const [settings, setSettingsState] = useState<SettingsWire | null>(null);
+  const [profile, setProfile] = useState<ProfileWire | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const refresh = async () => {
     try {
-      const [s, r, rs, lc, au, up, sy, st] = await Promise.all([
-        listScripts(), getRecordingState(), getRunState(), getLicense(), getAuth(), getUpdate(), getSyncState(), getSettings(),
+      const [s, r, rs, lc, au, up, sy, st, pr] = await Promise.all([
+        listScripts(), getRecordingState(), getRunState(), getLicense(), getAuth(), getUpdate(), getSyncState(), getSettings(), getProfile(),
       ]);
       setScripts(s);
       setRec(r);
@@ -56,6 +59,7 @@ export function App() {
       setUpdate(up);
       setSync(sy);
       setSettingsState(st);
+      setProfile(pr);
     } catch (e) {
       setError((e as Error).message);
     }
@@ -101,6 +105,13 @@ export function App() {
           await refresh();
         }}
       />
+      <ProfileBar
+        profile={profile}
+        onRename={async (label) => {
+          const updated = await setProfileLabel(label);
+          setProfile(updated);
+        }}
+      />
       <SettingsBar
         settings={settings}
         onChange={async (next) => {
@@ -138,6 +149,7 @@ export function App() {
         <HomeView
           scripts={scripts}
           dirtyIds={new Set(sync?.dirtyScriptIds ?? [])}
+          profile={profile}
           onStartRecording={async (name) => {
             try {
               const tabId = await getActiveTabId();
@@ -169,8 +181,22 @@ export function App() {
             catch (e) { setError((e as Error).message); }
           }}
           onRun={async (id) => {
-            try { await runScript(id); }
-            catch (e) { setError((e as Error).message); }
+            try {
+              // 跨 Profile 警告：脚本归属和当前 Profile 不一样时，cookie 几乎肯定
+              // 不对（每店一个 Profile 是设计前提）。不强拦——有人就是想跨 Profile
+              // 跑相同 UI 的脚本——但默认拦一下避免拉错店数据。
+              const target = scripts.find((s) => s.id === id);
+              if (target?.ownerProfileId && profile && target.ownerProfileId !== profile.id) {
+                const ok = confirm(
+                  `这个脚本是在「${target.ownerProfileLabel ?? '别的 Profile'}」录的，\n` +
+                  `当前 Profile 是「${profile.label}」。\n\n` +
+                  `cookie / 登录店铺很可能不一样，跑出来可能是错的店或者直接失败。\n\n` +
+                  `还是要跑吗？`
+                );
+                if (!ok) return;
+              }
+              await runScript(id);
+            } catch (e) { setError((e as Error).message); }
           }}
           onDelete={async (id) => {
             try {
@@ -287,6 +313,38 @@ function AccountBar({
 
 /** 首次登录引导：第一次登录、还没有任何脚本时，告诉用户下一步该做什么。
  *  用户可以「我知道了」永久关掉。状态存在 chrome.storage.local，不入 wire 协议。 */
+/** 顶部一行，显示当前 Profile 名 + 改名按钮。
+ *  多店电商把每家店开成一个 Chrome Profile，这一行让他们一眼确认
+ *  「现在录/跑的就是我以为的那家店」。 */
+function ProfileBar({
+  profile,
+  onRename,
+}: {
+  profile: ProfileWire | null;
+  onRename: (label: string) => Promise<void>;
+}) {
+  if (!profile) return null;
+  return (
+    <div className="flex items-center justify-between text-xs text-neutral-600 -mt-1">
+      <span>
+        📍 当前 Profile：<span className="font-medium text-neutral-800">{profile.label}</span>
+      </span>
+      <button
+        onClick={async () => {
+          const next = prompt('给这个 Chrome Profile 起个名字（比如「店2 小红书」）：', profile.label);
+          if (next == null) return;
+          const trimmed = next.trim();
+          if (!trimmed || trimmed === profile.label) return;
+          await onRename(trimmed);
+        }}
+        className="text-blue-600 hover:underline"
+      >
+        改名
+      </button>
+    </div>
+  );
+}
+
 function OnboardingCard({ show }: { show: boolean }) {
   const KEY = 'webxport.onboarding.dismissed';
   const [dismissed, setDismissed] = useState<boolean | null>(null);
@@ -508,17 +566,30 @@ function RecordingBar({
 function HomeView({
   scripts,
   dirtyIds,
+  profile,
   onStartRecording,
   onOpen,
   onImportScripts,
 }: {
   scripts: Script[];
   dirtyIds: Set<string>;
+  profile: ProfileWire | null;
   onStartRecording: (name: string) => void;
   onOpen: (id: string) => void;
   onImportScripts: (incoming: Script[]) => Promise<void>;
 }) {
   const [name, setName] = useState('');
+  // 「全部 / 当前 Profile」过滤。多 Profile 用户默认看当前店的脚本；
+  // 单 Profile 用户感受不到（otherCount === 0 时切换按钮自动隐藏）。
+  const [scope, setScope] = useState<'mine' | 'all'>('mine');
+
+  const otherCount = profile
+    ? scripts.filter((s) => s.ownerProfileId && s.ownerProfileId !== profile.id).length
+    : 0;
+  const visible =
+    scope === 'all' || !profile
+      ? scripts
+      : scripts.filter((s) => !s.ownerProfileId || s.ownerProfileId === profile.id);
 
   return (
     <>
@@ -542,15 +613,33 @@ function HomeView({
       </div>
 
       <div className="flex flex-col gap-1">
-        <div className="text-xs text-neutral-500">已保存脚本（{scripts.length}）</div>
-        {scripts.length === 0 && (
+        <div className="flex items-center justify-between">
+          <div className="text-xs text-neutral-500">
+            已保存脚本（{visible.length}{scope === 'mine' && otherCount > 0 ? ` / 共 ${scripts.length}` : ''}）
+          </div>
+          {otherCount > 0 && (
+            <button
+              onClick={() => setScope(scope === 'mine' ? 'all' : 'mine')}
+              className="text-xs text-blue-600 hover:underline"
+            >
+              {scope === 'mine' ? `显示其他 Profile（${otherCount}）` : '只看当前 Profile'}
+            </button>
+          )}
+        </div>
+        {visible.length === 0 && scripts.length === 0 && (
           <div className="text-sm text-neutral-400 py-4 text-center">还没有脚本，先去录一个</div>
         )}
-        {scripts.map((s) => (
+        {visible.length === 0 && scripts.length > 0 && (
+          <div className="text-sm text-neutral-400 py-4 text-center">
+            这个 Profile 下还没录脚本；点右上「显示其他 Profile」看别处录的
+          </div>
+        )}
+        {visible.map((s) => (
           <ScriptRow
             key={s.id}
             script={s}
             dirty={dirtyIds.has(s.id)}
+            currentProfileId={profile?.id ?? null}
             onOpen={() => onOpen(s.id)}
           />
         ))}
@@ -686,19 +775,43 @@ function triggerJsonDownload(filename: string, data: unknown): void {
   }
 }
 
-function ScriptRow({ script, dirty, onOpen }: { script: Script; dirty: boolean; onOpen: () => void }) {
+function ScriptRow({
+  script,
+  dirty,
+  currentProfileId,
+  onOpen,
+}: {
+  script: Script;
+  dirty: boolean;
+  currentProfileId: string | null;
+  onOpen: () => void;
+}) {
+  const isForeign =
+    !!script.ownerProfileId &&
+    !!currentProfileId &&
+    script.ownerProfileId !== currentProfileId;
   return (
     <button
       onClick={onOpen}
-      className="text-left border rounded p-2 hover:bg-neutral-100 flex flex-col gap-1"
+      className={`text-left border rounded p-2 hover:bg-neutral-100 flex flex-col gap-1 ${isForeign ? 'bg-neutral-50 border-dashed' : ''}`}
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="text-sm font-medium truncate flex-1">{script.name}</span>
+        <span className={`text-sm font-medium truncate flex-1 ${isForeign ? 'text-neutral-500' : ''}`}>{script.name}</span>
         <SyncDot dirty={dirty} />
         <ScheduleBadge time={script.schedule.timeOfDay} />
       </div>
-      <div className="text-xs text-neutral-500 truncate">
-        {script.steps.length} 步 · {hostnameOf(script.targetUrl)}
+      <div className="text-xs text-neutral-500 truncate flex items-center gap-1">
+        {script.ownerProfileLabel && (
+          <span
+            className={`px-1.5 py-0.5 rounded text-[10px] ${isForeign ? 'bg-amber-50 text-amber-700 border border-amber-200' : 'bg-blue-50 text-blue-700 border border-blue-100'}`}
+            title={isForeign ? '这条脚本在别的 Chrome Profile 录的，当前 Profile 跑大概率会失败' : '这条脚本在当前 Profile 录的'}
+          >
+            {script.ownerProfileLabel}
+          </span>
+        )}
+        <span className="truncate">
+          {script.steps.length} 步 · {hostnameOf(script.targetUrl)}
+        </span>
       </div>
       {script.runs[0] && <LastRunBadge run={script.runs[0]} />}
     </button>

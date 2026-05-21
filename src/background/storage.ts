@@ -1,6 +1,7 @@
 import type { Script, RunResult } from '../shared/types';
 import { MAX_RUN_HISTORY } from '../shared/types';
 import { pushScript, pushDelete } from './cloud-sync';
+import { getProfile } from './profile';
 
 const KEY = 'webxport.scripts.v1';
 
@@ -41,7 +42,21 @@ export async function getScript(id: string): Promise<Script | null> {
 
 export async function upsertScript(script: Script): Promise<void> {
   // Local-originated write: stamp updatedAt so cloud sync gets a fresh LWW marker.
-  const next = { ...script, updatedAt: Date.now() };
+  // Owner Profile handling:
+  //   - ownerProfileId: stamp only if missing; never steal cross-Profile scripts
+  //   - ownerProfileLabel: for OWN scripts (or unstamped scripts about to become
+  //     ours), always refresh to current Profile label — so Profile rename
+  //     propagates to existing scripts. For foreign-Profile scripts, leave label
+  //     untouched even if we're editing them (e.g. schedule tweak in Profile B
+  //     on a script recorded in Profile A — don't relabel as Profile B).
+  const profile = await getProfile();
+  const isOwn = !script.ownerProfileId || script.ownerProfileId === profile.id;
+  const next: Script = {
+    ...script,
+    updatedAt: Date.now(),
+    ownerProfileId: script.ownerProfileId ?? profile.id,
+    ownerProfileLabel: isOwn ? profile.label : script.ownerProfileLabel,
+  };
   await writeSingle(next);
   void pushScript(next);
 }

@@ -34,6 +34,8 @@ export type PopupToBackground =
   | { type: 'update/check' }
   | { type: 'sync/get' }
   | { type: 'sync/flush' }
+  | { type: 'profile/get' }
+  | { type: 'profile/set-label'; label: string }
   | { type: 'settings/get' }
   | { type: 'settings/set'; settings: SettingsWire };
 
@@ -63,7 +65,15 @@ export type BackgroundToPopup =
   | { type: 'auth/result'; auth: AuthWire | null }
   | { type: 'update/result'; state: UpdateStateWire | null }
   | { type: 'sync/result'; state: SyncStateWire }
+  | { type: 'profile/result'; profile: ProfileWire }
   | { type: 'settings/result'; settings: SettingsWire };
+
+export interface ProfileWire {
+  /** Per-Profile UUID generated locally on first run. */
+  id: string;
+  /** User-editable friendly name ("店2 小红书"). Default "Profile-XXXX". */
+  label: string;
+}
 
 export interface AuthWire {
   email: string;

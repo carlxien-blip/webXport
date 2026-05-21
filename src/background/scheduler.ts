@@ -1,5 +1,6 @@
 import { listScripts, getScript } from './storage';
 import { runScript } from './runner';
+import { getProfile } from './profile';
 
 const PREFIX = 'webxport:';
 
@@ -9,6 +10,15 @@ export function initScheduler(): void {
     const id = alarm.name.slice(PREFIX.length);
     const script = await getScript(id);
     if (!script) {
+      chrome.alarms.clear(alarm.name);
+      return;
+    }
+    // 跨 Profile 保护：脚本是别的 Profile 录的就不要在这边触发——cookie 不同
+    // 大概率拉错店或失败。云同步会把别处录的脚本拖到这边，所以这条 alarm
+    // 可能根本不该是我们的事。
+    const profile = await getProfile();
+    if (script.ownerProfileId && script.ownerProfileId !== profile.id) {
+      console.log('[scheduler] skip cross-profile alarm', id, 'owner=', script.ownerProfileLabel);
       chrome.alarms.clear(alarm.name);
       return;
     }
@@ -25,9 +35,13 @@ export async function syncAllAlarms(): Promise<void> {
   for (const a of all) {
     if (a.name.startsWith(PREFIX)) chrome.alarms.clear(a.name);
   }
+  const profile = await getProfile();
   const scripts = await listScripts();
   for (const s of scripts) {
-    if (s.schedule.timeOfDay) await scheduleScript(s.id, s.schedule.timeOfDay);
+    if (!s.schedule.timeOfDay) continue;
+    // 只为本 Profile 录的脚本（或没标 owner 的老脚本）注册 alarm。
+    if (s.ownerProfileId && s.ownerProfileId !== profile.id) continue;
+    await scheduleScript(s.id, s.schedule.timeOfDay);
   }
 }
 

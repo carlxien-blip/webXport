@@ -144,6 +144,13 @@ export interface Script {
   apiChains?: ApiChain[];
   /** v0.2 Phase 2: detected date params, exposed to AI via MCP. */
   apiParams?: ApiParam[];
+  /** v0.2.x: 录制时所在 Chrome Profile 的 id（per-Profile 持久 UUID）。
+   *  多店电商常见：店1 / 店2 各开一个 Profile，每个 Profile 登录不同店账号。
+   *  云同步会把所有 Profile 的脚本拉到同账号的每个 Profile，靠这两个字段
+   *  让 popup 标清楚归属，避免在错的 Profile 跑错店。 */
+  ownerProfileId?: string;
+  /** 用户给当前 Profile 起的友好名（"店2 小红书" 之类）。 */
+  ownerProfileLabel?: string;
 }
 
 export const MAX_RUN_HISTORY = 10;

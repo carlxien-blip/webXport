@@ -7,6 +7,7 @@ import type {
   AuthWire,
   UpdateStateWire,
   SyncStateWire,
+  ProfileWire,
 } from '../shared/messages';
 import type { Script } from '../shared/types';
 
@@ -108,6 +109,16 @@ export async function getSyncState(): Promise<SyncStateWire> {
 export async function flushSync(): Promise<SyncStateWire> {
   const r = await send<Extract<BackgroundToPopup, { type: 'sync/result' }>>({ type: 'sync/flush' });
   return r.state;
+}
+
+export async function getProfile(): Promise<ProfileWire> {
+  const r = await send<Extract<BackgroundToPopup, { type: 'profile/result' }>>({ type: 'profile/get' });
+  return r.profile;
+}
+
+export async function setProfileLabel(label: string): Promise<ProfileWire> {
+  const r = await send<Extract<BackgroundToPopup, { type: 'profile/result' }>>({ type: 'profile/set-label', label });
+  return r.profile;
 }
 
 export async function getSettings(): Promise<SettingsWire> {

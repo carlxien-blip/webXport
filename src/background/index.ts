@@ -23,8 +23,9 @@ import { getLicenseStatus } from './license';
 import { installAuthListener, getAuth, logout, onAuthChange } from './auth';
 import { initUpdateChecker, getUpdateState, runCheck } from './update-check';
 import { pullAndMerge, flushQueue } from './cloud-sync';
-import { getDirtyState, bootstrapDirtyIfNeeded } from './sync-queue';
+import { getDirtyState, bootstrapDirtyIfNeeded, needsOwnerBootstrap, markOwnerBootstrapped } from './sync-queue';
 import { readSettings, setReportPlatforms, setReportFailures } from './platform-report';
+import { getProfile, setProfileLabel } from './profile';
 import { startCapture, stopCapture } from './api-capture';
 import { detectParams } from './api-params';
 import { installLogBuffer } from './log-buffer';
@@ -156,6 +157,11 @@ async function handlePopupMessage(msg: PopupToBackground, _sender: chrome.runtim
     case 'sync/flush':
       void flushQueue((id) => getScript(id));
       return { type: 'sync/result', state: await readSyncWire() };
+    case 'profile/get':
+      return { type: 'profile/result', profile: await getProfile() };
+    case 'profile/set-label':
+      await setProfileLabel(msg.label);
+      return { type: 'profile/result', profile: await getProfile() };
     case 'settings/get':
       return { type: 'settings/result', settings: await readSettings() };
     case 'settings/set':
@@ -351,6 +357,20 @@ async function cloudPullSafely(): Promise<void> {
           if (t.id) broadcastStateRefresh(t.id).catch(() => {});
         }
       });
+    }
+    // Owner 一次性迁移：pull 完之后，本地仍然没 owner 的脚本说明云端也没归属
+    // （否则 pull 会把 owner 字段带进来）。这种「老脚本」安全归到当前 Profile，
+    // 再通过 upsertScript 推回云。下个 Profile 拉下来就有归属了。
+    if (await needsOwnerBootstrap()) {
+      const after = await listScripts();
+      const orphans = after.filter((s) => !s.ownerProfileId);
+      if (orphans.length > 0) {
+        console.log(`[cloud-sync] owner-bootstrap: claiming ${orphans.length} orphan scripts for current profile`);
+        for (const s of orphans) {
+          await upsertScript(s); // 自动盖 owner + 推云 + mark dirty
+        }
+      }
+      await markOwnerBootstrapped();
     }
     // After pull, also push anything we owe to the server. If pull was no-op
     // (no auth/license), flushQueue is also no-op.

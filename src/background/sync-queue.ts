@@ -84,6 +84,20 @@ export async function getDirtyState(): Promise<DirtyState> {
  *  本地可能有 N 个脚本根本没被推过。这一刀把它们全列入待推送队列，
  *  下次 flushQueue（SW 启动 / popup 打开）触发时全部上云。 */
 const BOOTSTRAP_KEY = 'webxport.sync.bootstrap.v1';
+/** 第二次一次性迁移：owner 字段是 v0.2.x 才加的，老脚本本地 / 云端都没归属。
+ *  在 cloudPullSafely 拉完云之后跑，把仍然没 owner 的本地脚本盖上当前 Profile。 */
+const OWNER_BOOTSTRAP_KEY = 'webxport.sync.ownerBootstrap.v1';
+
+/** 检查 owner 迁移是否需要跑（一次性）。 */
+export async function needsOwnerBootstrap(): Promise<boolean> {
+  const out = await chrome.storage.local.get(OWNER_BOOTSTRAP_KEY);
+  return !out[OWNER_BOOTSTRAP_KEY];
+}
+
+/** 标记 owner 迁移已完成。 */
+export async function markOwnerBootstrapped(): Promise<void> {
+  await chrome.storage.local.set({ [OWNER_BOOTSTRAP_KEY]: Date.now() });
+}
 
 export async function bootstrapDirtyIfNeeded(allScriptIds: string[]): Promise<boolean> {
   const out = await chrome.storage.local.get(BOOTSTRAP_KEY);
