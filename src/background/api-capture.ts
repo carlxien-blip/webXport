@@ -15,11 +15,42 @@ const capturedByTab = new Map<number, Map<string, CapturedRequest>>();
 const downloadsByTab = new Map<number, Array<{ id: number; filename: string; url: string; at: number }>>();
 let listenersInstalled = false;
 
+/** rootTabId → set of child tabIds spawned by this session.
+ *  亚马逊 / 京东 / Shopee 这种「点导出 → 弹新 tab 下载」的平台需要追踪子 tab，
+ *  否则子 tab 里发的 main_frame 请求 / XHR 全部漏掉，最终 chain 缺最后一截。 */
+const childTabsOfRoot = new Map<number, Set<number>>();
+/** 反向查询：tabId 是不是某个 session 的 child（用于决定要不要收它的 main_frame）。 */
+const childTabIds = new Set<number>();
+
 export function startCapture(tabId: number): void {
   ensureListeners();
   capturedByTab.set(tabId, new Map());
   downloadsByTab.set(tabId, []);
   console.log('[api-capture] start tab=', tabId);
+}
+
+/** 录制中 session 派生出新 tab 时（用户点导出 → window.open(downloadUrl)），
+ *  把新 tab 也并入捕获。background 在 chrome.tabs.onCreated 里判断 opener
+ *  在录制中就调这个。 */
+export function addChildTab(rootTabId: number, childTabId: number): void {
+  if (!capturedByTab.has(rootTabId)) return; // root 没在录制
+  if (childTabIds.has(childTabId)) return; // 防重复加
+  let children = childTabsOfRoot.get(rootTabId);
+  if (!children) {
+    children = new Set();
+    childTabsOfRoot.set(rootTabId, children);
+  }
+  children.add(childTabId);
+  childTabIds.add(childTabId);
+  capturedByTab.set(childTabId, new Map());
+  downloadsByTab.set(childTabId, []);
+  console.log('[api-capture] add child tab=', childTabId, 'of root=', rootTabId);
+}
+
+/** 录制开始时 root tab 还没 child，但用户切到 Shopee 一段时间后才点导出弹新 tab。
+ *  background 用这个查 root 的录制状态。 */
+export function isRecordingRoot(tabId: number): boolean {
+  return capturedByTab.has(tabId) && !childTabIds.has(tabId);
 }
 
 export function stopCapture(tabId: number): { requests: CapturedRequest[]; chains: ApiChain[] } {
@@ -30,7 +61,35 @@ export function stopCapture(tabId: number): { requests: CapturedRequest[]; chain
 
   if (!buf) return { requests: [], chains: [] };
 
-  const requests = Array.from(buf.values()).sort((a, b) => a.startedAt - b.startedAt);
+  // 合并所有 child tab 抓到的请求和下载——它们属于同一个录制会话
+  const children = childTabsOfRoot.get(tabId) ?? new Set<number>();
+  childTabsOfRoot.delete(tabId);
+  const allReqs: CapturedRequest[] = Array.from(buf.values());
+  const allDownloads = [...downloads];
+  for (const child of children) {
+    const cBuf = capturedByTab.get(child);
+    if (cBuf) allReqs.push(...cBuf.values());
+    const cDownloads = downloadsByTab.get(child);
+    if (cDownloads) allDownloads.push(...cDownloads);
+    capturedByTab.delete(child);
+    downloadsByTab.delete(child);
+    childTabIds.delete(child);
+  }
+  // 下载事件按 id 去重——onDownloadCreated 会向所有 active tab 的 list 推送
+  const seenDl = new Set<number>();
+  const dedupedDownloads = allDownloads.filter(d => {
+    if (seenDl.has(d.id)) return false;
+    seenDl.add(d.id);
+    return true;
+  });
+  console.log(
+    '[api-capture] merged child tabs:', children.size,
+    'root reqs=', buf.size,
+    'child reqs=', allReqs.length - buf.size,
+    'downloads (after dedup)=', dedupedDownloads.length,
+  );
+
+  const requests = allReqs.sort((a, b) => a.startedAt - b.startedAt);
   const interesting = requests.filter(isInteresting);
 
   console.log(
@@ -38,7 +97,7 @@ export function stopCapture(tabId: number): { requests: CapturedRequest[]; chain
     'total=', requests.length,
     'noise=', requests.length - interesting.length,
     'interesting=', interesting.length,
-    'downloads=', downloads.length
+    'downloads=', dedupedDownloads.length
   );
 
   // DEBUG: dump every interesting request so we can see what classifier had to work with
@@ -50,7 +109,7 @@ export function stopCapture(tabId: number): { requests: CapturedRequest[]; chain
   // 对每个下载事件，回推链路
   const rules = getRules();
   const chains: ApiChain[] = [];
-  for (const d of downloads) {
+  for (const d of dedupedDownloads) {
     const windowReqs = interesting.filter(r => r.startedAt <= d.at && r.startedAt > d.at - rules.raw.chainWindowMs);
     const chain = detectChain(d, windowReqs);
     if (chain) chains.push(chain);
@@ -135,7 +194,10 @@ function ensureListeners(): void {
 function onBeforeRequest(details: chrome.webRequest.WebRequestBodyDetails): void {
   const buf = capturedByTab.get(details.tabId);
   if (!buf) return;
-  if (!isMaybeRelevantType(details.type)) return;
+  // Child tab 的 main_frame 请求要收（亚马逊/京东/Shopee 弹新 tab 直接下载的场景）；
+  // root tab 的 main_frame 是用户正常导航，跳过。
+  const isChild = childTabIds.has(details.tabId);
+  if (!isMaybeRelevantType(details.type, isChild)) return;
   if (isNoise(details.url)) return; // 早过滤，省内存
 
   const req: CapturedRequest = {
@@ -252,8 +314,10 @@ function isInteresting(r: CapturedRequest): boolean {
   return true;
 }
 
-function isMaybeRelevantType(t: chrome.webRequest.ResourceType): boolean {
-  return t === 'xmlhttprequest' || t === 'other';
+function isMaybeRelevantType(t: chrome.webRequest.ResourceType, allowMainFrame: boolean): boolean {
+  if (t === 'xmlhttprequest' || t === 'other') return true;
+  if (allowMainFrame && t === 'main_frame') return true;
+  return false;
 }
 
 // 噪声黑名单（域名/路径/URL）现已外置到 src/shared/rules.ts。

@@ -26,7 +26,7 @@ import { pullAndMerge, flushQueue } from './cloud-sync';
 import { getDirtyState, bootstrapDirtyIfNeeded, needsOwnerBootstrap, markOwnerBootstrapped } from './sync-queue';
 import { readSettings, setReportPlatforms, setReportFailures } from './platform-report';
 import { getProfile, setProfileLabel } from './profile';
-import { startCapture, stopCapture, attachResponseBody } from './api-capture';
+import { startCapture, stopCapture, attachResponseBody, addChildTab, isRecordingRoot } from './api-capture';
 import { detectParams } from './api-params';
 import { installLogBuffer } from './log-buffer';
 import { initRulesLoader } from './rules-loader';
@@ -53,6 +53,32 @@ chrome.runtime.onInstalled.addListener(() => {
 chrome.runtime.onStartup.addListener(() => {
   void syncAllAlarms();
   ensureMcpConnected();
+});
+
+// 跨 tab 录制支持：录制中的 root tab 通过 window.open / target=_blank 弹出新 tab
+// 时（Shopee / 亚马逊广告 / 京东商家 常见模式），把新 tab 并入捕获。
+// 必须 chrome.tabs.onCreated 来捕获——onCreated 比 webNavigation 早，能在
+// 新 tab 首个 main_frame 请求触发前完成注册。
+chrome.tabs.onCreated.addListener((newTab) => {
+  const opener = newTab.openerTabId;
+  const childId = newTab.id;
+  if (opener === undefined || childId === undefined) return;
+  if (!isRecordingRoot(opener)) return;
+  addChildTab(opener, childId);
+  // 翻 MAIN-world fetch-interceptor 的录制 flag——尽早注入，赶在新 tab
+  // 的页面脚本发首个 fetch 之前。injectImmediately 是 MV3 文档明确说明的。
+  chrome.scripting
+    .executeScript({
+      target: { tabId: childId, allFrames: true },
+      world: 'MAIN',
+      injectImmediately: true,
+      func: () => {
+        (window as unknown as { __webxport_recording?: boolean }).__webxport_recording = true;
+      },
+    })
+    .catch((e) => {
+      console.warn('[webxport] child-tab MAIN flag inject failed:', (e as Error).message);
+    });
 });
 
 chrome.runtime.onMessage.addListener((msg: PopupToBackground | ContentToBackground, sender, sendResponse) => {
