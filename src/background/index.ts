@@ -11,13 +11,19 @@ import {
   getScript,
   upsertScript,
   deleteScript,
+  upsertScriptSilent,
+  deleteScriptSilent,
 } from './storage';
 import { runScript, handleContentMessage, getActiveReplayForTab, getRunState, abortRun } from './runner';
 import { initScheduler, syncAllAlarms, scheduleScript, unscheduleScript } from './scheduler';
 import { initDownloads } from './downloads';
 import { deliverToTab, broadcastStateRefresh } from './inject';
 import { ensureMcpConnected } from './mcp-bridge';
-import { getLicenseStatus, applyLicense, clearPaidLicense } from './license';
+import { getLicenseStatus } from './license';
+import { installAuthListener, getAuth, logout, onAuthChange } from './auth';
+import { initUpdateChecker, getUpdateState, runCheck } from './update-check';
+import { pullAndMerge, flushQueue } from './cloud-sync';
+import { getDirtyState, bootstrapDirtyIfNeeded } from './sync-queue';
 import { readSettings, setReportPlatforms, setReportFailures } from './platform-report';
 import { startCapture, stopCapture } from './api-capture';
 import { detectParams } from './api-params';
@@ -27,10 +33,18 @@ import { initRulesLoader } from './rules-loader';
 const DRAFT_KEY = 'webxport.draft';
 
 installLogBuffer();
+installAuthListener();
+initUpdateChecker();
 void initRulesLoader();
 initScheduler();
 initDownloads();
 ensureMcpConnected();
+// On login: try to flush anything that was waiting on auth. On logout: ignored.
+onAuthChange((kind) => {
+  if (kind === 'login') void cloudPullSafely();
+});
+// Pull cloud scripts on SW startup. License gate inside; safe to call always.
+void cloudPullSafely();
 chrome.runtime.onInstalled.addListener(() => {
   void syncAllAlarms();
   ensureMcpConnected();
@@ -128,14 +142,20 @@ async function handlePopupMessage(msg: PopupToBackground, _sender: chrome.runtim
       return { type: 'script/run-state-result', state: getRunState() };
     case 'license/get':
       return { type: 'license/result', status: await getLicenseStatus() };
-    case 'license/apply': {
-      const result = await applyLicense(msg.license);
-      if (!result.ok) return { type: 'error', error: result.reason };
-      return { type: 'license/result', status: await getLicenseStatus() };
-    }
-    case 'license/clear':
-      await clearPaidLicense();
-      return { type: 'license/result', status: await getLicenseStatus() };
+    case 'auth/get':
+      return { type: 'auth/result', auth: await readAuthWire() };
+    case 'auth/logout':
+      await logout();
+      return { type: 'auth/result', auth: null };
+    case 'update/get':
+      return { type: 'update/result', state: await getUpdateState() };
+    case 'update/check':
+      return { type: 'update/result', state: await runCheck() };
+    case 'sync/get':
+      return { type: 'sync/result', state: await readSyncWire() };
+    case 'sync/flush':
+      void flushQueue((id) => getScript(id));
+      return { type: 'sync/result', state: await readSyncWire() };
     case 'settings/get':
       return { type: 'settings/result', settings: await readSettings() };
     case 'settings/set':
@@ -187,10 +207,11 @@ async function endRecording(): Promise<BackgroundToPopup> {
     // tab may have been closed; that's fine, we still save what we have
   }
   const captureResult = stopCapture(session.tabId);
-  void broadcastStateRefresh(session.tabId);
 
   if (session.draft.steps.length === 0) {
+    // Nothing to save — safe to clear draft and broadcast immediately.
     await clearDraft();
+    void broadcastStateRefresh(session.tabId);
     return { type: 'error', error: '没有录到任何动作，已丢弃' };
   }
 
@@ -211,8 +232,13 @@ async function endRecording(): Promise<BackgroundToPopup> {
     apiChains: captureResult.chains.length > 0 ? captureResult.chains : undefined,
     apiParams: apiParams.length > 0 ? apiParams : undefined,
   };
+  // Persist FIRST. If upsertScript fails, draft stays — user can retry
+  // (or in worst case, refresh-spawned bar means they hit 完成 again).
   await upsertScript(script);
+  // Only after script is durably stored do we clear the draft. clearDraft
+  // BEFORE broadcastStateRefresh — same race protection as before.
   await clearDraft();
+  void broadcastStateRefresh(session.tabId);
   return { type: 'ok' };
 }
 
@@ -223,8 +249,10 @@ async function cancelRecording(): Promise<BackgroundToPopup> {
     await chrome.tabs.sendMessage(session.tabId, { type: 'rec/stop' } satisfies BackgroundToContent);
   } catch {}
   stopCapture(session.tabId);
-  void broadcastStateRefresh(session.tabId);
+  // Same ordering rule as endRecording — clear first so state/query races
+  // can't re-spawn the recording bar.
   await clearDraft();
+  void broadcastStateRefresh(session.tabId);
   return { type: 'ok' };
 }
 
@@ -275,4 +303,62 @@ async function clearDraft(): Promise<void> {
 
 function cryptoRandomId(): string {
   return crypto.randomUUID();
+}
+
+async function readAuthWire() {
+  const a = await getAuth();
+  if (!a) return null;
+  return { email: a.email, name: a.name, loggedInAt: a.loggedInAt };
+}
+
+async function readSyncWire() {
+  const state = await getDirtyState();
+  const auth = await getAuth();
+  const license = await getLicenseStatus();
+  let disabledReason: 'no_auth' | 'no_license' | null = null;
+  if (!auth) disabledReason = 'no_auth';
+  else if (license.kind !== 'active') disabledReason = 'no_license';
+  return {
+    dirtyScriptIds: state.scriptIds,
+    pendingDeleteIds: state.pendingDeletes.map((d) => d.id),
+    enabled: disabledReason === null,
+    disabledReason,
+    lastSuccessAt: state.lastSuccessAt,
+    lastFailure: state.lastFailure,
+  };
+}
+
+/** Best-effort cloud pull + push of dirty queue. Called on SW startup;
+ *  failures (no auth, license expired, network down) are silent — but the
+ *  dirty queue keeps anything that didn't push, so next run can retry. */
+async function cloudPullSafely(): Promise<void> {
+  try {
+    // One-time bootstrap: if user is upgrading from a build without sync
+    // tracking, mark all their existing local scripts as dirty so this
+    // run's flushQueue will push them to cloud.
+    const allScripts = await listScripts();
+    await bootstrapDirtyIfNeeded(allScripts.map((s) => s.id));
+
+    const result = await pullAndMerge(
+      () => listScripts(),
+      (s) => upsertScriptSilent(s),
+      (id) => deleteScriptSilent(id),
+    );
+    if (result) {
+      console.log(`[cloud-sync] pulled=${result.pulled} deleted=${result.deleted} skipped=${result.skipped}`);
+      chrome.tabs.query({}).then((tabs) => {
+        for (const t of tabs) {
+          if (t.id) broadcastStateRefresh(t.id).catch(() => {});
+        }
+      });
+    }
+    // After pull, also push anything we owe to the server. If pull was no-op
+    // (no auth/license), flushQueue is also no-op.
+    const flushed = await flushQueue((id) => getScript(id));
+    if (flushed && (flushed.pushed > 0 || flushed.deleted > 0 || flushed.failed > 0)) {
+      console.log(`[cloud-sync] flushed: pushed=${flushed.pushed} deleted=${flushed.deleted} failed=${flushed.failed}`);
+    }
+  } catch (e) {
+    console.warn('[cloud-sync] pull/flush failed (ignored):', e);
+  }
 }

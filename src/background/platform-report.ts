@@ -9,7 +9,7 @@
 import type { ApiChain, RunResult, Script } from '../shared/types';
 import { getRecentLogs } from './log-buffer';
 
-const API_BASE = 'http://39.105.33.77:8080';
+import { API_BASE } from '../shared/api-base';
 const SETTINGS_KEY = 'webxport.settings';
 const REPORTED_DOMAINS_KEY = 'webxport.reportedDomains';
 const FAILURE_THROTTLE_KEY = 'webxport.failureThrottle';

@@ -3,8 +3,8 @@
 // 扩展自带的 DEFAULT_RULES——坏规则推下来不会让用户的脚本跑挂。
 
 import { setRemoteRules, validateRuleSet, type RuleSet } from '../shared/rules';
+import { API_BASE } from '../shared/api-base';
 
-const API_BASE = 'http://39.105.33.77:8080';
 const STORAGE_KEY = 'webxport.rules.cache';
 const STORAGE_LAST_GOOD_KEY = 'webxport.rules.lastGood';
 const REFRESH_ALARM = 'webxport.rules.refresh';

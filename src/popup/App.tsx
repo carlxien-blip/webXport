@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import type { Script, RunResult, ApiChain, ApiParam, CapturedRequest } from '../shared/types';
+import type { Script, RunResult, ApiChain, ApiParam, CapturedRequest, Step, SelectorBundle } from '../shared/types';
 import { diagnoseScript } from './diagnose';
-import type { RunState, LicenseStatusWire, SettingsWire } from '../shared/messages';
+import type { RunState, LicenseStatusWire, SettingsWire, AuthWire, UpdateStateWire, SyncStateWire } from '../shared/messages';
 import {
   listScripts,
   deleteScript,
@@ -15,12 +15,17 @@ import {
   abortScript,
   getRunState,
   getLicense,
-  applyLicense,
-  clearLicense,
+  getAuth,
+  logout,
+  getUpdate,
+  checkUpdate,
+  getSyncState,
+  flushSync,
   getSettings,
   setSettings,
   type RecordingState,
 } from './api';
+import { URLS } from '../shared/api-base';
 
 type View =
   | { kind: 'home' }
@@ -32,18 +37,24 @@ export function App() {
   const [rec, setRec] = useState<RecordingState>({ recording: false });
   const [run, setRun] = useState<RunState>({ running: false });
   const [license, setLicense] = useState<LicenseStatusWire | null>(null);
+  const [auth, setAuth] = useState<AuthWire | null>(null);
+  const [update, setUpdate] = useState<UpdateStateWire | null>(null);
+  const [sync, setSync] = useState<SyncStateWire | null>(null);
   const [settings, setSettingsState] = useState<SettingsWire | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const refresh = async () => {
     try {
-      const [s, r, rs, lc, st] = await Promise.all([
-        listScripts(), getRecordingState(), getRunState(), getLicense(), getSettings(),
+      const [s, r, rs, lc, au, up, sy, st] = await Promise.all([
+        listScripts(), getRecordingState(), getRunState(), getLicense(), getAuth(), getUpdate(), getSyncState(), getSettings(),
       ]);
       setScripts(s);
       setRec(r);
       setRun(rs);
       setLicense(lc);
+      setAuth(au);
+      setUpdate(up);
+      setSync(sy);
       setSettingsState(st);
     } catch (e) {
       setError((e as Error).message);
@@ -53,21 +64,41 @@ export function App() {
   useEffect(() => {
     void refresh();
     const t = setInterval(refresh, 1500);
+    // popup 打开瞬间触发一次主动检查——不依赖 alarm 滞后
+    void checkUpdate().then((u) => setUpdate(u)).catch(() => {});
+    // 同时触发一次重试推送 dirty queue ——网络刚恢复 / 刚续费 / 刚登录的
+    // 用户打开 popup 时立刻看到「✓ 已同步」而不是「⏳ 待同步」
+    void flushSync().then((sy) => setSync(sy)).catch(() => {});
     return () => clearInterval(t);
   }, []);
 
   return (
     <div className="p-3 flex flex-col gap-3">
       <Header />
-      <LicenseBar
-        status={license}
-        onApply={async (lic) => {
-          const next = await applyLicense(lic);
-          setLicense(next);
+      <UpdateBanner state={update} />
+      <SyncBanner state={sync} />
+      <OnboardingCard
+        show={!!auth && scripts.length === 0 && rec.recording === false}
+      />
+      <AccountBar
+        auth={auth}
+        license={license}
+        onLogin={() => {
+          chrome.tabs.create({ url: `${URLS.login}?ext_id=${chrome.runtime.id}` });
         }}
-        onClear={async () => {
-          const next = await clearLicense();
-          setLicense(next);
+        onLogout={async () => {
+          const pending = (sync?.dirtyScriptIds.length ?? 0) + (sync?.pendingDeleteIds.length ?? 0);
+          if (pending > 0) {
+            const choice = confirm(
+              `还有 ${pending} 个本地修改没上云。\n\n` +
+              `继续退出 → 这些脚本只留在本机；如果换设备就丢了。\n` +
+              `取消 → popup 首页点「📤 导出全部」备份后再退。\n\n` +
+              `要继续退出登录吗？`
+            );
+            if (!choice) return;
+          }
+          await logout();
+          await refresh();
         }}
       />
       <SettingsBar
@@ -106,6 +137,7 @@ export function App() {
       {!rec.recording && view.kind === 'home' && (
         <HomeView
           scripts={scripts}
+          dirtyIds={new Set(sync?.dirtyScriptIds ?? [])}
           onStartRecording={async (name) => {
             try {
               const tabId = await getActiveTabId();
@@ -117,6 +149,12 @@ export function App() {
             }
           }}
           onOpen={(id) => setView({ kind: 'detail', scriptId: id })}
+          onImportScripts={async (incoming) => {
+            for (const s of incoming) {
+              await updateScript({ ...s, updatedAt: Date.now() });
+            }
+            await refresh();
+          }}
         />
       )}
 
@@ -124,6 +162,7 @@ export function App() {
         <DetailView
           scriptId={view.scriptId}
           scripts={scripts}
+          reportingOn={settings?.reportFailures ?? true}
           onBack={() => setView({ kind: 'home' })}
           onSave={async (s) => {
             try { await updateScript(s); await refresh(); }
@@ -155,32 +194,27 @@ function Header() {
   );
 }
 
-function LicenseBar({
-  status,
-  onApply,
-  onClear,
+function AccountBar({
+  auth,
+  license,
+  onLogin,
+  onLogout,
 }: {
-  status: LicenseStatusWire | null;
-  onApply: (license: string) => Promise<void>;
-  onClear: () => Promise<void>;
+  auth: AuthWire | null;
+  license: LicenseStatusWire | null;
+  onLogin: () => void;
+  onLogout: () => Promise<void>;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const [input, setInput] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
 
-  const tone = !status ? 'neutral'
-    : status.kind === 'active' ? 'active'
-      : status.kind === 'unactivated' ? 'neutral'
-        : 'expired';
-
+  const tone = !auth ? 'neutral'
+    : license?.kind === 'active' ? 'active'
+      : 'expired';
   const colorMap = {
     active: 'bg-emerald-50 text-emerald-700 border-emerald-200',
     expired: 'bg-red-50 text-red-700 border-red-200',
     neutral: 'bg-neutral-50 text-neutral-600 border-neutral-200',
   };
-
-  const showClear = status?.kind === 'active' || status?.kind === 'expired' || status?.kind === 'invalid';
 
   return (
     <div className={`border rounded text-xs ${colorMap[tone]}`}>
@@ -188,76 +222,189 @@ function LicenseBar({
         onClick={() => setExpanded(!expanded)}
         className="w-full px-2 py-1 flex items-center gap-2"
       >
-        <span className="flex-1 text-left">{licenseSummary(status)}</span>
+        <span className="flex-1 text-left">{summary(auth, license)}</span>
         <span className="opacity-60">{expanded ? '▾' : '▸'}</span>
       </button>
       {expanded && (
         <div className="px-2 pb-2 flex flex-col gap-2 border-t border-current/20 pt-2">
-          {status?.kind === 'active' && status.expiresAt && (
-            <div className="text-neutral-700">
-              到期：{new Date(status.expiresAt).toISOString().slice(0, 10)}
-              {status.stale && '（离线模式，下次联网会重验）'}
-            </div>
-          )}
-          {status?.kind === 'invalid' && (
-            <div className="text-red-600">原因：{status.reason}</div>
-          )}
-          <input
-            value={input}
-            onChange={(e) => setInput(e.target.value.toUpperCase())}
-            placeholder="XXXX-XXXX-XXXX-XXXX"
-            className="font-mono text-xs border rounded p-1 bg-white text-neutral-800 tracking-wider text-center"
-          />
-          {err && <div className="text-red-600">{err}</div>}
-          <div className="flex gap-1">
-            <button
-              disabled={!input.trim() || busy}
-              onClick={async () => {
-                setBusy(true);
-                setErr(null);
-                try {
-                  await onApply(input.trim());
-                  setInput('');
-                  setExpanded(false);
-                } catch (e) {
-                  setErr((e as Error).message);
-                } finally {
-                  setBusy(false);
-                }
-              }}
-              className="flex-1 px-2 py-1 rounded bg-blue-600 text-white disabled:bg-neutral-300"
-            >
-              {busy ? '校验中…' : '激活'}
-            </button>
-            {showClear && (
+          {!auth && (
+            <>
+              <div className="text-neutral-600">登录后即可让 AI agent 通过 MCP 调用你的脚本，并在多设备间同步。</div>
               <button
-                disabled={busy}
-                onClick={async () => {
-                  await onClear();
-                  setExpanded(false);
-                }}
+                onClick={onLogin}
+                className="px-2 py-1 rounded bg-blue-600 text-white"
+              >
+                打开 webxport.cn 登录
+              </button>
+            </>
+          )}
+          {auth && (
+            <>
+              <div className="text-neutral-700">账号：{auth.email}</div>
+              {license?.kind === 'active' && (
+                <div className="text-neutral-700">
+                  会员：{license.tier}{license.expiresAt ? ` · 还有 ${license.daysLeft} 天` : ''}
+                  {license.stale && '（离线缓存，下次联网会重验）'}
+                </div>
+              )}
+              {license?.kind === 'expired' && (
+                <div className="flex flex-col gap-1">
+                  <div className="text-red-600">会员已到期 — AI 调用功能已停</div>
+                  <a
+                    href={URLS.upgrade}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="px-2 py-1 rounded bg-red-600 text-white text-center hover:bg-red-700"
+                  >
+                    联系作者升级（¥30/月）
+                  </a>
+                </div>
+              )}
+              {license?.kind === 'invalid' && (
+                <div className="text-red-600">{license.reason}</div>
+              )}
+              <a
+                href={URLS.setup}
+                target="_blank"
+                rel="noreferrer"
+                className="px-2 py-1 rounded bg-blue-600 text-white text-center hover:bg-blue-700"
+              >
+                📺 配置 AI 客户端调用
+              </a>
+              <button
+                onClick={onLogout}
                 className="px-2 py-1 rounded border border-neutral-300 hover:bg-neutral-50"
               >
-                清除
+                退出登录
               </button>
-            )}
-          </div>
-          <div className="text-neutral-500">
-            没有激活码？去 <a href="http://39.105.33.77:8080/login" target="_blank" rel="noreferrer" className="underline">webxport.cn</a> 登录后开始 14 天免费试用。
-          </div>
+            </>
+          )}
         </div>
       )}
     </div>
   );
 }
 
-function licenseSummary(status: LicenseStatusWire | null): string {
-  if (!status) return '加载中…';
-  switch (status.kind) {
-    case 'unactivated': return '未激活 · 点开粘贴激活码';
-    case 'active': return status.expiresAt ? `已激活 · 还有 ${status.daysLeft} 天` : '已激活';
-    case 'expired': return '激活码已过期 — 点开续费';
-    case 'invalid': return `激活码失效：${status.reason}`;
+/** 首次登录引导：第一次登录、还没有任何脚本时，告诉用户下一步该做什么。
+ *  用户可以「我知道了」永久关掉。状态存在 chrome.storage.local，不入 wire 协议。 */
+function OnboardingCard({ show }: { show: boolean }) {
+  const KEY = 'webxport.onboarding.dismissed';
+  const [dismissed, setDismissed] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    chrome.storage.local.get(KEY).then((out) => {
+      setDismissed(!!out[KEY]);
+    });
+  }, []);
+
+  if (!show || dismissed !== false) return null;
+
+  return (
+    <div className="rounded border border-blue-200 bg-blue-50 text-xs p-3 flex flex-col gap-2">
+      <div className="font-semibold text-blue-900">🎯 录第一个脚本</div>
+      <div className="text-blue-800 leading-relaxed">
+        想想你<span className="font-semibold">最常打开下载的</span>后台数据（小红书千帆笔记日报、抖店商品销售榜……），
+        在那个页面按下「开始录制」，把日常操作走一遍 → AI 之后能用一句话调任意日期。
+      </div>
+      <div className="text-blue-700 text-[11px]">建议 30 秒内就能录完。停在「下载按钮被点击」那一步。</div>
+      <button
+        onClick={async () => {
+          await chrome.storage.local.set({ [KEY]: true });
+          setDismissed(true);
+        }}
+        className="self-end text-blue-600 hover:text-blue-800 text-[11px] underline"
+      >
+        知道了，别再显示
+      </button>
+    </div>
+  );
+}
+
+/** 顶部同步状态横幅。3 种状态：
+ *   - 全 synced + 启用：默认隐藏（不打扰）
+ *   - 有 dirty + 启用：橙色「N 个脚本未同步，正在重试」
+ *   - 禁用（未登录 / 无 license）：红色「同步停止：原因」+ 引导按钮 */
+function SyncBanner({ state }: { state: SyncStateWire | null }) {
+  if (!state) return null;
+  const pending = state.dirtyScriptIds.length + state.pendingDeleteIds.length;
+
+  // Disabled — most urgent case to surface
+  if (!state.enabled) {
+    if (pending === 0) return null; // no data to lose, no banner needed
+    const reason = state.disabledReason === 'no_auth'
+      ? '未登录 — 这些脚本只在本地，换设备会丢'
+      : '会员已到期 — 这些脚本只在本地，AI 也调不了';
+    return (
+      <div className="rounded border border-red-300 bg-red-50 text-xs px-2 py-2 flex flex-col gap-1">
+        <div className="font-semibold text-red-800">⚠ 同步停止</div>
+        <div className="text-red-700">
+          {pending} 个脚本{state.pendingDeleteIds.length > 0 ? ` + ${state.pendingDeleteIds.length} 个删除` : ''}还没上云。{reason}。
+        </div>
+        <div className="text-red-700 text-[11px]">
+          建议立即「📤 导出全部」备份，或解决登录/会员问题。
+        </div>
+      </div>
+    );
+  }
+
+  // Enabled + everything synced — quiet success state (small footnote)
+  if (pending === 0) {
+    if (!state.lastSuccessAt) return null;
+    return (
+      <div className="text-[11px] text-emerald-600 px-1">
+        ☁ 已同步
+      </div>
+    );
+  }
+
+  // Enabled + still pending — temporary state, retrying
+  return (
+    <div className="rounded border border-amber-300 bg-amber-50 text-xs px-2 py-2 flex flex-col gap-1">
+      <div className="font-semibold text-amber-800">⏳ {pending} 个脚本正在上传</div>
+      {state.lastFailure && (
+        <div className="text-amber-700 text-[11px] truncate">
+          上次失败：{state.lastFailure.message}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function UpdateBanner({ state }: { state: UpdateStateWire | null }) {
+  if (!state || !state.hasUpdate || !state.downloadUrl) return null;
+  return (
+    <div className="rounded border border-blue-200 bg-blue-50 text-blue-800 text-xs px-2 py-2 flex flex-col gap-1">
+      <div className="flex items-center gap-2">
+        <span className="font-semibold">新版本可用</span>
+        <span className="font-mono text-blue-600">{state.current} → {state.latest}</span>
+        <a
+          href={state.downloadUrl}
+          target="_blank"
+          rel="noreferrer"
+          className="ml-auto px-2 py-0.5 rounded bg-blue-600 text-white hover:bg-blue-700"
+        >
+          下载更新
+        </a>
+      </div>
+      {state.notes.length > 0 && (
+        <ul className="list-disc list-inside text-blue-700 mt-1 pl-1 leading-tight">
+          {state.notes.slice(0, 3).map((n, i) => (
+            <li key={i}>{n}</li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function summary(auth: AuthWire | null, license: LicenseStatusWire | null): string {
+  if (!auth) return '未登录 · 点开登录';
+  if (!license) return `${auth.email} · 加载中…`;
+  switch (license.kind) {
+    case 'active': return `${auth.email} · ${license.expiresAt ? `${license.daysLeft} 天` : '已激活'}`;
+    case 'expired': return `${auth.email} · 会员已到期`;
+    case 'invalid': return `${auth.email} · ${license.reason}`;
+    case 'unactivated': return auth.email;
   }
 }
 
@@ -360,12 +507,16 @@ function RecordingBar({
 
 function HomeView({
   scripts,
+  dirtyIds,
   onStartRecording,
   onOpen,
+  onImportScripts,
 }: {
   scripts: Script[];
+  dirtyIds: Set<string>;
   onStartRecording: (name: string) => void;
   onOpen: (id: string) => void;
+  onImportScripts: (incoming: Script[]) => Promise<void>;
 }) {
   const [name, setName] = useState('');
 
@@ -396,21 +547,154 @@ function HomeView({
           <div className="text-sm text-neutral-400 py-4 text-center">还没有脚本，先去录一个</div>
         )}
         {scripts.map((s) => (
-          <ScriptRow key={s.id} script={s} onOpen={() => onOpen(s.id)} />
+          <ScriptRow
+            key={s.id}
+            script={s}
+            dirty={dirtyIds.has(s.id)}
+            onOpen={() => onOpen(s.id)}
+          />
         ))}
       </div>
+
+      <ImportExportRow scripts={scripts} onImportScripts={onImportScripts} />
     </>
   );
 }
 
-function ScriptRow({ script, onOpen }: { script: Script; onOpen: () => void }) {
+function ImportExportRow({
+  scripts,
+  onImportScripts,
+}: {
+  scripts: Script[];
+  onImportScripts: (incoming: Script[]) => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  return (
+    <div className="border-t border-neutral-200 pt-2 flex items-center gap-2 text-xs">
+      <button
+        disabled={scripts.length === 0}
+        onClick={() => downloadAllScripts(scripts)}
+        className="px-2 py-1 rounded border border-neutral-300 hover:bg-neutral-50 disabled:opacity-50 disabled:cursor-not-allowed"
+      >
+        📤 导出全部
+      </button>
+      <label className="px-2 py-1 rounded border border-neutral-300 hover:bg-neutral-50 cursor-pointer">
+        📥 导入
+        <input
+          type="file"
+          accept=".json,application/json"
+          className="hidden"
+          onChange={async (e) => {
+            const file = e.target.files?.[0];
+            e.target.value = ''; // reset so the same file can be re-picked
+            if (!file) return;
+            setBusy(true);
+            setFeedback(null);
+            try {
+              // Gate on file.size BEFORE reading — otherwise a giant JSON
+              // freezes the popup during file.text() / JSON.parse.
+              if (file.size > MAX_IMPORT_BYTES) {
+                throw new Error(`文件 ${(file.size / 1024 / 1024).toFixed(1)}MB 超过上限 ${MAX_IMPORT_BYTES / 1024 / 1024}MB`);
+              }
+              const text = await file.text();
+              const parsed = JSON.parse(text);
+              const list: unknown[] = Array.isArray(parsed) ? parsed : [parsed];
+              const valid: Script[] = [];
+              for (const candidate of list) {
+                const normalized = normalizeImported(candidate);
+                if (normalized) valid.push(normalized);
+              }
+              if (valid.length === 0) throw new Error('文件里没有可识别的脚本');
+              await onImportScripts(valid);
+              const skipped = list.length - valid.length;
+              setFeedback(`✓ 导入了 ${valid.length} 个脚本${skipped > 0 ? `（跳过 ${skipped} 个格式不对的）` : ''}`);
+            } catch (err) {
+              setFeedback(`✗ ${(err as Error).message}`);
+            } finally {
+              setBusy(false);
+            }
+          }}
+        />
+      </label>
+      {busy && <span className="text-neutral-500">处理中…</span>}
+      {feedback && <span className="text-neutral-600 truncate flex-1">{feedback}</span>}
+    </div>
+  );
+}
+
+const MAX_IMPORT_BYTES = 5 * 1024 * 1024; // 5 MB — generous for hundreds of scripts
+
+/** Validate AND normalize an imported script. Missing optional fields get
+ *  reasonable defaults so the script doesn't crash replay later. Returns
+ *  null if the object isn't recognizable as a script (missing core fields). */
+function normalizeImported(o: unknown): Script | null {
+  if (!o || typeof o !== 'object') return null;
+  const r = o as Record<string, unknown>;
+  if (typeof r.id !== 'string' || typeof r.name !== 'string' || typeof r.targetUrl !== 'string' || !Array.isArray(r.steps)) {
+    return null;
+  }
+  const schedule =
+    r.schedule && typeof r.schedule === 'object' && typeof (r.schedule as Record<string, unknown>).timeOfDay === 'string'
+      ? (r.schedule as { timeOfDay: string })
+      : { timeOfDay: '' };
+  const archive =
+    r.archive && typeof r.archive === 'object' && typeof (r.archive as Record<string, unknown>).folderName === 'string'
+      ? (r.archive as { folderName: string })
+      : { folderName: r.name };
+  const runs = Array.isArray(r.runs) ? (r.runs as RunResult[]) : [];
+  return {
+    id: r.id,
+    name: r.name,
+    targetUrl: r.targetUrl,
+    steps: r.steps as Script['steps'],
+    schedule,
+    archive,
+    runs,
+    createdAt: typeof r.createdAt === 'number' ? r.createdAt : Date.now(),
+    updatedAt: Date.now(), // re-stamp so cloud sync's LWW takes our copy
+    apiChains: Array.isArray(r.apiChains) ? (r.apiChains as ApiChain[]) : undefined,
+    apiParams: Array.isArray(r.apiParams) ? (r.apiParams as ApiParam[]) : undefined,
+  };
+}
+
+function downloadAllScripts(scripts: Script[]): void {
+  const stamp = new Date().toISOString().slice(0, 10);
+  const filename = `webxport-scripts-${stamp}.json`;
+  triggerJsonDownload(filename, scripts);
+}
+
+function downloadSingleScript(script: Script): void {
+  const safe = script.name.replace(/[^\w一-鿿-]+/g, '_').slice(0, 30) || 'script';
+  triggerJsonDownload(`webxport-${safe}.json`, script);
+}
+
+function triggerJsonDownload(filename: string, data: unknown): void {
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  try {
+    a.click();
+  } finally {
+    // If a.click() throws (rare, but possible), still clean up.
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+}
+
+function ScriptRow({ script, dirty, onOpen }: { script: Script; dirty: boolean; onOpen: () => void }) {
   return (
     <button
       onClick={onOpen}
       className="text-left border rounded p-2 hover:bg-neutral-100 flex flex-col gap-1"
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="text-sm font-medium truncate">{script.name}</span>
+        <span className="text-sm font-medium truncate flex-1">{script.name}</span>
+        <SyncDot dirty={dirty} />
         <ScheduleBadge time={script.schedule.timeOfDay} />
       </div>
       <div className="text-xs text-neutral-500 truncate">
@@ -426,6 +710,19 @@ function ScheduleBadge({ time }: { time: string }) {
   return <span className="text-xs text-blue-600">每天 {time}</span>;
 }
 
+/** ⏳ 表示这条本地版本和云端有差异，正在等待推送；不显示任何东西 = 已同步。
+ *  鼠标悬停 title 给出更详细解释。 */
+function SyncDot({ dirty }: { dirty: boolean }) {
+  if (!dirty) {
+    return (
+      <span title="已同步到云端" className="text-xs text-emerald-500" aria-label="已同步">☁</span>
+    );
+  }
+  return (
+    <span title="本地有改动，还没上云" className="text-xs text-amber-600" aria-label="待同步">⏳</span>
+  );
+}
+
 function LastRunBadge({ run }: { run: RunResult }) {
   const color = run.status === 'success' ? 'text-emerald-600' : run.status === 'aborted' ? 'text-amber-600' : 'text-red-600';
   return (
@@ -439,6 +736,28 @@ function describeRun(run: RunResult): string {
   if (run.status === 'success') return `成功，${run.downloadedFiles.length} 个文件`;
   if (run.status === 'aborted') return '已中止';
   return `失败 — ${run.error?.slice(0, 40) ?? ''}`;
+}
+
+/** Detailed failure card shown in the script detail view's history. Unlike
+ *  the truncated LastRunBadge on the home list, this lets the user read the
+ *  whole error message and tells them whether the diagnostic was auto-sent. */
+function FailureDetail({ run, reportingOn }: { run: RunResult; reportingOn: boolean }) {
+  if (run.status !== 'failed' || !run.error) return null;
+  return (
+    <div className="mt-1 p-2 rounded bg-red-50 border border-red-200 text-xs">
+      <div className="font-mono text-red-700 whitespace-pre-wrap break-words leading-snug">
+        {run.error}
+      </div>
+      {typeof run.failedAtStep === 'number' && (
+        <div className="text-neutral-500 mt-1">失败在第 {run.failedAtStep + 1} 步</div>
+      )}
+      <div className="mt-1 text-neutral-600">
+        {reportingOn
+          ? '✓ 诊断已自动发回作者，会跟进规则修复'
+          : '⚠ 诊断上报关闭中，作者看不到这次失败（设置里可开启）'}
+      </div>
+    </div>
+  );
 }
 
 function RunningBanner({ state, onAbort }: { state: Extract<RunState, { running: true }>; onAbort: () => void }) {
@@ -466,6 +785,7 @@ function RunningBanner({ state, onAbort }: { state: Extract<RunState, { running:
 function DetailView({
   scriptId,
   scripts,
+  reportingOn,
   onBack,
   onSave,
   onRun,
@@ -473,6 +793,7 @@ function DetailView({
 }: {
   scriptId: string;
   scripts: Script[];
+  reportingOn: boolean;
   onBack: () => void;
   onSave: (s: Script) => void;
   onRun: (id: string) => void;
@@ -527,6 +848,11 @@ function DetailView({
             </button>
           )}
         </label>
+        {time && (
+          <div className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-1 leading-relaxed">
+            ⚠ 定时仅在 Chrome <strong>开着</strong>时触发。你睡觉前关电脑/Chrome → 早上 {time} <strong>不会跑</strong>。建议设白天的时间。
+          </div>
+        )}
 
         <label className="flex items-center gap-2">
           <span className="w-20 text-neutral-500">归档</span>
@@ -572,6 +898,18 @@ function DetailView({
         </ol>
       </details>
 
+      <details className="text-xs text-neutral-500" open>
+        <summary className="cursor-pointer">
+          录制步骤（{script.steps.length}）
+          <span className="ml-2 text-neutral-400">点开看每一步</span>
+        </summary>
+        <ol className="mt-2 flex flex-col gap-1 list-none">
+          {script.steps.map((step, i) => (
+            <StepRow key={i} index={i} step={step} />
+          ))}
+        </ol>
+      </details>
+
       {script.apiParams && script.apiParams.length > 0 && (
         <details open className="text-xs text-neutral-500">
           <summary className="cursor-pointer">
@@ -607,19 +945,27 @@ function DetailView({
         )}
         <ul className="mt-2 flex flex-col gap-1">
           {script.runs.map((r, i) => (
-            <RunHistoryRow key={i} run={r} />
+            <RunHistoryRow key={i} run={r} reportingOn={reportingOn} />
           ))}
         </ul>
       </details>
 
-      <button
-        onClick={() => {
-          if (confirm(`删除脚本「${script.name}」？`)) onDelete(script.id);
-        }}
-        className="text-xs text-red-600 hover:underline self-start"
-      >
-        删除脚本
-      </button>
+      <div className="flex items-center gap-3 self-start">
+        <button
+          onClick={() => downloadSingleScript(script)}
+          className="text-xs text-blue-600 hover:underline"
+        >
+          📤 导出 JSON
+        </button>
+        <button
+          onClick={() => {
+            if (confirm(`删除脚本「${script.name}」？`)) onDelete(script.id);
+          }}
+          className="text-xs text-red-600 hover:underline"
+        >
+          删除脚本
+        </button>
+      </div>
     </>
   );
 }
@@ -632,7 +978,43 @@ function hostnameOf(url: string): string {
   }
 }
 
-function RunHistoryRow({ run }: { run: RunResult }) {
+function StepRow({ index, step }: { index: number; step: Step }) {
+  const icon =
+    step.kind === 'click' ? '👆' : step.kind === 'input' ? '⌨️' : '⏱';
+  return (
+    <li className="border-l-2 border-neutral-200 pl-2 py-0.5">
+      <div className="flex items-baseline gap-2">
+        <span className="font-mono text-neutral-400 w-5 text-right">{index + 1}</span>
+        <span>{icon}</span>
+        <span className="text-neutral-700 break-all">{describeStep(step)}</span>
+      </div>
+    </li>
+  );
+}
+
+function describeStep(step: Step): string {
+  if (step.kind === 'wait') {
+    return `等待 ${step.reason === 'mutation-quiet' ? 'DOM 稳定' : '网络空闲'}（最多 ${step.timeoutMs}ms）`;
+  }
+  const target = humanTargetName(step.selector);
+  if (step.kind === 'click') return `点击 ${target}`;
+  const valuePreview = step.value.length > 30 ? step.value.slice(0, 30) + '…' : step.value;
+  return `在 ${target} 输入「${valuePreview}」`;
+}
+
+/** Best-effort 人类可读的元素标识。优先级：文本 > 常见属性 > 标签名 */
+function humanTargetName(sel: SelectorBundle): string {
+  const text = sel.textContent?.trim();
+  if (text && text.length > 0 && text.length <= 40) return `「${text}」`;
+  if (text && text.length > 40) return `「${text.slice(0, 40)}…」`;
+  const attrs = sel.attributes;
+  for (const key of ['aria-label', 'placeholder', 'title', 'name', 'id']) {
+    if (attrs[key]) return `${sel.tagName.toLowerCase()}[${key}="${attrs[key]}"]`;
+  }
+  return `<${sel.tagName.toLowerCase()}>`;
+}
+
+function RunHistoryRow({ run, reportingOn }: { run: RunResult; reportingOn: boolean }) {
   const color =
     run.status === 'success' ? 'text-emerald-600'
       : run.status === 'aborted' ? 'text-amber-600'
@@ -647,6 +1029,7 @@ function RunHistoryRow({ run }: { run: RunResult }) {
         <span className="text-neutral-400">{dur}s</span>
       </div>
       <div className={color}>{describeRun(run)}</div>
+      <FailureDetail run={run} reportingOn={reportingOn} />
     </li>
   );
 }

@@ -1,92 +1,70 @@
-// 激活码：远端验证（webxport.cn 后端）。本地缓存结果。
+// 会员状态：从「账号」派生，不再从「激活码」派生。
 //
-// 用户路径：webxport.cn 注册 → 点开始试用 / 付款 → 拿到 XXXX-XXXX-XXXX-XXXX → 粘贴进扩展。
+// 用户路径：popup 点登录 → webxport.cn 走完 magic-link → token 推回扩展
+// （见 src/background/auth.ts）→ 这里用 token 调 /api/license/me 拿订阅状态。
 //
-// 缓存策略：
-//   - 验证成功 → 缓存 6 小时；过 6 小时再用时后台异步重验
-//   - 后端不可达 → 用旧缓存继续放行，最多 7 天宽限期（避免后端挂了用户跟着挂）
-//   - 后端返回 invalid → 立即标记失效，不留宽限
+// 缓存策略（沿用之前的）：
+//   - 验证成功 → 缓存 6 小时；过期再用时同步重验
+//   - 后端不可达 → 用旧缓存继续放行，最多 7 天宽限
+//   - 后端 401（token 失效）→ 立即标记 invalid，提示重新登录
 
-const API_BASE = 'http://39.105.33.77:8080';
-const KEY = 'webxport.license';
+import { getAuth, clearAuth } from './auth';
+import { API_BASE } from '../shared/api-base';
+
+const CACHE_KEY = 'webxport.license.cache';
 const REVERIFY_MS = 6 * 60 * 60 * 1000;
 const OFFLINE_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
 
-interface StoredLicense {
-  code: string;
-  /** Last successful verify against backend (ms epoch). null = never succeeded. */
-  lastVerifiedAt: number | null;
-  /** Last time we tried to reach backend at all (success or network error). */
+interface CachedLicense {
+  lastVerifiedAt: number;
   lastAttemptAt: number;
-  /** Cached server reply from last success. */
-  cached: VerifyReply | null;
+  active: ServerLicense | null;
 }
 
-interface VerifyReply {
-  valid: boolean;
-  reason?: string;
-  tier?: string;
+interface ServerLicense {
+  tier: string;
+  /** ms epoch, null = perpetual (we don't issue these but the schema allows it) */
   expiresAt: number | null;
 }
 
 export type LicenseStatus =
-  | { kind: 'unactivated' }
+  | { kind: 'unactivated' } // 未登录
   | { kind: 'active'; tier: string; daysLeft: number; expiresAt: number | null; stale: boolean }
   | { kind: 'expired'; expiredAt: number | null }
   | { kind: 'invalid'; reason: string };
 
 export async function getLicenseStatus(): Promise<LicenseStatus> {
-  const stored = await readStored();
-  if (!stored) return { kind: 'unactivated' };
+  const auth = await getAuth();
+  if (!auth) return { kind: 'unactivated' };
 
+  const cache = await readCache();
   const now = Date.now();
-  const cacheAge = stored.lastVerifiedAt === null ? Infinity : now - stored.lastVerifiedAt;
+  const cacheAge = cache ? now - cache.lastVerifiedAt : Infinity;
 
-  // 缓存过期 → 同步重验。如果是首次也走这条。
   if (cacheAge > REVERIFY_MS) {
-    const fresh = await verifyOnce(stored.code);
-    if (fresh) {
-      await writeStored({ ...stored, lastVerifiedAt: now, lastAttemptAt: now, cached: fresh });
-      return interpretReply(fresh, false);
+    const fresh = await fetchLicense(auth.token);
+    if (fresh.kind === 'ok') {
+      await writeCache({ lastVerifiedAt: now, lastAttemptAt: now, active: fresh.active });
+      return interpret(fresh.active, false);
+    }
+    if (fresh.kind === 'unauthorized') {
+      // token 失效（被后台撤销或被换） → 强制重新登录
+      // clearAuth 顺手也清了 license 缓存，下次登录会重拉
+      await clearAuth();
+      return { kind: 'invalid', reason: '登录已失效，请重新登录' };
     }
     // 网络挂 → 看是否还在 7 天宽限期内
-    await writeStored({ ...stored, lastAttemptAt: now });
-    if (!stored.cached) {
-      return { kind: 'invalid', reason: '无法连接验证服务器，且未验证过' };
+    if (cache) {
+      await writeCache({ ...cache, lastAttemptAt: now });
+      if (now - cache.lastVerifiedAt > OFFLINE_GRACE_MS) {
+        return { kind: 'expired', expiredAt: cache.active?.expiresAt ?? null };
+      }
+      return interpret(cache.active, true);
     }
-    if (stored.lastVerifiedAt && now - stored.lastVerifiedAt > OFFLINE_GRACE_MS) {
-      return { kind: 'expired', expiredAt: stored.cached.expiresAt };
-    }
-    return interpretReply(stored.cached, true);
+    return { kind: 'invalid', reason: '无法连接服务器，且未验证过' };
   }
 
-  // 缓存还新鲜 → 直接用
-  if (!stored.cached) return { kind: 'invalid', reason: '无缓存' };
-  return interpretReply(stored.cached, false);
-}
-
-/** 用户在 popup 粘贴激活码时调用。同步去后端验证一次。 */
-export async function applyLicense(code: string): Promise<{ ok: true } | { ok: false; reason: string }> {
-  const trimmed = code.trim();
-  if (!trimmed) return { ok: false, reason: '激活码为空' };
-
-  const reply = await verifyOnce(trimmed);
-  if (!reply) return { ok: false, reason: '无法连接验证服务器，请检查网络后重试' };
-  if (!reply.valid) {
-    return { ok: false, reason: humanizeReason(reply.reason) };
-  }
-  const now = Date.now();
-  await writeStored({
-    code: trimmed,
-    lastVerifiedAt: now,
-    lastAttemptAt: now,
-    cached: reply,
-  });
-  return { ok: true };
-}
-
-export async function clearPaidLicense(): Promise<void> {
-  await chrome.storage.local.remove(KEY);
+  return interpret(cache!.active, false);
 }
 
 /** MCP gate. */
@@ -95,75 +73,63 @@ export async function isMcpAllowed(): Promise<boolean> {
   return s.kind === 'active';
 }
 
-async function verifyOnce(code: string): Promise<VerifyReply | null> {
+type FetchResult =
+  | { kind: 'ok'; active: ServerLicense | null }
+  | { kind: 'unauthorized' }
+  | { kind: 'unreachable' };
+
+async function fetchLicense(token: string): Promise<FetchResult> {
   try {
-    const res = await fetch(`${API_BASE}/api/license/verify`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code }),
+    const res = await fetch(`${API_BASE}/api/license/me`, {
+      headers: { Authorization: `Bearer ${token}` },
     });
+    if (res.status === 401) return { kind: 'unauthorized' };
     if (!res.ok) {
-      // 429 / 5xx 当作"暂时不可达"，让宽限期接管
-      if (res.status === 429 || res.status >= 500) return null;
-      // 4xx 其他错误（400 invalid_json / missing_code）当成 invalid
-      return { valid: false, reason: `server ${res.status}`, expiresAt: null };
+      // 5xx / 429 → 当作不可达，让宽限期接管
+      return { kind: 'unreachable' };
     }
-    const data = await res.json();
+    const data = await res.json() as {
+      active: { tier: string; expiresAt: string | null } | null;
+    };
+    if (!data.active) return { kind: 'ok', active: null };
     return {
-      valid: !!data.valid,
-      reason: data.reason,
-      tier: data.tier,
-      expiresAt: data.expiresAt ? Date.parse(data.expiresAt) : null,
+      kind: 'ok',
+      active: {
+        tier: data.active.tier,
+        expiresAt: data.active.expiresAt ? Date.parse(data.active.expiresAt) : null,
+      },
     };
   } catch {
-    return null;
+    return { kind: 'unreachable' };
   }
 }
 
-function interpretReply(reply: VerifyReply, stale: boolean): LicenseStatus {
-  if (!reply.valid) {
-    if (reply.reason === 'expired') return { kind: 'expired', expiredAt: reply.expiresAt };
-    return { kind: 'invalid', reason: humanizeReason(reply.reason) };
+function interpret(active: ServerLicense | null, stale: boolean): LicenseStatus {
+  if (!active) {
+    // 已登录但没有任何 active license → 试用过期 / 未付费
+    return { kind: 'expired', expiredAt: null };
   }
   const now = Date.now();
-  if (reply.expiresAt && now >= reply.expiresAt) {
-    return { kind: 'expired', expiredAt: reply.expiresAt };
+  if (active.expiresAt && now >= active.expiresAt) {
+    return { kind: 'expired', expiredAt: active.expiresAt };
   }
-  const daysLeft = reply.expiresAt
-    ? Math.max(0, Math.ceil((reply.expiresAt - now) / 86_400_000))
+  const daysLeft = active.expiresAt
+    ? Math.max(0, Math.ceil((active.expiresAt - now) / 86_400_000))
     : 365;
   return {
     kind: 'active',
-    tier: reply.tier ?? 'pro',
+    tier: active.tier,
     daysLeft,
-    expiresAt: reply.expiresAt,
+    expiresAt: active.expiresAt,
     stale,
   };
 }
 
-function humanizeReason(reason: string | undefined): string {
-  switch (reason) {
-    case 'not_found': return '激活码不存在，请检查是否抄错';
-    case 'revoked': return '激活码已被撤销';
-    case 'expired': return '激活码已过期';
-    case 'missing_code': return '激活码为空';
-    case 'invalid_json': return '请求格式错误';
-    default: return reason ?? '激活码无效';
-  }
+async function readCache(): Promise<CachedLicense | null> {
+  const out = await chrome.storage.local.get(CACHE_KEY);
+  return (out[CACHE_KEY] as CachedLicense | undefined) ?? null;
 }
 
-async function readStored(): Promise<StoredLicense | null> {
-  const out = await chrome.storage.local.get(KEY);
-  const s = out[KEY] as Partial<StoredLicense> | undefined;
-  if (!s || typeof s.code !== 'string') return null;
-  return {
-    code: s.code,
-    lastVerifiedAt: s.lastVerifiedAt ?? null,
-    lastAttemptAt: s.lastAttemptAt ?? 0,
-    cached: s.cached ?? null,
-  };
-}
-
-async function writeStored(s: StoredLicense): Promise<void> {
-  await chrome.storage.local.set({ [KEY]: s });
+async function writeCache(c: CachedLicense): Promise<void> {
+  await chrome.storage.local.set({ [CACHE_KEY]: c });
 }

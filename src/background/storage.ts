@@ -1,5 +1,6 @@
 import type { Script, RunResult } from '../shared/types';
 import { MAX_RUN_HISTORY } from '../shared/types';
+import { pushScript, pushDelete } from './cloud-sync';
 
 const KEY = 'webxport.scripts.v1';
 
@@ -39,11 +40,24 @@ export async function getScript(id: string): Promise<Script | null> {
 }
 
 export async function upsertScript(script: Script): Promise<void> {
+  // Local-originated write: stamp updatedAt so cloud sync gets a fresh LWW marker.
+  const next = { ...script, updatedAt: Date.now() };
+  await writeSingle(next);
+  void pushScript(next);
+}
+
+/** Local upsert WITHOUT touching updatedAt and WITHOUT cloud push. Used by
+ *  cloud-sync's pull path — the incoming Script already carries the cloud's
+ *  authoritative updatedAt, and we'd loop forever if we pushed it back. */
+export async function upsertScriptSilent(script: Script): Promise<void> {
+  await writeSingle(script);
+}
+
+async function writeSingle(script: Script): Promise<void> {
   const data = await readAll();
   const idx = data.scripts.findIndex((s) => s.id === script.id);
-  const next = { ...script, updatedAt: Date.now() };
-  if (idx >= 0) data.scripts[idx] = next;
-  else data.scripts.push(next);
+  if (idx >= 0) data.scripts[idx] = script;
+  else data.scripts.push(script);
   await writeAll(data);
 }
 
@@ -57,6 +71,13 @@ export async function patchScript(id: string, patch: Partial<Script>): Promise<S
 }
 
 export async function deleteScript(id: string): Promise<void> {
+  await deleteScriptSilent(id);
+  void pushDelete(id);
+}
+
+/** Local delete without cloud push. Used by cloud-sync's pull when remote
+ *  already has a tombstone for this id. */
+export async function deleteScriptSilent(id: string): Promise<void> {
   const data = await readAll();
   data.scripts = data.scripts.filter((s) => s.id !== id);
   await writeAll(data);

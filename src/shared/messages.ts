@@ -28,8 +28,12 @@ export type PopupToBackground =
   | { type: 'script/abort' }
   | { type: 'script/run-state' }
   | { type: 'license/get' }
-  | { type: 'license/apply'; license: string }
-  | { type: 'license/clear' }
+  | { type: 'auth/get' }
+  | { type: 'auth/logout' }
+  | { type: 'update/get' }
+  | { type: 'update/check' }
+  | { type: 'sync/get' }
+  | { type: 'sync/flush' }
   | { type: 'settings/get' }
   | { type: 'settings/set'; settings: SettingsWire };
 
@@ -56,7 +60,41 @@ export type BackgroundToPopup =
   | { type: 'script/get-result'; script: Script | null }
   | { type: 'script/run-state-result'; state: RunState }
   | { type: 'license/result'; status: LicenseStatusWire }
+  | { type: 'auth/result'; auth: AuthWire | null }
+  | { type: 'update/result'; state: UpdateStateWire | null }
+  | { type: 'sync/result'; state: SyncStateWire }
   | { type: 'settings/result'; settings: SettingsWire };
+
+export interface AuthWire {
+  email: string;
+  name: string | null;
+  loggedInAt: number;
+}
+
+export interface UpdateStateWire {
+  current: string;
+  latest: string;
+  hasUpdate: boolean;
+  downloadUrl: string | null;
+  notes: string[];
+  checkedAt: number;
+  ok: boolean;
+}
+
+export interface SyncStateWire {
+  /** Script IDs that have local changes not yet pushed to cloud. */
+  dirtyScriptIds: string[];
+  /** Pending delete tombstones not yet pushed. */
+  pendingDeleteIds: string[];
+  /** Whether cloud sync is available right now (auth + active license + network). */
+  enabled: boolean;
+  /** Reason it's disabled (UI shows this). */
+  disabledReason: 'no_auth' | 'no_license' | null;
+  /** Last successful push of anything (ms epoch). */
+  lastSuccessAt: number | null;
+  /** Last failure message (truncated). */
+  lastFailure: { at: number; message: string } | null;
+}
 
 export interface SettingsWire {
   reportPlatforms: boolean;

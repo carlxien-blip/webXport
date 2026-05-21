@@ -1,4 +1,5 @@
 import { buildSelectorBundle } from '../shared/selector';
+import { checkSafety } from '../shared/safety';
 import type { ContentToBackground } from '../shared/messages';
 import type { Step } from '../shared/types';
 
@@ -21,6 +22,18 @@ const onClick = (e: MouseEvent) => {
   const target = e.target as Element | null;
   if (!target || target.nodeType !== Node.ELEMENT_NODE) return;
   if (target.closest(`#${BAR_HOST_ID}`)) return;
+  // Step is still recorded — we don't drop it. But warn the user NOW that
+  // safety.ts will reject this on replay, so they can rethink the workflow
+  // before they save (e.g. record around the dangerous button instead).
+  //
+  // textContent grabs ALL descendant text — clicking <body> would dump
+  // the entire page in. Cap at 2KB; dangerous keywords are short and
+  // typically appear within the first few hundred chars of a button.
+  const text = (target.textContent ?? '').slice(0, 2000);
+  const safety = checkSafety(text);
+  if (!safety.safe && safety.matched) {
+    bar?.flashWarning(`⚠️ 录到敏感操作「${safety.matched}」— 重放时会被拒绝。建议改流程绕开。`);
+  }
   handleStep({
     kind: 'click',
     selector: buildSelectorBundle(target),
@@ -111,6 +124,7 @@ export function stopRecording(): void {
 
 interface RecordingBar {
   setStepCount(n: number): void;
+  flashWarning(msg: string): void;
   remove(): void;
 }
 
@@ -153,6 +167,16 @@ function createRecordingBar(name: string, initialCount: number): RecordingBar {
       .label { display: flex; flex-direction: column; line-height: 1.25; }
       .name { font-weight: 600; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .count { font-size: 11px; opacity: 0.9; }
+      .warning {
+        font-size: 11px;
+        margin-top: 4px;
+        padding: 4px 8px;
+        background: rgba(239, 68, 68, 0.95);
+        color: white;
+        border-radius: 6px;
+        max-width: 280px;
+        line-height: 1.3;
+      }
       button {
         background: rgba(255, 255, 255, 0.22);
         border: 0;
@@ -173,6 +197,7 @@ function createRecordingBar(name: string, initialCount: number): RecordingBar {
       <div class="label">
         <div class="name"></div>
         <div class="count"></div>
+        <div class="warning" hidden></div>
       </div>
       <button class="finish">完成</button>
       <button class="cancel">取消</button>
@@ -183,6 +208,8 @@ function createRecordingBar(name: string, initialCount: number): RecordingBar {
   nameEl.textContent = name;
   const countEl = shadow.querySelector('.count')!;
   countEl.textContent = `${initialCount} 步`;
+  const warnEl = shadow.querySelector('.warning') as HTMLElement;
+  let warnTimer: number | null = null;
 
   shadow.querySelector('.finish')!.addEventListener('click', () => {
     host.remove();
@@ -201,7 +228,17 @@ function createRecordingBar(name: string, initialCount: number): RecordingBar {
     setStepCount(n: number) {
       countEl.textContent = `${n} 步`;
     },
+    flashWarning(msg: string) {
+      warnEl.textContent = msg;
+      warnEl.hidden = false;
+      if (warnTimer !== null) clearTimeout(warnTimer);
+      warnTimer = self.setTimeout(() => {
+        warnEl.hidden = true;
+        warnTimer = null;
+      }, 5000);
+    },
     remove() {
+      if (warnTimer !== null) clearTimeout(warnTimer);
       host.remove();
     },
   };

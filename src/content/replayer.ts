@@ -5,7 +5,13 @@ import type { ContentToBackground } from '../shared/messages';
 import type { Script, Step, ClickStep, InputStep, WaitStep } from '../shared/types';
 
 const STEP_TIMEOUT_MS = 30_000;
-const ACTION_GAP_MS = 400;
+// Randomized so replay paces look like human input, not fixed-interval bot ticks.
+const ACTION_GAP_MIN_MS = 300;
+const ACTION_GAP_MAX_MS = 1500;
+
+function actionGapMs(): number {
+  return ACTION_GAP_MIN_MS + Math.random() * (ACTION_GAP_MAX_MS - ACTION_GAP_MIN_MS);
+}
 
 let isActive = false;
 let abortRequested = false;
@@ -46,7 +52,7 @@ export async function replay(script: Script, fromIndex: number): Promise<void> {
         reportFailed(i, (e as Error).message);
         return;
       }
-      await sleep(ACTION_GAP_MS);
+      await sleep(actionGapMs());
     }
     console.log('[webxport] replay complete');
     reportComplete();

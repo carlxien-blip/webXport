@@ -4,11 +4,18 @@ import type {
   RunState,
   LicenseStatusWire,
   SettingsWire,
+  AuthWire,
+  UpdateStateWire,
+  SyncStateWire,
 } from '../shared/messages';
 import type { Script } from '../shared/types';
 
 async function send<R extends BackgroundToPopup>(msg: PopupToBackground): Promise<R> {
-  const reply = (await chrome.runtime.sendMessage(msg)) as R;
+  const reply = (await chrome.runtime.sendMessage(msg)) as R | null | undefined;
+  if (!reply) {
+    // service worker 死了 / 老 SW 不认识新消息 / 处理器忘了 sendResponse
+    throw new Error(`后台无响应（${msg.type}）— 请去 chrome://extensions/ 点扩展的「Service worker」终止再刷新一次`);
+  }
   if (reply.type === 'error') throw new Error(reply.error);
   return reply;
 }
@@ -73,14 +80,34 @@ export async function getLicense(): Promise<LicenseStatusWire> {
   return r.status;
 }
 
-export async function applyLicense(license: string): Promise<LicenseStatusWire> {
-  const r = await send<Extract<BackgroundToPopup, { type: 'license/result' }>>({ type: 'license/apply', license });
-  return r.status;
+export async function getAuth(): Promise<AuthWire | null> {
+  const r = await send<Extract<BackgroundToPopup, { type: 'auth/result' }>>({ type: 'auth/get' });
+  return r.auth;
 }
 
-export async function clearLicense(): Promise<LicenseStatusWire> {
-  const r = await send<Extract<BackgroundToPopup, { type: 'license/result' }>>({ type: 'license/clear' });
-  return r.status;
+export async function logout(): Promise<AuthWire | null> {
+  const r = await send<Extract<BackgroundToPopup, { type: 'auth/result' }>>({ type: 'auth/logout' });
+  return r.auth;
+}
+
+export async function getUpdate(): Promise<UpdateStateWire | null> {
+  const r = await send<Extract<BackgroundToPopup, { type: 'update/result' }>>({ type: 'update/get' });
+  return r.state;
+}
+
+export async function checkUpdate(): Promise<UpdateStateWire | null> {
+  const r = await send<Extract<BackgroundToPopup, { type: 'update/result' }>>({ type: 'update/check' });
+  return r.state;
+}
+
+export async function getSyncState(): Promise<SyncStateWire> {
+  const r = await send<Extract<BackgroundToPopup, { type: 'sync/result' }>>({ type: 'sync/get' });
+  return r.state;
+}
+
+export async function flushSync(): Promise<SyncStateWire> {
+  const r = await send<Extract<BackgroundToPopup, { type: 'sync/result' }>>({ type: 'sync/flush' });
+  return r.state;
 }
 
 export async function getSettings(): Promise<SettingsWire> {

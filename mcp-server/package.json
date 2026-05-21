@@ -1,18 +1,46 @@
 {
   "name": "@webxport/mcp",
-  "version": "0.1.0",
-  "private": true,
+  "version": "0.2.0",
   "type": "module",
-  "description": "MCP server bridging Claude Code to the webXport Chrome extension",
+  "description": "MCP server bridging Claude Code / Cursor / Codex etc. to the webXport Chrome extension. Lets AI agents call user-recorded browser data-export workflows via MCP.",
   "main": "dist/index.js",
   "bin": {
     "webxport-mcp": "./dist/index.js"
   },
+  "files": [
+    "dist/**/*.js",
+    "dist/**/*.d.ts",
+    "README.md"
+  ],
   "scripts": {
     "build": "tsc",
     "dev": "tsc --watch",
     "start": "node dist/index.js",
-    "gen-license": "node dist/gen-license.js"
+    "gen-license": "node dist/gen-license.js",
+    "prepublishOnly": "npm run build"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/carlxien-blip/webXport.git",
+    "directory": "mcp-server"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "chrome-extension",
+    "ai-agent",
+    "claude-code",
+    "cursor",
+    "browser-automation"
+  ],
+  "homepage": "https://webxport.cn",
+  "license": "MIT",
+  "author": "Carl Xien <carlxien@gmail.com>",
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=18"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.0.0",
