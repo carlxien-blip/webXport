@@ -17,12 +17,32 @@ interface RpcReply {
   error?: string;
 }
 
+/** 一个扩展连接（一个 Chrome Profile 的 SW）。 */
+interface ExtensionConn {
+  ws: WebSocket;
+  profileId: string;
+  profileLabel: string;
+  version: string;
+  /** 每条连接独立的 RPC pending 表——id 是本连接私有。 */
+  pending: Map<number, PendingCall>;
+  nextId: number;
+}
+
+export interface ProfileInfo {
+  profileId: string;
+  profileLabel: string;
+}
+
+export type CallOutcome =
+  | { ok: true; result: unknown }
+  | { ok: false; error: string };
+
 class WSBridge {
   private wss: WebSocketServer | null = null;
   private port: number = -1;
-  private extensionWs: WebSocket | null = null;
-  private nextId = 1;
-  private pending = new Map<number, PendingCall>();
+  /** profileId → connection。同一个 Profile 重连会替换旧连接（避免内存泄漏），
+   *  但不同 Profile 的连接全部共存。 */
+  private extensions: Map<string, ExtensionConn> = new Map();
 
   async init(): Promise<void> {
     const envPort = process.env.WEBXPORT_MCP_PORT;
@@ -68,30 +88,68 @@ class WSBridge {
   }
 
   private onConnection(ws: WebSocket): void {
-    process.stderr.write(`[webxport-mcp] extension connected on port ${this.port}\n`);
-    if (this.extensionWs && this.extensionWs.readyState === WebSocket.OPEN) {
-      this.extensionWs.close(1000, 'replaced by new extension instance');
-    }
-    this.extensionWs = ws;
-
+    process.stderr.write(`[webxport-mcp] extension connecting on port ${this.port}\n`);
+    // 发 server-hello 后等扩展发 client-hello 才注册——hello 没收到的连接就一直
+    // 待在 limbo（直到关闭超时），不影响其他 Profile。
     ws.send(
-      JSON.stringify({ type: 'webxport-server-hello', port: this.port, version: '0.1.0' })
+      JSON.stringify({ type: 'webxport-server-hello', port: this.port, version: '0.3.0' })
     );
 
-    ws.on('message', (data) => this.onMessage(data.toString()));
+    let registered: ExtensionConn | null = null;
+
+    ws.on('message', (data) => {
+      const text = data.toString();
+      if (!registered) {
+        // 期待 client-hello
+        try {
+          const msg = JSON.parse(text);
+          if (msg && msg.type === 'webxport-client-hello' && typeof msg.profileId === 'string') {
+            // 替换同 profileId 的旧连接（同一个 Profile 的 SW 重启会重连）
+            const old = this.extensions.get(msg.profileId);
+            if (old && old.ws.readyState === WebSocket.OPEN) {
+              old.ws.close(1000, 'replaced by new connection from same profile');
+            }
+            registered = {
+              ws,
+              profileId: msg.profileId,
+              profileLabel: msg.profileLabel || msg.profileId,
+              version: msg.version || '?',
+              pending: new Map(),
+              nextId: 1,
+            };
+            this.extensions.set(msg.profileId, registered);
+            process.stderr.write(
+              `[webxport-mcp] registered profile=${registered.profileLabel} (${registered.profileId.slice(0, 6)}) v${registered.version}; total connections=${this.extensions.size}\n`
+            );
+            return;
+          }
+        } catch {}
+        // 不是合法 hello——拒绝
+        return;
+      }
+      // 已注册：当作 RPC reply 处理
+      this.onMessage(registered, text);
+    });
+
     ws.on('close', () => {
-      if (this.extensionWs === ws) this.extensionWs = null;
-      process.stderr.write(`[webxport-mcp] extension disconnected from port ${this.port}\n`);
-      for (const [id, p] of this.pending) {
-        clearTimeout(p.timeout);
-        p.reject(new Error('extension disconnected mid-call'));
-        this.pending.delete(id);
+      if (registered) {
+        // 只在 this.extensions 中仍是这个连接时才删（防替换时误删新的）
+        const current = this.extensions.get(registered.profileId);
+        if (current === registered) this.extensions.delete(registered.profileId);
+        process.stderr.write(
+          `[webxport-mcp] disconnected profile=${registered.profileLabel}; remaining=${this.extensions.size}\n`
+        );
+        for (const [id, p] of registered.pending) {
+          clearTimeout(p.timeout);
+          p.reject(new Error('extension disconnected mid-call'));
+          registered.pending.delete(id);
+        }
       }
     });
     ws.on('error', (e) => process.stderr.write(`[webxport-mcp] ws error: ${e.message}\n`));
   }
 
-  private onMessage(text: string): void {
+  private onMessage(conn: ExtensionConn, text: string): void {
     let msg: RpcReply;
     try {
       msg = JSON.parse(text);
@@ -99,33 +157,86 @@ class WSBridge {
       return;
     }
     if (msg.type !== 'rpc-reply') return;
-    const call = this.pending.get(msg.id);
+    const call = conn.pending.get(msg.id);
     if (!call) return;
-    this.pending.delete(msg.id);
+    conn.pending.delete(msg.id);
     clearTimeout(call.timeout);
     if (msg.error !== undefined) call.reject(new Error(msg.error));
     else call.resolve(msg.result);
   }
 
+  /** 列出所有已注册的 Profile（用于 list_scripts 聚合时给每条脚本贴 owner 标签）。 */
+  listProfiles(): ProfileInfo[] {
+    return Array.from(this.extensions.values()).map((c) => ({
+      profileId: c.profileId,
+      profileLabel: c.profileLabel,
+    }));
+  }
+
+  /** 向指定 Profile 发 RPC。 */
+  async callOne(profileId: string, method: string, params: unknown, timeoutMs = 60_000): Promise<unknown> {
+    const conn = this.extensions.get(profileId);
+    if (!conn || conn.ws.readyState !== WebSocket.OPEN) {
+      throw new Error(
+        `Profile "${profileId.slice(0, 6)}" 没连上 MCP server。打开对应 Chrome Profile 的 webXport popup 一次（W 图标）唤醒它。`
+      );
+    }
+    return this.send(conn, method, params, timeoutMs);
+  }
+
+  /** 向所有 Profile 并发发 RPC，返回 Map<profileId, result | error>。
+   *  list_scripts 这种「聚合所有 Profile 的脚本」用。某个 Profile 失败不阻塞其他。 */
+  async callAll(
+    method: string,
+    params: unknown,
+    timeoutMs = 30_000
+  ): Promise<Map<string, CallOutcome>> {
+    const conns = Array.from(this.extensions.values()).filter(
+      (c) => c.ws.readyState === WebSocket.OPEN
+    );
+    if (conns.length === 0) {
+      throw new Error(
+        '没有任何 Chrome Profile 的扩展连上 MCP server。打开 webXport popup 一次唤醒。'
+      );
+    }
+    const results: [string, CallOutcome][] = await Promise.all(
+      conns.map(async (c): Promise<[string, CallOutcome]> => {
+        try {
+          const r = await this.send(c, method, params, timeoutMs);
+          return [c.profileId, { ok: true, result: r }];
+        } catch (e) {
+          return [c.profileId, { ok: false, error: (e as Error).message }];
+        }
+      })
+    );
+    return new Map(results);
+  }
+
+  /** Legacy 调用方式：随便挑一个连接调。新代码尽量用 callOne / callAll。 */
   async call(method: string, params: unknown, timeoutMs = 60_000): Promise<unknown> {
-    if (!this.extensionWs || this.extensionWs.readyState !== WebSocket.OPEN) {
+    const conn = Array.from(this.extensions.values()).find((c) => c.ws.readyState === WebSocket.OPEN);
+    if (!conn) {
       throw new Error(
         '扩展未连接到 MCP server。请打开 Chrome 中 webXport 插件的 popup 一次以唤醒它（W 图标），然后重试。'
       );
     }
-    const id = this.nextId++;
+    return this.send(conn, method, params, timeoutMs);
+  }
+
+  private send(conn: ExtensionConn, method: string, params: unknown, timeoutMs: number): Promise<unknown> {
+    const id = conn.nextId++;
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => {
-        this.pending.delete(id);
+        conn.pending.delete(id);
         reject(new Error(`RPC timeout: ${method} (${timeoutMs}ms)`));
       }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timeout });
-      this.extensionWs!.send(JSON.stringify({ type: 'rpc', id, method, params }));
+      conn.pending.set(id, { resolve, reject, timeout });
+      conn.ws.send(JSON.stringify({ type: 'rpc', id, method, params }));
     });
   }
 
   isConnected(): boolean {
-    return this.extensionWs !== null && this.extensionWs.readyState === WebSocket.OPEN;
+    return Array.from(this.extensions.values()).some((c) => c.ws.readyState === WebSocket.OPEN);
   }
 
   getPort(): number {

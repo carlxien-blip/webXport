@@ -3,6 +3,7 @@ import { runScript, getRunState } from './runner';
 import { scheduleScript, unscheduleScript } from './scheduler';
 import { isMcpAllowed } from './license';
 import { getRecentLogs } from './log-buffer';
+import { getProfile } from './profile';
 import type { LogEntry } from './log-buffer';
 import type { Script, RunResult } from '../shared/types';
 
@@ -94,6 +95,8 @@ function tryConnect(port: number): Promise<boolean> {
             confirmed = true;
             pool.set(port, { ws, port });
             console.log('[webxport mcp] connected on port', port);
+            // 报上 Profile 身份——多 Profile MCP 架构需要服务端区分各路连接
+            void sendClientHello(ws);
             settle(true);
             return;
           }
@@ -118,6 +121,23 @@ function tryConnect(port: number): Promise<boolean> {
       // close will fire next; settle there
     });
   });
+}
+
+async function sendClientHello(ws: WebSocket): Promise<void> {
+  try {
+    const profile = await getProfile();
+    if (ws.readyState !== WebSocket.OPEN) return;
+    ws.send(
+      JSON.stringify({
+        type: 'webxport-client-hello',
+        profileId: profile.id,
+        profileLabel: profile.label,
+        version: chrome.runtime.getManifest().version,
+      })
+    );
+  } catch (e) {
+    console.warn('[webxport mcp] sendClientHello failed:', (e as Error).message);
+  }
 }
 
 async function onRpcMessage(ws: WebSocket, data: string): Promise<void> {
