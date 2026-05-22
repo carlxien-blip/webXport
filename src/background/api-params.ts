@@ -67,6 +67,26 @@ function walkBodyForDates(obj: unknown, path: string, chainIndex: number, hits: 
     }
     return;
   }
+  // 数字 unix 秒/毫秒——拼多多 task/add body: `{"groupStartTime":1778649507, ...}`
+  // 不进这条路径就漏：PDD/Shopee 都用 number 而非 string。
+  // 字段名门控：纯数字 10 位很容易撞 userId / shopId / cursor 之类的纯 ID
+  // （pagination cursor、订单 ID 全在 unix 秒范围里），必须靠字段名含
+  // time/date/day/start/end/begin/from/until 这类语义关键词才接受。
+  if (typeof obj === 'number' && Number.isInteger(obj)) {
+    const fieldName = decodePointerSegment(path.split('/').pop() ?? '');
+    if (!looksLikeDateField(fieldName)) return;
+    const type = matchWholeDateNumber(obj);
+    if (type) {
+      hits.push({
+        chainIndex,
+        role: canonicalRoleFromFieldName(fieldName),
+        type,
+        sample: String(obj),
+        bodyPath: path,
+      });
+    }
+    return;
+  }
   if (Array.isArray(obj)) {
     for (let i = 0; i < obj.length; i++) {
       walkBodyForDates(obj[i], `${path}/${i}`, chainIndex, hits);
@@ -78,6 +98,26 @@ function walkBodyForDates(obj: unknown, path: string, chainIndex: number, hits: 
       walkBodyForDates(v, `${path}/${encodePointerSegment(k)}`, chainIndex, hits);
     }
   }
+}
+
+/** 字段名是否暗示这是个时间字段。挡掉 userId / shopId / cursor 这种 10 位
+ *  数字 ID 撞 unix 秒范围的误判。仅用于"我已经看到一个数字，要不要把它当日期"
+ *  这一关——string 形式的 YYYY-MM-DD 等不走这一关，它们格式本身就有判别力。 */
+function looksLikeDateField(fieldName: string): boolean {
+  if (!fieldName) return false;
+  const norm = fieldName.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase();
+  // 包括复合词：starttime / endTime / createdAt / updatedAt / expireDate ...
+  return /\b(date|time|day|start|end|begin|from|until|after|before|since|expire|created|updated|modified|at)\b/.test(norm)
+    || /(date|time|day|start|end|begin|from|until|after|before|since|expire|created|updated|modified)/.test(norm);
+}
+
+/** 数字 unix 秒 / 毫秒识别。year sanity 2000-2100 与 substring 路径一致。 */
+function matchWholeDateNumber(n: number): ApiParamType | null {
+  // ms: 13 位
+  if (n >= 946684800000 && n <= 4102444800000) return 'date_unix_ms';
+  // s: 10 位
+  if (n >= 946684800 && n <= 4102444800) return 'date_unix_s';
+  return null;
 }
 
 function matchWholeDateString(s: string): ApiParamType | null {
@@ -458,7 +498,12 @@ export function applyValuesToChains(
       if (values[p.name] === undefined) continue;
       const date = reparseDisplayDate(values[p.name]);
       const v = formatForType(date, p.type, p.sample);
-      for (const ptr of p.paths) setByPointer(body, ptr, v);
+      // unix 秒/毫秒原 body 里是 number 类型——写回也要是 number，不然
+      // 拼多多 task/add 收到 `"groupStartTime":"1779425248"` 字符串会拒绝
+      const inj: string | number = (p.type === 'date_unix_s' || p.type === 'date_unix_ms')
+        ? Number(v)
+        : v;
+      for (const ptr of p.paths) setByPointer(body, ptr, inj);
     }
     chain.submit = { ...chain.submit, bodyText: JSON.stringify(body) };
   }
@@ -528,7 +573,7 @@ function decodePointerSegment(s: string): string {
   return s.replace(/~1/g, '/').replace(/~0/g, '~');
 }
 
-function setByPointer(root: unknown, pointer: string, value: string): void {
+function setByPointer(root: unknown, pointer: string, value: string | number): void {
   if (!pointer.startsWith('/')) return;
   const parts = pointer.slice(1).split('/').map(decodePointerSegment);
   let cur: unknown = root;

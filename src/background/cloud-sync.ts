@@ -22,6 +22,17 @@ import {
 
 const LAST_PULL_KEY = 'webxport.cloud.lastPullAt';
 
+/** 出云前剥掉只对本地诊断有用、上云会泄漏隐私的字段。
+ *  目前剥的：
+ *   - `_debugPosts`：含订单导出响应体、CSRF token 这类东西，绝对不上云
+ *  入云后做同样的剥离（别的设备推上来的 _debugPosts 也别同步下来）。 */
+function sanitizeForCloud(s: Script): Script {
+  // 浅拷贝并 delete 字段；保留其他字段引用原始值（apiChains 等 chain 数据
+  // 同步是有意的——AI 重放需要它们）。
+  const { _debugPosts: _drop, ...rest } = s;
+  return rest as Script;
+}
+
 interface CloudScriptDTO {
   id: string;
   payload: Script | null;
@@ -49,7 +60,10 @@ export async function pushScript(script: Script): Promise<void> {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${auth.token}`,
       },
-      body: JSON.stringify({ payload: script, updatedAt: script.updatedAt }),
+      body: JSON.stringify({
+        payload: sanitizeForCloud(script),
+        updatedAt: script.updatedAt,
+      }),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     await markScriptSynced(script.id);
@@ -174,8 +188,9 @@ export async function pullAndMerge(
       }
     } else if (r.payload) {
       if (!l || r.updatedAt > l.updatedAt) {
-        // 远端更新（或本地没这条）→ 写入本地。
-        await upsertLocal(r.payload);
+        // 远端更新（或本地没这条）→ 写入本地。剥掉 debug 字段（理论上远端
+        // 已经剥过，但兼容历史 + 防御其他设备的旧版本意外推上去）
+        await upsertLocal(sanitizeForCloud(r.payload));
         pulled++;
       } else {
         skipped++;

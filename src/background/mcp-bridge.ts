@@ -200,7 +200,16 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
 }
 
 async function rpcListScripts(): Promise<Script[]> {
-  return await listScripts();
+  // 剥 _debugPosts —— 那里面有订单响应体 / CSRF token 等敏感数据，不给 AI 看。
+  // 即使 mcp-server 那侧 RawScript 不消费这字段，仍可能被 AI agent 序列化进 context。
+  return (await listScripts()).map(stripDebugFields);
+}
+
+/** 一刀切剥掉所有"只对本地诊断有用"的字段。MCP / 任何要把 Script 暴露到
+ *  扩展外的地方都要过一遍。 */
+function stripDebugFields(s: Script): Script {
+  const { _debugPosts: _drop, ...rest } = s;
+  return rest as Script;
 }
 
 async function rpcRunScript(
