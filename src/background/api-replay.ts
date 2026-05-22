@@ -417,10 +417,22 @@ function inTabReplay(
           return mutated;
         }
 
-        // Pick the most likely "returns the URL" poll: prefer POST polls (URL-retrieval
-        // pattern——拼多多 task/getUrl 必走 POST，URL-retrieval 检测器塞进 polls 的就是
-        // 它），再退到 path 含 url/query/download 的 GET，最后落到最后一个 poll。
+        // 选最像"返回下载 URL"的那个 poll 作为主循环。优先级：
+        //   1. URL path 含 getUrl / getDownloadUrl / fetchUrl 这类"拿 URL"关键字的
+        //      POST（拼多多 task/getUrl 走这条）—— 不分 method，path 关键字胜出
+        //   2. 其他 POST poll —— task/list / task/query 之类"列任务"端点（次要）
+        //   3. URL path 含 url/query/download 的 GET（小红书千帆这类）
+        //   4. 最后一个 poll 兜底
         function pickPollTemplate(polls: typeof chain.polls): { url: string; req: typeof polls[0] } {
+          const isUrlRetrievalPath = (u: string) => {
+            try {
+              const path = new URL(u).pathname.toLowerCase();
+              return /\/(get|fetch)(url|fileurl|downloadurl|file[_-]?url|download[_-]?url)\b/.test(path);
+            } catch { return false; }
+          };
+          for (const p of polls) {
+            if (isUrlRetrievalPath(p.url)) return { url: p.url, req: p };
+          }
           for (const p of polls) {
             if (p.method === 'POST') return { url: p.url, req: p };
           }
@@ -502,8 +514,22 @@ function inTabReplay(
           if (seenSidekickUrls.has(subUrl)) continue;
           seenSidekickUrls.add(subUrl);
           try {
-            const r = await fetch(subUrl, { credentials: 'include', headers: buildHeaders(sp) });
-            debug.push('sidekick ' + subUrl.slice(0, 70) + ' → HTTP ' + r.status);
+            // Sidekick 也要按原 method 来。拼多多 task/list 是 POST，用 GET 发会
+            // 405——之前默认 GET 是因为生意参谋的 sidekick 全是 GET。
+            const spInit: RequestInit = {
+              method: sp.method,
+              credentials: 'include',
+              headers: buildHeaders(sp),
+            };
+            if (sp.method === 'POST' && sp.bodyText) {
+              const h = spInit.headers as Record<string, string>;
+              if (!h['Content-Type'] && !h['content-type']) {
+                h['Content-Type'] = 'application/json';
+              }
+              spInit.body = sp.bodyText;
+            }
+            const r = await fetch(subUrl, spInit);
+            debug.push('sidekick ' + sp.method + ' ' + subUrl.slice(0, 70) + ' → HTTP ' + r.status);
           } catch (e) {
             debug.push('sidekick err: ' + ((e as Error)?.message || String(e)));
           }
