@@ -143,6 +143,31 @@ function inTabReplay(
         'transfer-encoding', 'expect', 'te', 'trailer', 'upgrade',
       ]);
 
+      // 平台业务错误识别。HTTP 200 + JSON body 里 error_code/errorCode/code/status
+      // 非 0 / 非 success → 失败。返回错误信息字符串，没问题则 null。
+      // PDD: {error_code:40002,error_msg:"操作太过频繁..."}
+      // 阿里系: {success:false, errorCode:"...", errorMsg:"..."}
+      // 通用: {code:1, msg:"..."}
+      function extractBusinessError(data: unknown): string | null {
+        if (!data || typeof data !== 'object') return null;
+        const o = data as Record<string, unknown>;
+        const isZero = (v: unknown) =>
+          v === 0 || v === '0' || v === null || v === undefined;
+        const errCode = o.error_code ?? o.errorCode ?? o.errno;
+        if (errCode !== undefined && !isZero(errCode)) {
+          const msg = o.error_msg ?? o.errorMsg ?? o.errorMessage ?? o.message ?? o.msg ?? '';
+          return `error_code=${errCode}${msg ? ' ' + msg : ''}`;
+        }
+        if (o.success === false) {
+          const msg = o.errorMsg ?? o.errorMessage ?? o.message ?? o.msg ?? '';
+          const ec = o.errorCode ?? o.code ?? '';
+          return `success=false${ec ? ' code=' + ec : ''}${msg ? ' ' + msg : ''}`;
+        }
+        // 注意：不要去看泛 `code` 字段——很多平台用 code=0 / code="200" / code="SUCCESS"
+        // 表示成功，code 含义不统一会误判。只信 error_code / success:false 这种明确的。
+        return null;
+      }
+
       function buildHeaders(req: { requestHeaders?: Array<{ name: string; value?: string }> }, fallback?: Record<string, string>): Record<string, string> {
         // 把录制时捕获的所有 application headers 带过来——除了浏览器管控的
         const out: Record<string, string> = { ...(fallback ?? {}) };
@@ -278,6 +303,15 @@ function inTabReplay(
       if (!submitResp.ok) return { error: 'submit HTTP ' + submitResp.status, debug };
       const submitData = await submitResp.json();
       debug.push('submit body: ' + JSON.stringify(submitData).slice(0, 200));
+
+      // 平台用 HTTP 200 + body 里 error_code != 0 表达"业务级失败"——拼多多
+      // "操作太过频繁"就是这样。如果不在这里 abort，会继续轮询 task/list 之类
+      // 的端点，从里头拿到"你上次完成的 task" URL 当成果，**默默返回过时数据**。
+      // 检查所有常见的"业务错误码"字段，非 0 / 非 success → 失败。
+      const bizErr = extractBusinessError(submitData);
+      if (bizErr) {
+        return { error: 'submit business error: ' + bizErr, debug };
+      }
 
       // 2. Try direct URL extraction from submit response (生意参谋: submit returns OSS URL inline)
       let finalUrl: string | null = findDownloadableUrl(submitData);
