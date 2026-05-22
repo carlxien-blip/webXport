@@ -394,9 +394,36 @@ function inTabReplay(
         if (taskId) debug.push('task_id=' + taskId);
         else debug.push('no task_id detected — will poll as-is and accept any URL in response');
 
-        // Pick the most likely "returns the URL" poll: prefer paths containing
-        // url / query / download; fall back to latest recorded poll.
+        // 递归在 JSON 对象里把任意 taskIdKeys 字段值替换为新 taskId。返回 true 表示
+        // 至少替换了一处。POST poll body 的 jobId 注入用——拼多多 task/getUrl 必备。
+        function substituteIdInObject(obj: unknown, taskIdKeys: string[], newId: string): boolean {
+          if (!obj || typeof obj !== 'object') return false;
+          let mutated = false;
+          const o = obj as Record<string, unknown>;
+          for (const k of Object.keys(o)) {
+            if (taskIdKeys.includes(k)) {
+              const cur = o[k];
+              if (typeof cur === 'number') {
+                const asNum = Number(newId);
+                o[k] = Number.isFinite(asNum) ? asNum : newId;
+              } else {
+                o[k] = newId;
+              }
+              mutated = true;
+            } else if (typeof o[k] === 'object') {
+              if (substituteIdInObject(o[k], taskIdKeys, newId)) mutated = true;
+            }
+          }
+          return mutated;
+        }
+
+        // Pick the most likely "returns the URL" poll: prefer POST polls (URL-retrieval
+        // pattern——拼多多 task/getUrl 必走 POST，URL-retrieval 检测器塞进 polls 的就是
+        // 它），再退到 path 含 url/query/download 的 GET，最后落到最后一个 poll。
         function pickPollTemplate(polls: typeof chain.polls): { url: string; req: typeof polls[0] } {
+          for (const p of polls) {
+            if (p.method === 'POST') return { url: p.url, req: p };
+          }
           for (const p of polls) {
             try {
               const path = new URL(p.url).pathname.toLowerCase();
@@ -431,6 +458,23 @@ function inTabReplay(
           }
         }
         debug.push('poll URL: ' + pollUrl.slice(0, 100));
+
+        // POST poll（拼多多 task/getUrl 模式）：用提交时 body 当模板，把里面的 jobId
+        // 字段替换成 submit 返回的新 jobId。recorded body 是
+        // `{"jobId":839461591}`，replay 时要写成 `{"jobId":<NEW_JOBID>}`。
+        let pollBodyText: string | undefined = pollReq.bodyText;
+        if (pollReq.method === 'POST' && taskId && pollBodyText) {
+          try {
+            const parsed = JSON.parse(pollBodyText);
+            const replaced = substituteIdInObject(parsed, keyLists.taskIdKeys, taskId);
+            if (replaced) {
+              pollBodyText = JSON.stringify(parsed);
+              debug.push('substituted ' + taskId + ' in POST poll body');
+            }
+          } catch {
+            // Body 不是 JSON——保持原样
+          }
+        }
 
         // Fire all non-loop captured polls once as "side-effect triggers".
         // Some platforms (生意参谋) require explicit GET .../download.json?id=N to
@@ -477,7 +521,19 @@ function inTabReplay(
           if (isAborted()) return { error: 'aborted by user', debug };
           let pollResp: Response;
           try {
-            pollResp = await fetch(pollUrl, { credentials: 'include', headers: pollHeaders });
+            // POST poll（url-retrieval）走 POST + 替换过 jobId 的 body
+            const pollInit: RequestInit = {
+              method: pollReq.method,
+              credentials: 'include',
+              headers: pollHeaders,
+            };
+            if (pollReq.method === 'POST' && pollBodyText) {
+              if (!pollHeaders['Content-Type'] && !pollHeaders['content-type']) {
+                pollHeaders['Content-Type'] = 'application/json';
+              }
+              pollInit.body = pollBodyText;
+            }
+            pollResp = await fetch(pollUrl, pollInit);
           } catch (e) {
             lastPollSnippet = 'fetch err: ' + (e as Error).message;
             continue;

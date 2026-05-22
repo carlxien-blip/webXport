@@ -26,7 +26,7 @@ import { pullAndMerge, flushQueue } from './cloud-sync';
 import { getDirtyState, bootstrapDirtyIfNeeded, needsOwnerBootstrap, markOwnerBootstrapped } from './sync-queue';
 import { readSettings, setReportPlatforms, setReportFailures } from './platform-report';
 import { getProfile, setProfileLabel } from './profile';
-import { startCapture, stopCapture, attachResponseBody, addChildTab, isRecordingRoot } from './api-capture';
+import { startCapture, stopCapture, attachResponseBody, addChildTab, isRecordingRoot, getRootTabForChild } from './api-capture';
 import { detectParams } from './api-params';
 import { installLogBuffer } from './log-buffer';
 import { initRulesLoader } from './rules-loader';
@@ -89,7 +89,13 @@ chrome.runtime.onMessage.addListener((msg: PopupToBackground | ContentToBackgrou
   }
 
   if (msg.type === 'rec/step') {
-    queueAppendStep((msg as Extract<ContentToBackground, { type: 'rec/step' }>).step);
+    const step = (msg as Extract<ContentToBackground, { type: 'rec/step' }>).step;
+    // child tab 录到的 step 也属于同一份 draft——给它打个 originTabId 让 chain
+    // 检测器知道这个 click 发生在哪个 tab，用于跨 tab 关联到对应 tab 里发的 fetch。
+    if (sender.tab?.id !== undefined) {
+      (step as { originTabId?: number }).originTabId = sender.tab.id;
+    }
+    queueAppendStep(step);
     sendResponse({ type: 'ok' } satisfies BackgroundToPopup);
     return false;
   }
@@ -127,10 +133,16 @@ async function handleStateQuery(sender: chrome.runtime.MessageSender): Promise<S
   const session = await readDraftSession();
   const tabId = sender.tab?.id;
 
-  const recording: StateQueryReply['recording'] =
-    session !== null && tabId === session.tabId
-      ? { name: session.draft.name, stepCount: session.draft.steps.length }
-      : false;
+  // child tab 弹出的下载页面（拼多多 已生成报表 / Shopee 下载页）也算作录制中——
+  // 否则它们的 recorder 不会显示橙色浮标也不监听 click，跨 tab 的下载按钮点击丢失。
+  const inSession =
+    session !== null &&
+    tabId !== undefined &&
+    (tabId === session.tabId || getRootTabForChild(tabId) === session.tabId);
+
+  const recording: StateQueryReply['recording'] = inSession
+    ? { name: session.draft.name, stepCount: session.draft.steps.length }
+    : false;
 
   let replay: StateQueryReply['replay'];
   if (tabId !== undefined) {
@@ -281,6 +293,22 @@ async function endRecording(): Promise<BackgroundToPopup> {
     runs: [],
     apiChains: captureResult.chains.length > 0 ? captureResult.chains : undefined,
     apiParams: apiParams.length > 0 ? apiParams : undefined,
+    _debugPosts: captureResult.requests
+      .filter(r => r.method === 'POST')
+      // 过掉 pdd 这类后台的 tracker / 字典翻译噪声——leon 是 pdd 文案 dict、
+      // xg.pinduoduo.com 是埋点。一波就 10 条挤占诊断额度。
+      .filter(r => !/\/merchant-web-service\/leon/i.test(r.url))
+      .filter(r => !/^https?:\/\/xg\.pinduoduo\.com/i.test(r.url))
+      .slice(0, 50)
+      .map(r => ({
+        url: r.url,
+        startedAt: r.startedAt,
+        status: r.responseStatus,
+        contentType: r.responseContentType,
+        bodySnippet: r.bodyText?.slice(0, 500),
+        respSnippet: r.responseBodyText?.slice(0, 500),
+        respOmitted: r.responseBodyOmitted,
+      })),
   };
   // Persist FIRST. If upsertScript fails, draft stays — user can retry
   // (or in worst case, refresh-spawned bar means they hit 完成 again).

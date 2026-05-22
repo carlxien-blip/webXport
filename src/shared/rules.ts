@@ -32,6 +32,11 @@ export interface RuleSet {
     submitUrl: RegexSpec[];
     /** GET URL 看着像 poll / status check */
     pollUrl: RegexSpec[];
+    /** URL 看着像"拿现成 task 的下载 URL"（拼多多 task/getUrl、有赞 fetchUrl 这类）。
+     *  这种 POST 不是创建任务的真 submit——而是用上一步 task/add 返回的 jobId
+     *  问服务器要签名下载 URL。Detector 会从 submit 候选里排除它，并把它当成
+     *  POST 类型的 poll（replayer 会原样 POST 但替换 body 里的 task id）。 */
+    urlRetrievalUrl: RegexSpec[];
     /** URL 看着像最终下载（响应 CT 不老实时兜底）*/
     finalUrlHints: RegexSpec[];
     /** 响应 Content-Type 看着像二进制下载 */
@@ -78,6 +83,13 @@ export const DEFAULT_RULES: RuleSet = {
       { p: '\\/task\\/(detail|status|progress|result)' },
       { p: '\\/(status|progress|result)(\\/|$|\\?)' },
       { p: 'get[_-]?download[_-]?url' },
+    ],
+    urlRetrievalUrl: [
+      // 末段路径形如 getUrl / getFileUrl / getDownloadUrl / fetchUrl / queryUrl
+      { p: '\\/(get|fetch|query)[_-]?(url|fileUrl|downloadUrl|file[_-]?url|download[_-]?url|link)(?:\\?|$)' },
+      // /task/list, /task/query, /exports/list, /job/status 这类"查询已有任务"端点。
+      // 必须前缀是 task/job/export/report/download/file，避免误伤普通业务 list（订单 list 等）。
+      { p: '\\/(task|job|exports?|reports?|downloads?|files?)\\/(list|query|search|poll|status)(?:\\?|$|\\/)' },
     ],
     finalUrlHints: [
       { p: '\\.(xlsx?|csv|pdf|zip|docx?)(\\?|$)' },
@@ -177,6 +189,7 @@ export interface CompiledRules {
   patterns: {
     submitUrl: RegExp[];
     pollUrl: RegExp[];
+    urlRetrievalUrl: RegExp[];
     finalUrlHints: RegExp[];
     binaryContentTypes: RegExp[];
     noiseDomains: RegExp[];
@@ -218,6 +231,12 @@ export function getRules(): CompiledRules {
     patterns: {
       submitUrl: compileGroup(rs.patterns.submitUrl),
       pollUrl: compileGroup(rs.patterns.pollUrl),
+      // 远程规则（webxport.cn/api/rules）发布在引入 urlRetrievalUrl 之前的版本里
+      // 没这个字段——必须回退到 bundled DEFAULT，而不是空数组。空数组会让拼多多
+      // task/getUrl 这种 url-retrieval POST 当成真 submit，整张链都错。
+      urlRetrievalUrl: compileGroup(
+        rs.patterns.urlRetrievalUrl ?? DEFAULT_RULES.patterns.urlRetrievalUrl
+      ),
       finalUrlHints: compileGroup(rs.patterns.finalUrlHints),
       binaryContentTypes: compileGroup(rs.patterns.binaryContentTypes),
       noiseDomains: compileGroup(rs.patterns.noiseDomains),

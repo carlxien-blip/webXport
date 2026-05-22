@@ -18,8 +18,16 @@ function refreshState(): void {
         stopRecording();
         return;
       }
-      if (reply.recording) startRecording(reply.recording.name, reply.recording.stepCount);
-      else stopRecording();
+      if (reply.recording) {
+        startRecording(reply.recording.name, reply.recording.stepCount);
+        // Page reload mid-recording / child tab 首次加载：MAIN-world flag 没人翻过来，
+        // 必须在 refreshState 看到 recording=true 时再确认一次，不然 fetch-interceptor
+        // 拿不到响应体。
+        setRecordingFlagInMainWorld(true);
+      } else {
+        stopRecording();
+        setRecordingFlagInMainWorld(false);
+      }
 
       if (reply.replay && !isReplayActive()) {
         const step = reply.replay.script.steps[reply.replay.fromIndex];

@@ -1213,6 +1213,21 @@ function buildDiagnosticDump(script: Script): string {
   });
   lines.push(`apiParams: ${JSON.stringify(script.apiParams ?? [], null, 2)}`);
   lines.push('');
+  // 所有 POST 摘要——当 chain 漏掉关键 submit 时，从这里能看到真正抓到了哪些 POST。
+  // 用于定位"createTask 是否被抓到 + 是否有响应体"之类的问题。
+  const dbg = script._debugPosts ?? [];
+  if (dbg.length > 0) {
+    lines.push(`--- 所有 POST (${dbg.length}) ---`);
+    const t0 = dbg[0]?.startedAt ?? 0;
+    for (const p of dbg) {
+      const dt = ((p.startedAt - t0) / 1000).toFixed(2);
+      lines.push(`[+${dt}s] POST ${p.status ?? '?'} ${p.url}`);
+      if (p.bodySnippet) lines.push(`  req: ${p.bodySnippet}`);
+      if (p.respSnippet) lines.push(`  resp: ${p.respSnippet}`);
+      else if (p.respOmitted) lines.push(`  resp: <skipped: ${p.respOmitted}>`);
+    }
+    lines.push('');
+  }
   const last = script.runs[0];
   if (last) {
     lines.push(`最近运行: ${new Date(last.startedAt).toLocaleString()} status=${last.status}`);

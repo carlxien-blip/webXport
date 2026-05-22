@@ -17,6 +17,10 @@ export interface ClickStep {
   recordedAt: number;
   /** URL of the frame where this step was recorded. Absent on pre-frame-aware scripts. */
   frameUrl?: string;
+  /** Chrome tab id where this step happened (capture-time only — meaningless on replay).
+   *  Used by chain detector to group clicks with fetches that came from the same tab,
+   *  for multi-tab download flows (PDD: click "导出" in root → click "下载" in child). */
+  originTabId?: number;
 }
 
 export interface InputStep {
@@ -25,6 +29,7 @@ export interface InputStep {
   value: string;
   recordedAt: number;
   frameUrl?: string;
+  originTabId?: number;
 }
 
 export interface WaitStep {
@@ -160,6 +165,18 @@ export interface Script {
   ownerProfileId?: string;
   /** 用户给当前 Profile 起的友好名（"店2 小红书" 之类）。 */
   ownerProfileLabel?: string;
+  /** 录制期间抓到的所有 POST 摘要（URL / 请求体 / 响应体片段）。诊断用：
+   *  当 chain 检测漏掉关键 submit 时，用户能从这里看到真实抓到了哪些 POST。
+   *  bounded：最多 30 条；每条 bodyText / responseBodyText 截到 500 字符。 */
+  _debugPosts?: Array<{
+    url: string;
+    startedAt: number;
+    status?: number;
+    contentType?: string;
+    bodySnippet?: string;
+    respSnippet?: string;
+    respOmitted?: string;
+  }>;
 }
 
 export const MAX_RUN_HISTORY = 10;

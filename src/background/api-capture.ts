@@ -53,6 +53,16 @@ export function isRecordingRoot(tabId: number): boolean {
   return capturedByTab.has(tabId) && !childTabIds.has(tabId);
 }
 
+/** 给定任意 tabId（root 或 child），返回它所属录制会话的 root tabId。
+ *  不在任何会话里 → null。recorder 在 child tab 用这个查"我是不是在录制中"。 */
+export function getRootTabForChild(tabId: number): number | null {
+  if (capturedByTab.has(tabId) && !childTabIds.has(tabId)) return tabId; // 本身就是 root
+  for (const [root, children] of childTabsOfRoot) {
+    if (children.has(tabId)) return root;
+  }
+  return null;
+}
+
 export function stopCapture(tabId: number): { requests: CapturedRequest[]; chains: ApiChain[] } {
   const buf = capturedByTab.get(tabId);
   const downloads = downloadsByTab.get(tabId) ?? [];
@@ -363,7 +373,17 @@ export function detectChain(
 
   const rules = getRules();
 
-  // 2. 找 polls：final 之前的 GET，URL 含 task_id 或 status/detail pattern (strict)
+  // 2a. URL-retrieval POSTs（拼多多 task/getUrl 这种"用 jobId 换签名下载 URL"的中间步）。
+  //     它们既不是真 submit（任务已经被前面 task/add 创建过了），也不是 GET poll，
+  //     单独识别——detection 时塞进 polls，submit 候选里排除掉，避免它顶掉真 submit。
+  const urlRetrievalPosts = reqs
+    .filter(r => r.requestId !== final.requestId)
+    .filter(r => r.startedAt < final.startedAt)
+    .filter(r => r.method === 'POST')
+    .filter(r => rules.patterns.urlRetrievalUrl.some(p => p.test(r.url)));
+  const urlRetrievalSet = new Set(urlRetrievalPosts.map(r => r.requestId));
+
+  // 2b. 找 polls：final 之前的 GET，URL 含 task_id 或 status/detail pattern (strict)
   let polls = reqs
     .filter(r => r.requestId !== final.requestId)
     .filter(r => r.startedAt < final.startedAt)
@@ -371,14 +391,20 @@ export function detectChain(
     .filter(r => rules.patterns.pollUrl.some(p => p.test(r.url)))
     .sort((a, b) => a.startedAt - b.startedAt);
 
-  if (polls.length > 0) {
+  // 合并 url-retrieval POSTs 进 polls（保持时间顺序）
+  if (urlRetrievalPosts.length > 0) {
+    polls = [...polls, ...urlRetrievalPosts].sort((a, b) => a.startedAt - b.startedAt);
+    reasons.push(`polls: 含 ${urlRetrievalPosts.length} 个 URL-retrieval POST (${urlRetrievalPosts.map(r => shortUrl(r.url)).join(',')})`);
+  } else if (polls.length > 0) {
     reasons.push(`polls: ${polls.length} GET(s) matching task_id/status pattern`);
   }
 
   // 3. 找 submit：在最早的 poll（或 final）之前的 POST，URL 含 submit/start/create
+  //    URL-retrieval POSTs 已经分类掉了，从 submit 候选中排除避免顶掉真 submit
   const submitDeadline = polls.length > 0 ? polls[0].startedAt : final.startedAt;
   let submit = reqs
     .filter(r => r.requestId !== final.requestId)
+    .filter(r => !urlRetrievalSet.has(r.requestId))
     .filter(r => r.startedAt < submitDeadline)
     .filter(r => r.method === 'POST')
     .filter(r => rules.patterns.submitUrl.some(p => p.test(r.url)))

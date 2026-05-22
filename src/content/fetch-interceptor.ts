@@ -41,7 +41,11 @@ declare global {
 (function installFetchInterceptor(): void {
   if (window.__webxport_intercepted) return;
   window.__webxport_intercepted = true;
-  window.__webxport_recording = false;
+  // 关键：不要无条件设成 false——background 在 chrome.tabs.onCreated 里抢先把
+  // child tab 的 flag 预设成 true（亚马逊/Shopee/拼多多 弹新 tab 下载场景），
+  // 然后 content_script 在 document_start 跑到这里，如果我们盲目重置，那一波
+  // child tab 的响应体全部丢。
+  if (window.__webxport_recording === undefined) window.__webxport_recording = false;
 
   // ISOLATED 内容脚本翻 flag 的消息——必须 source === window 且 origin 是自己
   window.addEventListener('message', (e: MessageEvent) => {
@@ -74,6 +78,14 @@ function installFetchHook(): void {
     } else {
       url = String(input);
       method = init?.method ?? 'GET';
+    }
+    // 关键：normalize 成绝对 URL。webRequest 在 background 抓到的永远是绝对 URL；
+    // 页面调 fetch('/api/foo') 时这里拿到的是相对路径——不归一化的话 attachResponseBody
+    // 按 url 精确匹配永远命不中，整张 _debugPosts resp 都是空的就是这个 bug。
+    try {
+      url = new URL(url, location.href).href;
+    } catch {
+      // 极少数 input 不是合法 URL 时让它原样，匹配不上就算了
     }
     captureFromResponse(resp, url, method, startedAt);
     return resp;
@@ -126,7 +138,11 @@ function installXhrHook(): void {
     url: string | URL,
     ...rest: unknown[]
   ): void {
-    META.set(this, { url: String(url), method, startedAt: 0 });
+    let normalized = String(url);
+    try {
+      normalized = new URL(normalized, location.href).href;
+    } catch {}
+    META.set(this, { url: normalized, method, startedAt: 0 });
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     return (origOpen as any).call(this, method, url, ...rest);
   };
