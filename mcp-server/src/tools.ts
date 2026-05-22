@@ -206,10 +206,20 @@ async function resolveScriptTarget(
   for (const [profileId, outcome] of perProfile) {
     if (!outcome.ok) continue;
     const scripts = outcome.result as RawScript[];
-    const hit = scripts.find((s) => s.name === scriptName);
-    if (!hit) continue;
-    const profileLabel = hit.ownerProfileLabel ?? profileId;
-    candidates.push({ profileId, profileLabel });
+    for (const s of scripts) {
+      if (s.name !== scriptName) continue;
+      // 云同步会把别 Profile 录的脚本副本拉到本 Profile。这种副本里的
+      // ownerProfileId 还是原 Profile，连接里看到也只是路过——必须只接受
+      // owner == 当前 connection 的脚本，否则会误路由到副本所在的 Profile，
+      // 用错 cookie 拉错店。
+      // 老脚本（没 ownerProfileId）允许任意 connection 接管——兼容
+      // 升级前录的脚本。
+      if (s.ownerProfileId && s.ownerProfileId !== profileId) continue;
+      candidates.push({
+        profileId,
+        profileLabel: s.ownerProfileLabel ?? profileId,
+      });
+    }
   }
   if (candidates.length === 0) {
     throw new Error(`找不到名为「${scriptName}」的脚本（在所有连上的 Chrome Profile 里都没有）`);
@@ -237,12 +247,25 @@ export async function handleTool(name: string, args: Record<string, unknown>): P
   switch (name) {
     case 'list_scripts': {
       // 跨所有连上的 Chrome Profile 聚合脚本。每条带 profile 字段供 AI 区分同名脚本。
+      // 云同步会让每个 Profile 都有所有脚本的副本——聚合时只保留 owner 是
+      // 当前 connection 的那一份，避免 AI 看到 N 倍的重复列表。
+      // 没 ownerProfileId 的老脚本归到第一个看到它的 Profile（兼容升级）。
       const perProfile = await bridge.callAll('list_scripts', {});
       const merged: ReturnType<typeof summarizeScript>[] = [];
-      for (const [, outcome] of perProfile) {
-        if (!outcome.ok) continue; // 个别 Profile 失败不影响其他
+      const claimedOldScripts = new Set<string>();
+      for (const [profileId, outcome] of perProfile) {
+        if (!outcome.ok) continue;
         const scripts = outcome.result as RawScript[];
-        for (const s of scripts) merged.push(summarizeScript(s));
+        for (const s of scripts) {
+          if (s.ownerProfileId) {
+            if (s.ownerProfileId !== profileId) continue;
+          } else {
+            // 老脚本：用 id 去重，先来先得
+            if (claimedOldScripts.has(s.id)) continue;
+            claimedOldScripts.add(s.id);
+          }
+          merged.push(summarizeScript(s));
+        }
       }
       return merged;
     }
