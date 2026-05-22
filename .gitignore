@@ -15,3 +15,6 @@ webxport-发售包-v*.zip
 
 # 商店截图（resize.sh 生成的中间产物）
 screenshots-store/
+
+# 打包给测试用户的 zip
+webxport-*.zip
