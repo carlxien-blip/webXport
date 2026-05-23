@@ -38,6 +38,7 @@ export function App() {
   const [scripts, setScripts] = useState<Script[]>([]);
   const [rec, setRec] = useState<RecordingState>({ recording: false });
   const [run, setRun] = useState<RunState>({ running: false });
+  const [lastRunFlash, setLastRunFlash] = useState<{ scriptName: string; status: 'success' | 'failed' | 'aborted'; error?: string; files: number; at: number } | null>(null);
   const [license, setLicense] = useState<LicenseStatusWire | null>(null);
   const [auth, setAuth] = useState<AuthWire | null>(null);
   const [update, setUpdate] = useState<UpdateStateWire | null>(null);
@@ -51,6 +52,23 @@ export function App() {
       const [s, r, rs, lc, au, up, sy, st, pr] = await Promise.all([
         listScripts(), getRecordingState(), getRunState(), getLicense(), getAuth(), getUpdate(), getSyncState(), getSettings(), getProfile(),
       ]);
+      // 检测"刚跑完一次"——run 之前 running、现在停了 → 从对应脚本的 runs[0] 拿
+      // 最新结果显示一个 10s flash。否则用户根本不知道运行结果，看到 RunningBanner
+      // 消失只觉得"页面停住了"。
+      const wasRunning = run.running ? run.scriptId : null;
+      if (wasRunning && !rs.running) {
+        const sc = s.find(x => x.id === wasRunning);
+        const r0 = sc?.runs?.[0];
+        if (r0 && Date.now() - r0.endedAt < 5_000) {
+          setLastRunFlash({
+            scriptName: sc!.name,
+            status: r0.status,
+            error: r0.error,
+            files: r0.downloadedFiles.length,
+            at: Date.now(),
+          });
+        }
+      }
       setScripts(s);
       setRec(r);
       setRun(rs);
@@ -64,6 +82,13 @@ export function App() {
       setError((e as Error).message);
     }
   };
+
+  // flash 10s 后自动消失
+  useEffect(() => {
+    if (!lastRunFlash) return;
+    const t = setTimeout(() => setLastRunFlash(null), 10_000);
+    return () => clearTimeout(t);
+  }, [lastRunFlash]);
 
   useEffect(() => {
     void refresh();
@@ -129,6 +154,10 @@ export function App() {
             catch (e) { setError((e as Error).message); }
           }}
         />
+      )}
+
+      {lastRunFlash && !run.running && (
+        <LastRunFlash flash={lastRunFlash} onDismiss={() => setLastRunFlash(null)} />
       )}
 
       {rec.recording && (
@@ -869,6 +898,35 @@ function FailureDetail({ run, reportingOn }: { run: RunResult; reportingOn: bool
           ? '✓ 诊断已自动发回作者，会跟进规则修复'
           : '⚠ 诊断上报关闭中，作者看不到这次失败（设置里可开启）'}
       </div>
+    </div>
+  );
+}
+
+function LastRunFlash({
+  flash,
+  onDismiss,
+}: {
+  flash: { scriptName: string; status: 'success' | 'failed' | 'aborted'; error?: string; files: number };
+  onDismiss: () => void;
+}) {
+  const ok = flash.status === 'success';
+  const bg = ok ? 'bg-green-50 border-green-200' : 'bg-red-50 border-red-200';
+  const tone = ok ? 'text-green-800' : 'text-red-800';
+  const icon = ok ? '✓' : '✕';
+  return (
+    <div className={`rounded ${bg} border p-2 flex items-start gap-2 text-sm`}>
+      <span className={`${tone} font-bold flex-shrink-0`}>{icon}</span>
+      <div className="flex-1 min-w-0">
+        <div className={`${tone} font-medium truncate`}>
+          {flash.scriptName} {ok ? `下载了 ${flash.files} 个文件` : '运行失败'}
+        </div>
+        {flash.error && (
+          <div className="text-xs text-neutral-600 break-words mt-0.5">
+            {flash.error.length > 280 ? flash.error.slice(0, 280) + '…' : flash.error}
+          </div>
+        )}
+      </div>
+      <button onClick={onDismiss} className="text-neutral-400 hover:text-neutral-600 text-xs">✕</button>
     </div>
   );
 }

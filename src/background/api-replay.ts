@@ -298,6 +298,11 @@ function inTabReplay(
       submitInit.headers = headers;
 
       debug.push('submit: ' + chain.submit.method + ' ' + chain.submit.url.slice(0, 80));
+      // 关键诊断：实际发出去的 body 是什么。AI 改参数后，这条 log 是验证 substitution
+      // 真的写进了的最直接证据——日期参数没替换好的话这里能立刻看出来。
+      if (typeof submitInit.body === 'string') {
+        debug.push('submit req body: ' + submitInit.body.slice(0, 300));
+      }
       const submitResp = await fetch(chain.submit.url, submitInit);
       debug.push('submit HTTP ' + submitResp.status);
       if (!submitResp.ok) return { error: 'submit HTTP ' + submitResp.status, debug };
