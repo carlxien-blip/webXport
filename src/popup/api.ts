@@ -38,6 +38,11 @@ export async function runScript(id: string): Promise<void> {
   await send({ type: 'script/run', id });
 }
 
+export async function getMcpState(): Promise<import('../shared/messages').McpStateWire> {
+  const r = await send<Extract<BackgroundToPopup, { type: 'mcp/state-result' }>>({ type: 'mcp/state' });
+  return r.state;
+}
+
 export async function abortScript(): Promise<void> {
   await send({ type: 'script/abort' });
 }

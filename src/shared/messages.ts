@@ -48,7 +48,15 @@ export type PopupToBackground =
   | { type: 'profile/get' }
   | { type: 'profile/set-label'; label: string }
   | { type: 'settings/get' }
-  | { type: 'settings/set'; settings: SettingsWire };
+  | { type: 'settings/set'; settings: SettingsWire }
+  | { type: 'mcp/state' };
+
+export interface McpStateWire {
+  connected: boolean;
+  portsInUse: number[];
+  /** 第一次有 AI agent 真的调过本扩展的时间——onboarding step 3→4 解锁条件 */
+  firstCallAt: number | null;
+}
 
 export type RunPhase = 'replay' | 'draining';
 
@@ -77,7 +85,8 @@ export type BackgroundToPopup =
   | { type: 'update/result'; state: UpdateStateWire | null }
   | { type: 'sync/result'; state: SyncStateWire }
   | { type: 'profile/result'; profile: ProfileWire }
-  | { type: 'settings/result'; settings: SettingsWire };
+  | { type: 'settings/result'; settings: SettingsWire }
+  | { type: 'mcp/state-result'; state: McpStateWire };
 
 export interface ProfileWire {
   /** Per-Profile UUID generated locally on first run. */

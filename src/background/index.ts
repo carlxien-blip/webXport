@@ -18,7 +18,7 @@ import { runScript, handleContentMessage, getActiveReplayForTab, getRunState, ab
 import { initScheduler, syncAllAlarms, scheduleScript, unscheduleScript } from './scheduler';
 import { initDownloads } from './downloads';
 import { deliverToTab, broadcastStateRefresh } from './inject';
-import { ensureMcpConnected } from './mcp-bridge';
+import { ensureMcpConnected, getMcpState } from './mcp-bridge';
 import { getLicenseStatus } from './license';
 import { installAuthListener, getAuth, logout, onAuthChange } from './auth';
 import { initUpdateChecker, getUpdateState, runCheck } from './update-check';
@@ -228,6 +228,8 @@ async function handlePopupMessage(msg: PopupToBackground, _sender: chrome.runtim
       await setReportPlatforms(msg.settings.reportPlatforms);
       await setReportFailures(msg.settings.reportFailures);
       return { type: 'settings/result', settings: await readSettings() };
+    case 'mcp/state':
+      return { type: 'mcp/state-result', state: await getMcpState() };
   }
 }
 

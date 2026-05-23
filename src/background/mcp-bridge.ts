@@ -22,10 +22,40 @@ interface PoolEntry {
 const pool: Map<number, PoolEntry> = new Map();
 let scanning = false;
 let lastScanAt = 0;
+/** 第一次收到 AI 发来的 RPC 调用的时间——onboarding step 3 → 4 用它判断
+ *  "用户成功跑通了 AI 调用一次"。chrome.storage.local 持久化。 */
+const FIRST_CALL_KEY = 'webxport.mcp.firstCallAt';
 
 export async function ensureMcpConnected(): Promise<void> {
   await scheduleScanAlarm();
   await scanOnce();
+}
+
+/** popup onboarding 用：当前 MCP server 是否至少有一个开着的连接。 */
+export async function getMcpState(): Promise<{
+  connected: boolean;
+  portsInUse: number[];
+  firstCallAt: number | null;
+}> {
+  prunePool();
+  const portsInUse = Array.from(pool.entries())
+    .filter(([, e]) => e.ws.readyState === WebSocket.OPEN)
+    .map(([p]) => p);
+  const stored = await chrome.storage.local.get(FIRST_CALL_KEY);
+  return {
+    connected: portsInUse.length > 0,
+    portsInUse,
+    firstCallAt: (stored[FIRST_CALL_KEY] as number | undefined) ?? null,
+  };
+}
+
+/** 内部 RPC dispatch 时调一次——onboarding step 3 → 4 用这个时间戳判断
+ *  AI 真的调过一次。多次调用只记录第一次。 */
+async function markFirstCallIfAbsent(): Promise<void> {
+  const stored = await chrome.storage.local.get(FIRST_CALL_KEY);
+  if (stored[FIRST_CALL_KEY]) return;
+  await chrome.storage.local.set({ [FIRST_CALL_KEY]: Date.now() });
+  console.log('[webxport mcp] first AI call recorded — onboarding step 4 unlocked');
 }
 
 async function scheduleScanAlarm(): Promise<void> {
@@ -169,6 +199,8 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
   if (!(await isMcpAllowed())) {
     throw new Error('webXport MCP 接入需要付费 license（或在试用期内）。打开 popup 粘贴 license 续费，或访问 ¥30/月 套餐升级');
   }
+  // 记录首次 AI 调用（onboarding step 3→4 解锁条件）
+  void markFirstCallIfAbsent();
   switch (method) {
     case 'list_scripts':
       return await rpcListScripts();

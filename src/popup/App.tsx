@@ -3,6 +3,7 @@ import type { Script, RunResult, ApiChain, ApiParam, CapturedRequest, Step, Sele
 import { diagnoseScript } from './diagnose';
 import { detectMissedFires, formatExpectedTime, explainReason, type MissedFire } from '../shared/schedule-health';
 import { computeHealth, suggestFix, type ScriptHealth } from '../shared/script-health';
+import type { McpStateWire } from '../shared/messages';
 import type { RunState, LicenseStatusWire, SettingsWire, AuthWire, UpdateStateWire, SyncStateWire, ProfileWire } from '../shared/messages';
 import {
   listScripts,
@@ -27,6 +28,7 @@ import {
   setSettings,
   getProfile,
   setProfileLabel,
+  getMcpState,
   type RecordingState,
 } from './api';
 import { URLS } from '../shared/api-base';
@@ -44,6 +46,7 @@ export function App() {
   const [swStartedAt, setSwStartedAt] = useState<number | null>(null);
   const [missedFires, setMissedFires] = useState<MissedFire[]>([]);
   const [dismissedMissed, setDismissedMissed] = useState<Set<string>>(new Set());
+  const [mcpState, setMcpState] = useState<McpStateWire | null>(null);
   const [license, setLicense] = useState<LicenseStatusWire | null>(null);
   const [auth, setAuth] = useState<AuthWire | null>(null);
   const [update, setUpdate] = useState<UpdateStateWire | null>(null);
@@ -89,6 +92,9 @@ export function App() {
       const swStart = (sess.swStartedAt as number | undefined) ?? null;
       setSwStartedAt(swStart);
       setMissedFires(detectMissedFires(s, swStart));
+
+      // MCP 连接状态——onboarding 多步引导用
+      try { setMcpState(await getMcpState()); } catch {}
     } catch (e) {
       setError((e as Error).message);
     }
@@ -118,7 +124,10 @@ export function App() {
       <UpdateBanner state={update} />
       <SyncBanner state={sync} />
       <OnboardingCard
-        show={!!auth && scripts.length === 0 && rec.recording === false}
+        auth={!!auth}
+        scriptCount={scripts.length}
+        recording={rec.recording !== false}
+        mcpState={mcpState}
       />
       <AccountBar
         auth={auth}
@@ -396,35 +405,146 @@ function ProfileBar({
   );
 }
 
-function OnboardingCard({ show }: { show: boolean }) {
+/** 4 步引导。每步根据用户实际状态自动推进——不让用户卡在"我下一步该干啥"。
+ *   1. 还没录脚本 → 录第一个脚本
+ *   2. 录了脚本但 MCP 没连上 → 安装 MCP（复制命令贴 Claude Code）
+ *   3. MCP 连上了但还没人调过 → 在 Claude Code 输入测试 prompt
+ *   4. AI 调过至少一次 → 完成，礼貌淡出 + 不再显示
+ *  用户可以"先跳过"——本地 dismissed 标记 + 半年后再提醒。 */
+function OnboardingCard({
+  auth,
+  scriptCount,
+  recording,
+  mcpState,
+}: {
+  auth: boolean;
+  scriptCount: number;
+  recording: boolean;
+  mcpState: McpStateWire | null;
+}) {
   const KEY = 'webxport.onboarding.dismissed';
   const [dismissed, setDismissed] = useState<boolean | null>(null);
 
   useEffect(() => {
-    chrome.storage.local.get(KEY).then((out) => {
-      setDismissed(!!out[KEY]);
-    });
+    chrome.storage.local.get(KEY).then((out) => setDismissed(!!out[KEY]));
   }, []);
 
-  if (!show || dismissed !== false) return null;
+  // 录制中不抢戏；未登录也不显示（先让用户搞定登录）
+  if (!auth || recording || dismissed !== false) return null;
+
+  // 推断当前步骤
+  let step: 1 | 2 | 3 | 4;
+  if (scriptCount === 0) step = 1;
+  else if (!mcpState?.connected) step = 2;
+  else if (!mcpState.firstCallAt) step = 3;
+  else step = 4;
+
+  const dismiss = async () => {
+    await chrome.storage.local.set({ [KEY]: true });
+    setDismissed(true);
+  };
 
   return (
     <div className="rounded border border-blue-200 bg-blue-50 text-xs p-3 flex flex-col gap-2">
-      <div className="font-semibold text-blue-900">🎯 录第一个脚本</div>
-      <div className="text-blue-800 leading-relaxed">
-        想想你<span className="font-semibold">最常打开下载的</span>后台数据（小红书千帆笔记日报、抖店商品销售榜……），
-        在那个页面按下「开始录制」，把日常操作走一遍 → AI 之后能用一句话调任意日期。
+      <div className="flex items-center justify-between">
+        <div className="font-semibold text-blue-900">🚀 装好了——还差 {4 - step + 1} 步让 AI 用起你的工具</div>
+        <StepDots step={step} />
       </div>
-      <div className="text-blue-700 text-[11px]">建议 30 秒内就能录完。停在「下载按钮被点击」那一步。</div>
+
+      {step === 1 && (
+        <>
+          <div className="text-blue-800 leading-relaxed">
+            <span className="font-semibold">第 1 步：录第一个脚本</span>。
+            想想你最常打开下载的后台数据（小红书笔记日报、抖店销售榜……），按
+            "开始录制" → 走一遍日常操作 → 停止。AI 之后能用一句话调任意日期。
+          </div>
+          <div className="text-blue-700 text-[11px]">建议 30 秒内能录完。停在"下载按钮被点击"那一步。</div>
+        </>
+      )}
+
+      {step === 2 && (
+        <>
+          <div className="text-blue-800 leading-relaxed">
+            <span className="font-semibold">第 2 步：把 webxport MCP 装进你的 AI 客户端</span>。
+            在 Claude Code 的终端粘贴这条命令：
+          </div>
+          <CopyableCommand cmd="claude mcp add -s user webxport npx -y @webxport/mcp" />
+          <div className="text-blue-700 text-[11px]">
+            Cursor / Codex 用户：把 <code>{`{"command":"npx","args":["-y","@webxport/mcp"]}`}</code> 加到 mcp.json
+            的 mcpServers.webxport 里
+          </div>
+        </>
+      )}
+
+      {step === 3 && (
+        <>
+          <div className="text-emerald-700 text-[11px]">
+            ✓ MCP 服务器连上了（端口 {mcpState?.portsInUse.join(', ')}）
+          </div>
+          <div className="text-blue-800 leading-relaxed">
+            <span className="font-semibold">第 3 步：让 AI 试调一下</span>。
+            在 Claude Code（或 Cursor 等）里粘贴这句：
+          </div>
+          <CopyableCommand cmd="列出我所有的 webxport 脚本" />
+          <div className="text-blue-700 text-[11px]">
+            AI 应该返回脚本列表。下一步会自动解锁。
+          </div>
+        </>
+      )}
+
+      {step === 4 && (
+        <>
+          <div className="text-emerald-700 font-medium">✓ 你的 Chrome 现在是 AI 的工具箱了</div>
+          <div className="text-blue-800 leading-relaxed text-[11px]">
+            随便跟 AI 说"用 webxport 拉昨天的小红书数据"——它会自己调你录的脚本。
+            14 天免费试用之后 ¥30/月。问题反馈：webxport.cn
+          </div>
+          <button
+            onClick={dismiss}
+            className="self-end px-2 py-1 rounded bg-emerald-600 text-white text-[11px] hover:bg-emerald-700"
+          >完成引导</button>
+        </>
+      )}
+
+      {step < 4 && (
+        <button
+          onClick={dismiss}
+          className="self-end text-blue-600 hover:text-blue-800 text-[11px] underline"
+        >以后再说</button>
+      )}
+    </div>
+  );
+}
+
+function StepDots({ step }: { step: 1 | 2 | 3 | 4 }) {
+  return (
+    <div className="flex items-center gap-1">
+      {[1, 2, 3, 4].map(n => (
+        <span
+          key={n}
+          className={`w-1.5 h-1.5 rounded-full ${n < step ? 'bg-emerald-500' : n === step ? 'bg-blue-500' : 'bg-blue-200'}`}
+        />
+      ))}
+    </div>
+  );
+}
+
+function CopyableCommand({ cmd }: { cmd: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="flex items-stretch gap-1.5">
+      <code className="flex-1 bg-white border border-blue-200 rounded px-2 py-1 text-[11px] font-mono break-all">
+        {cmd}
+      </code>
       <button
-        onClick={async () => {
-          await chrome.storage.local.set({ [KEY]: true });
-          setDismissed(true);
+        onClick={() => {
+          navigator.clipboard.writeText(cmd).then(() => {
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1500);
+          });
         }}
-        className="self-end text-blue-600 hover:text-blue-800 text-[11px] underline"
-      >
-        知道了，别再显示
-      </button>
+        className="px-2 rounded bg-blue-600 text-white text-[11px] hover:bg-blue-700 whitespace-nowrap"
+      >{copied ? '已复制' : '复制'}</button>
     </div>
   );
 }
