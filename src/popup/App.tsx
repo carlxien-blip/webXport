@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { Script, RunResult, ApiChain, ApiParam, CapturedRequest, Step, SelectorBundle } from '../shared/types';
 import { diagnoseScript } from './diagnose';
 import { detectMissedFires, formatExpectedTime, explainReason, type MissedFire } from '../shared/schedule-health';
+import { computeHealth, suggestFix, type ScriptHealth } from '../shared/script-health';
 import type { RunState, LicenseStatusWire, SettingsWire, AuthWire, UpdateStateWire, SyncStateWire, ProfileWire } from '../shared/messages';
 import {
   listScripts,
@@ -840,12 +841,14 @@ function ScriptRow({
     !!script.ownerProfileId &&
     !!currentProfileId &&
     script.ownerProfileId !== currentProfileId;
+  const health = computeHealth(script);
   return (
     <button
       onClick={onOpen}
-      className={`text-left border rounded p-2 hover:bg-neutral-100 flex flex-col gap-1 ${isForeign ? 'bg-neutral-50 border-dashed' : ''}`}
+      className={`text-left border rounded p-2 hover:bg-neutral-100 flex flex-col gap-1 ${isForeign ? 'bg-neutral-50 border-dashed' : ''} ${health.level === 'red' ? 'border-red-300' : ''}`}
     >
       <div className="flex items-center justify-between gap-2">
+        <HealthDot health={health} />
         <span className={`text-sm font-medium truncate flex-1 ${isForeign ? 'text-neutral-500' : ''}`}>{script.name}</span>
         <SyncDot dirty={dirty} />
         <ScheduleBadge time={script.schedule.timeOfDay} />
@@ -864,7 +867,27 @@ function ScriptRow({
         </span>
       </div>
       {script.runs[0] && <LastRunBadge run={script.runs[0]} />}
+      {health.level === 'red' && health.lastFailureKind && (
+        <div className="text-xs text-red-700 bg-red-50 rounded px-1.5 py-0.5">
+          ⚠️ {suggestFix(health.lastFailureKind)}
+        </div>
+      )}
     </button>
+  );
+}
+
+function HealthDot({ health }: { health: ScriptHealth }) {
+  const color =
+    health.level === 'green' ? 'bg-emerald-500' :
+    health.level === 'yellow' ? 'bg-amber-400' :
+    health.level === 'red' ? 'bg-red-500' :
+    'bg-neutral-300';
+  return (
+    <span
+      title={health.summary}
+      className={`inline-block w-2 h-2 rounded-full ${color} flex-shrink-0`}
+      aria-label={`健康度 ${health.level}`}
+    />
   );
 }
 
