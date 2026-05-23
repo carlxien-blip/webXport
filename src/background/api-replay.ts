@@ -309,19 +309,22 @@ function inTabReplay(
       const submitData = await submitResp.json();
       debug.push('submit body: ' + JSON.stringify(submitData).slice(0, 200));
 
-      // 平台用 HTTP 200 + body 里 error_code != 0 表达"业务级失败"——拼多多
-      // "操作太过频繁"就是这样。如果不在这里 abort，会继续轮询 task/list 之类
-      // 的端点，从里头拿到"你上次完成的 task" URL 当成果，**默默返回过时数据**。
-      // 检查所有常见的"业务错误码"字段，非 0 / 非 success → 失败。
-      const bizErr = extractBusinessError(submitData);
-      if (bizErr) {
-        return { error: 'submit business error: ' + bizErr, debug };
-      }
-
-      // 2. Try direct URL extraction from submit response (生意参谋: submit returns OSS URL inline)
+      // 2. Try direct URL extraction from submit response (生意参谋 / pdd 推广:
+      //    submit 直接返回 OSS/CDN URL)。要先于 error_code 检查——平台间的
+      //    "成功码"约定不一致（pdd 推广用 error_code:1000 表示成功，pdd 订单用
+      //    error_code:0），但"响应里有可下载 URL"是跨平台稳定的成功信号。
       let finalUrl: string | null = findDownloadableUrl(submitData);
       if (finalUrl) {
         debug.push('found download URL directly in submit response, skipping poll');
+      }
+
+      // 没拿到 URL 才检查业务错误码：pdd 订单 5min 冷却时 HTTP 200 + error_code=40002
+      // 这种纯失败情况——避免被默默走 poll 拿到旧 task 的 URL。
+      if (!finalUrl) {
+        const bizErr = extractBusinessError(submitData);
+        if (bizErr) {
+          return { error: 'submit business error: ' + bizErr, debug };
+        }
       }
 
       // 3. If submit didn't yield a URL and we have a poll template, poll until ready
