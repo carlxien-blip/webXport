@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { Script, RunResult, ApiChain, ApiParam, CapturedRequest, Step, SelectorBundle } from '../shared/types';
 import { diagnoseScript } from './diagnose';
+import { detectMissedFires, formatExpectedTime, explainReason, type MissedFire } from '../shared/schedule-health';
 import type { RunState, LicenseStatusWire, SettingsWire, AuthWire, UpdateStateWire, SyncStateWire, ProfileWire } from '../shared/messages';
 import {
   listScripts,
@@ -39,6 +40,9 @@ export function App() {
   const [rec, setRec] = useState<RecordingState>({ recording: false });
   const [run, setRun] = useState<RunState>({ running: false });
   const [lastRunFlash, setLastRunFlash] = useState<{ scriptName: string; status: 'success' | 'failed' | 'aborted'; error?: string; files: number; at: number } | null>(null);
+  const [swStartedAt, setSwStartedAt] = useState<number | null>(null);
+  const [missedFires, setMissedFires] = useState<MissedFire[]>([]);
+  const [dismissedMissed, setDismissedMissed] = useState<Set<string>>(new Set());
   const [license, setLicense] = useState<LicenseStatusWire | null>(null);
   const [auth, setAuth] = useState<AuthWire | null>(null);
   const [update, setUpdate] = useState<UpdateStateWire | null>(null);
@@ -78,6 +82,12 @@ export function App() {
       setSync(sy);
       setSettingsState(st);
       setProfile(pr);
+
+      // 调度健康度——本周漏跑的定时任务（SW 当时没在 / 跑了但失败 / 完全无记录）
+      const sess = await chrome.storage.session.get('swStartedAt');
+      const swStart = (sess.swStartedAt as number | undefined) ?? null;
+      setSwStartedAt(swStart);
+      setMissedFires(detectMissedFires(s, swStart));
     } catch (e) {
       setError((e as Error).message);
     }
@@ -158,6 +168,17 @@ export function App() {
 
       {lastRunFlash && !run.running && (
         <LastRunFlash flash={lastRunFlash} onDismiss={() => setLastRunFlash(null)} />
+      )}
+
+      <ScheduleHealthBanner
+        missed={missedFires.filter(m => !dismissedMissed.has(missedKey(m)))}
+        onDismissOne={(m) => setDismissedMissed(prev => new Set(prev).add(missedKey(m)))}
+        onDismissAll={() => setDismissedMissed(new Set(missedFires.map(missedKey)))}
+        onOpenScript={(scriptId) => setView({ kind: 'detail', scriptId })}
+      />
+      {/* DEV: log swStartedAt for debugging health detection */}
+      {swStartedAt !== null && missedFires.length > 5 && (
+        <div className="text-xxs text-neutral-400">SW 启动 {new Date(swStartedAt).toLocaleString()}</div>
       )}
 
       {rec.recording && (
@@ -898,6 +919,68 @@ function FailureDetail({ run, reportingOn }: { run: RunResult; reportingOn: bool
           ? '✓ 诊断已自动发回作者，会跟进规则修复'
           : '⚠ 诊断上报关闭中，作者看不到这次失败（设置里可开启）'}
       </div>
+    </div>
+  );
+}
+
+function missedKey(m: MissedFire): string {
+  return `${m.scriptId}::${m.expectedAt}`;
+}
+
+function ScheduleHealthBanner({
+  missed,
+  onDismissOne,
+  onDismissAll,
+  onOpenScript,
+}: {
+  missed: MissedFire[];
+  onDismissOne: (m: MissedFire) => void;
+  onDismissAll: () => void;
+  onOpenScript: (scriptId: string) => void;
+}) {
+  if (missed.length === 0) return null;
+  const swDown = missed.filter(m => m.reason === 'sw_was_down').length;
+  const failed = missed.filter(m => m.reason === 'attempted_failed').length;
+  return (
+    <div className="rounded bg-amber-50 border border-amber-300 p-2 flex flex-col gap-1.5 text-sm">
+      <div className="flex items-center gap-2">
+        <span className="text-amber-700 font-bold">⏰</span>
+        <div className="flex-1 font-medium text-amber-900">
+          有 {missed.length} 个定时任务漏跑
+          {swDown > 0 && `（${swDown} 个因为 Chrome 没开`}
+          {failed > 0 && `${swDown > 0 ? '、' : '（'}${failed} 个跑了但失败`}
+          {(swDown > 0 || failed > 0) && '）'}
+        </div>
+        <button
+          onClick={onDismissAll}
+          className="text-amber-700 hover:text-amber-900 text-xs"
+        >全部忽略</button>
+      </div>
+      <ul className="flex flex-col gap-0.5 text-xs">
+        {missed.slice(0, 5).map(m => (
+          <li key={missedKey(m)} className="flex items-center gap-2 text-amber-800">
+            <button
+              onClick={() => onOpenScript(m.scriptId)}
+              className="font-mono whitespace-nowrap hover:underline"
+            >{formatExpectedTime(m.expectedAt)}</button>
+            <span className="font-medium truncate flex-1">{m.scriptName}</span>
+            <span className="text-amber-600 text-xxs whitespace-nowrap">{explainReason(m)}</span>
+            <button
+              onClick={() => onDismissOne(m)}
+              className="text-amber-500 hover:text-amber-700 text-xxs flex-shrink-0"
+            >✕</button>
+          </li>
+        ))}
+        {missed.length > 5 && (
+          <li className="text-amber-600 text-xxs pl-2">…还有 {missed.length - 5} 个</li>
+        )}
+      </ul>
+      {swDown > 0 && (
+        <div className="text-xxs text-amber-700 pt-1 border-t border-amber-200">
+          💡 想让定时不漏：让 Chrome 开机自启（系统设置 → 通用 → 登录项 → 加 Google Chrome），
+          Chrome 启动时勾"继续浏览上次打开的网页"
+        </div>
+      )}
     </div>
   );
 }

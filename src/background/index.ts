@@ -40,6 +40,10 @@ void initRulesLoader();
 initScheduler();
 initDownloads();
 ensureMcpConnected();
+// 每次 SW 启动（onInstalled / onStartup / spontaneous wake）写一次时间戳。
+// 调度健康度面板用它判断"漏跑是不是因为 Chrome 当时没开"。chrome.storage.session
+// SW 关掉就清，所以这条永远是 "本次 SW 周期的启动时间"。
+void chrome.storage.session.set({ swStartedAt: Date.now() });
 // On login: try to flush anything that was waiting on auth. On logout: ignored.
 onAuthChange((kind) => {
   if (kind === 'login') void cloudPullSafely();
