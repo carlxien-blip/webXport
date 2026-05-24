@@ -24,7 +24,7 @@ import { installAuthListener, getAuth, logout, onAuthChange } from './auth';
 import { initUpdateChecker, getUpdateState, runCheck } from './update-check';
 import { pullAndMerge, flushQueue } from './cloud-sync';
 import { getDirtyState, bootstrapDirtyIfNeeded, needsOwnerBootstrap, markOwnerBootstrapped } from './sync-queue';
-import { readSettings, setReportPlatforms, setReportFailures } from './platform-report';
+import { readSettings, setReportPlatforms, setReportFailures, setApiReplayEnabled } from './platform-report';
 import { getProfile, setProfileLabel } from './profile';
 import { startCapture, stopCapture, attachResponseBody, addChildTab, isRecordingRoot, getRootTabForChild } from './api-capture';
 import { detectParams } from './api-params';
@@ -227,6 +227,7 @@ async function handlePopupMessage(msg: PopupToBackground, _sender: chrome.runtim
     case 'settings/set':
       await setReportPlatforms(msg.settings.reportPlatforms);
       await setReportFailures(msg.settings.reportFailures);
+      await setApiReplayEnabled(msg.settings.apiReplayEnabled);
       return { type: 'settings/result', settings: await readSettings() };
     case 'mcp/state':
       return { type: 'mcp/state-result', state: await getMcpState() };

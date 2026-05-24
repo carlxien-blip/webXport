@@ -1,5 +1,5 @@
 import type { Script, RunResult, CapturedRequest } from '../shared/types';
-import { reportSuccessfulRun, reportFailedRun } from './platform-report';
+import { reportSuccessfulRun, reportFailedRun, readSettings } from './platform-report';
 import type { ContentToBackground, RunState } from '../shared/messages';
 import { recordRunResult } from './storage';
 import { deliverToFrame, resolveFrameId } from './inject';
@@ -165,9 +165,11 @@ export async function runScript(
       ? script.apiChains.every(c => c.final?.url?.startsWith('blob:'))
       : false;
 
-    // v0.2: API replay is the only path when the script has captured chains.
-    // No click fallback — if API fails, surface the error so caller can fix it.
-    if (script.apiChains && script.apiChains.length > 0 && !allBlobFinals) {
+    // v0.3: API replay 走"setting + chain 都成立"的双条件。setting 关掉 = 全部走
+    // click replay（免免反爬战，慢但稳）。setting 开 + chain 有 = 跑 API。
+    // 默认 setting=true 兼容 0.2 行为，popup 文案引导新用户关掉。
+    const apiReplayEnabled = (await readSettings()).apiReplayEnabled;
+    if (script.apiChains && script.apiChains.length > 0 && !allBlobFinals && apiReplayEnabled) {
       result = await runApiReplay(script, startedAt, userParams);
       console.log('[webxport] API replay done:', result.status, result.error ?? '', 'files:', result.downloadedFiles.length);
       await recordRunResult(script.id, result);

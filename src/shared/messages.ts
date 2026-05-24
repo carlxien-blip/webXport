@@ -129,6 +129,9 @@ export interface SyncStateWire {
 export interface SettingsWire {
   reportPlatforms: boolean;
   reportFailures: boolean;
+  /** 是否启用 API replay 加速（已适配的平台速度快 5-10 倍，但平台反爬升级会失效）。
+   *  关掉 = 全部走传统 click replay，慢但稳。默认 true 保留 0.2 行为，文案引导新用户关掉。 */
+  apiReplayEnabled: boolean;
 }
 
 /** Wire format of LicenseStatus (background/license.ts owns the impl). */

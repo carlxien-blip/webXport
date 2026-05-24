@@ -688,6 +688,23 @@ function SettingsBar({
               </span>
             </span>
           </label>
+          <label className="flex items-start gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={settings.apiReplayEnabled}
+              onChange={(e) => onChange({ ...settings, apiReplayEnabled: e.target.checked })}
+              className="mt-0.5"
+            />
+            <span className="flex-1">
+              <span className="font-medium text-neutral-800">API 加速重放</span>
+              <span className="block text-neutral-500 mt-0.5">
+                开启时已适配的平台跑得快 5-10 倍，但**平台升级反爬时会失效**。
+                关掉 = 所有脚本走稳定的"点击重放"路径，慢一点（10-30 秒）但平台升级不影响你。
+                <br/>
+                <strong>新用户 / 自家店每天跑 1-2 次的场景 → 建议关掉</strong>，省心。
+              </span>
+            </span>
+          </label>
         </div>
       )}
     </div>
@@ -713,23 +730,31 @@ function RecordingBar({
   onCancel: () => void;
 }) {
   return (
-    <div className="rounded bg-amber-50 border border-amber-300 p-2 flex items-center gap-2 text-sm">
-      <span className="inline-block w-2 h-2 rounded-full bg-red-500 animate-pulse" />
-      <span className="flex-1">
-        正在录制：<b>{rec.name}</b>（{rec.stepCount ?? 0} 步）
-      </span>
-      <button
-        onClick={onStop}
-        className="px-2 py-1 rounded bg-emerald-600 text-white text-xs hover:bg-emerald-700"
-      >
-        完成
-      </button>
-      <button
-        onClick={onCancel}
-        className="px-2 py-1 rounded bg-neutral-200 text-neutral-700 text-xs hover:bg-neutral-300"
-      >
-        取消
-      </button>
+    <div className="rounded bg-amber-50 border border-amber-300 p-2 flex flex-col gap-1.5 text-sm">
+      <div className="flex items-center gap-2">
+        <span className="inline-block w-2 h-2 rounded-full bg-red-500 animate-pulse" />
+        <span className="flex-1">
+          正在录制：<b>{rec.name}</b>（{rec.stepCount ?? 0} 步）
+        </span>
+        <button
+          onClick={onStop}
+          className="px-2 py-1 rounded bg-emerald-600 text-white text-xs hover:bg-emerald-700"
+        >
+          完成
+        </button>
+        <button
+          onClick={onCancel}
+          className="px-2 py-1 rounded bg-neutral-200 text-neutral-700 text-xs hover:bg-neutral-300"
+        >
+          取消
+        </button>
+      </div>
+      {(rec.stepCount ?? 0) <= 1 && (
+        <div className="text-xxs text-amber-800 bg-amber-100 rounded px-2 py-1">
+          💡 选时间时**点"近 7 天 / 昨天 / 最近 1 天"这类按钮**，别点日历的具体日期格——
+          重放时按钮会重新算最新日期，具体日期会被永久锁死。
+        </div>
+      )}
     </div>
   );
 }
