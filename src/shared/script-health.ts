@@ -34,6 +34,11 @@ export interface ScriptHealth {
 
 const DAY_MS = 24 * 60 * 60_000;
 
+/** 判定阈值。集中在一处，方便日后 A/B / 远程调参。 */
+const RED_CONSECUTIVE_FAILS = 3;           // 连续失败这么多次 → 红
+const RED_DAYS_SINCE_LAST_SUCCESS = 7;     // 上次成功 N 天以前 → 红
+const YELLOW_MIN_CONSECUTIVE_FAILS = 1;    // 至少 1 次失败 → 黄（除非 red 优先）
+
 export function computeHealth(script: Script, now: number = Date.now()): ScriptHealth {
   const runs = script.runs ?? [];
 
@@ -76,13 +81,13 @@ export function computeHealth(script: Script, now: number = Date.now()): ScriptH
   } else if (consecutiveFailures === 0) {
     level = 'green';
     summary = '最近运行正常';
-  } else if (consecutiveFailures >= 3) {
+  } else if (consecutiveFailures >= RED_CONSECUTIVE_FAILS) {
     level = 'red';
     summary = `连续失败 ${consecutiveFailures} 次`;
-  } else if (now - lastSuccessAt > 7 * DAY_MS) {
+  } else if (now - lastSuccessAt > RED_DAYS_SINCE_LAST_SUCCESS * DAY_MS) {
     level = 'red';
-    summary = `已超过 7 天没成功跑过`;
-  } else if (consecutiveFailures >= 1) {
+    summary = `已超过 ${RED_DAYS_SINCE_LAST_SUCCESS} 天没成功跑过`;
+  } else if (consecutiveFailures >= YELLOW_MIN_CONSECUTIVE_FAILS) {
     level = 'yellow';
     summary = `最近 ${consecutiveFailures} 次失败，上次成功 ${formatRelativeAgo(lastSuccessAt, now)}`;
   } else {

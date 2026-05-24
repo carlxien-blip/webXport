@@ -31,30 +31,37 @@ export async function ensureMcpConnected(): Promise<void> {
   await scanOnce();
 }
 
-/** popup onboarding 用：当前 MCP server 是否至少有一个开着的连接。 */
+/** popup onboarding 用：当前 MCP server 连接状态。不暴露具体端口号给 popup
+ *  （内部实现细节；React DevTools 也看不到），仅给"有几个连接 + 首次被 AI 调过没"。 */
 export async function getMcpState(): Promise<{
   connected: boolean;
-  portsInUse: number[];
+  connectionCount: number;
   firstCallAt: number | null;
 }> {
   prunePool();
-  const portsInUse = Array.from(pool.entries())
-    .filter(([, e]) => e.ws.readyState === WebSocket.OPEN)
-    .map(([p]) => p);
+  const openCount = Array.from(pool.values()).filter(e => e.ws.readyState === WebSocket.OPEN).length;
   const stored = await chrome.storage.local.get(FIRST_CALL_KEY);
   return {
-    connected: portsInUse.length > 0,
-    portsInUse,
+    connected: openCount > 0,
+    connectionCount: openCount,
     firstCallAt: (stored[FIRST_CALL_KEY] as number | undefined) ?? null,
   };
 }
 
-/** 内部 RPC dispatch 时调一次——onboarding step 3 → 4 用这个时间戳判断
- *  AI 真的调过一次。多次调用只记录第一次。 */
+/** 内部 RPC dispatch 成功后调一次——onboarding step 3 → 4 用这个时间戳判断
+ *  AI 真的调过一次。多次调用只记录第一次。本 SW 生命周期内一旦确认过，模块
+ *  级 cached flag 短路掉后续 storage 读，省开销。 */
+let firstCallCached: boolean | null = null;  // null=未查; true=已记录; false=未记录
 async function markFirstCallIfAbsent(): Promise<void> {
-  const stored = await chrome.storage.local.get(FIRST_CALL_KEY);
-  if (stored[FIRST_CALL_KEY]) return;
+  if (firstCallCached === true) return; // 本 SW 已确认过
+  if (firstCallCached === null) {
+    const stored = await chrome.storage.local.get(FIRST_CALL_KEY);
+    firstCallCached = !!stored[FIRST_CALL_KEY];
+    if (firstCallCached) return;
+  }
+  // firstCallCached === false → 写入
   await chrome.storage.local.set({ [FIRST_CALL_KEY]: Date.now() });
+  firstCallCached = true;
   console.log('[webxport mcp] first AI call recorded — onboarding step 4 unlocked');
 }
 
@@ -199,8 +206,14 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
   if (!(await isMcpAllowed())) {
     throw new Error('webXport MCP 接入需要付费 license（或在试用期内）。打开 popup 粘贴 license 续费，或访问 ¥30/月 套餐升级');
   }
-  // 记录首次 AI 调用（onboarding step 3→4 解锁条件）
+  const result = await dispatchInner(method, params);
+  // 标 firstCallAt 放在 dispatch 成功之后——失败 RPC 不算"AI 真用过"（unknown method、
+  // license 失败等场景）。fire-and-forget，记录失败不影响主流程。
   void markFirstCallIfAbsent();
+  return result;
+}
+
+async function dispatchInner(method: string, params: Record<string, unknown>): Promise<unknown> {
   switch (method) {
     case 'list_scripts':
       return await rpcListScripts();

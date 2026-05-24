@@ -53,7 +53,8 @@ export type PopupToBackground =
 
 export interface McpStateWire {
   connected: boolean;
-  portsInUse: number[];
+  /** 有几个 Profile 的 MCP 连接进来——不暴露具体端口号（属于内部实现细节）*/
+  connectionCount: number;
   /** 第一次有 AI agent 真的调过本扩展的时间——onboarding step 3→4 解锁条件 */
   firstCallAt: number | null;
 }

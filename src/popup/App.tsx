@@ -55,37 +55,50 @@ export function App() {
   const [profile, setProfile] = useState<ProfileWire | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // setInterval 在 useEffect mount 时只捕获一次 refresh 闭包——里头的 run / 其他
-  // state 全是初始值，永远拿不到最新。用 ref 持续指向最新 run，让 refresh 闭包能读到。
+  // setInterval mount 时只捕获一次闭包——state 全是初始值。用 ref 持续指向最新值，
+  // 让 setInterval 跑的回调能读到真正最新的 run。
   const runRef = useRef<RunState>(run);
   useEffect(() => { runRef.current = run; }, [run]);
 
-  const refresh = async () => {
+  // Hot refresh：用户当下能看到变化的状态——run / recording。每 1.5s 一次。
+  const refreshHot = async () => {
     try {
-      const [s, r, rs, lc, au, up, sy, st, pr] = await Promise.all([
-        listScripts(), getRecordingState(), getRunState(), getLicense(), getAuth(), getUpdate(), getSyncState(), getSettings(), getProfile(),
-      ]);
-      // 检测"刚跑完一次"——run 之前 running、现在停了 → 从对应脚本的 runs[0] 拿
-      // 最新结果显示一个 10s flash。否则用户根本不知道运行结果，看到 RunningBanner
-      // 消失只觉得"页面停住了"。用 runRef.current 而不是 run 因为 run 被首 render 闭包冻住。
+      const [r, rs] = await Promise.all([getRecordingState(), getRunState()]);
+      // 检测"刚跑完一次"——needs scripts list, but we don't pull fresh here;
+      // warm 把 scripts 拉了，hot 这里仅做 transition 检测，flash 详情由 warm 路径填
       const prevRun = runRef.current;
       const wasRunning = prevRun.running ? prevRun.scriptId : null;
       if (wasRunning && !rs.running) {
-        const sc = s.find(x => x.id === wasRunning);
-        const r0 = sc?.runs?.[0];
-        if (r0 && Date.now() - r0.endedAt < 5_000) {
-          setLastRunFlash({
-            scriptName: sc!.name,
-            status: r0.status,
-            error: r0.error,
-            files: r0.downloadedFiles.length,
-            at: Date.now(),
-          });
-        }
+        // 用上一次 hot 拿到的 scripts 找——hot 不重拉 scripts 省网络
+        setScripts(curr => {
+          const sc = curr.find(x => x.id === wasRunning);
+          const r0 = sc?.runs?.[0];
+          if (r0 && Date.now() - r0.endedAt < 5_000) {
+            setLastRunFlash({
+              scriptName: sc!.name,
+              status: r0.status,
+              error: r0.error,
+              files: r0.downloadedFiles.length,
+              at: Date.now(),
+            });
+          }
+          return curr;
+        });
       }
-      setScripts(s);
       setRec(r);
       setRun(rs);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
+  // Warm refresh：大部分静态数据，每 5s 一次。包含 scripts（含 runs[] 用于 flash 详情查询）。
+  const refreshWarm = async () => {
+    try {
+      const [s, lc, au, up, sy, st, pr] = await Promise.all([
+        listScripts(), getLicense(), getAuth(), getUpdate(), getSyncState(), getSettings(), getProfile(),
+      ]);
+      setScripts(s);
       setLicense(lc);
       setAuth(au);
       setUpdate(up);
@@ -93,18 +106,19 @@ export function App() {
       setSettingsState(st);
       setProfile(pr);
 
-      // 调度健康度——本周漏跑的定时任务（SW 当时没在 / 跑了但失败 / 完全无记录）
+      // 调度健康度 + MCP 状态——只依赖 scripts，warm tier 一起算
       const sess = await chrome.storage.session.get('swStartedAt');
       const swStart = (sess.swStartedAt as number | undefined) ?? null;
       setSwStartedAt(swStart);
       setMissedFires(detectMissedFires(s, swStart));
-
-      // MCP 连接状态——onboarding 多步引导用
       try { setMcpState(await getMcpState()); } catch {}
     } catch (e) {
       setError((e as Error).message);
     }
   };
+
+  // 用户主动操作（logout / abort / endRecording 等）后调——同时刷 hot + warm
+  const refresh = async () => { await Promise.all([refreshHot(), refreshWarm()]); };
 
   // flash 10s 后自动消失
   useEffect(() => {
@@ -114,14 +128,13 @@ export function App() {
   }, [lastRunFlash]);
 
   useEffect(() => {
-    void refresh();
-    const t = setInterval(refresh, 1500);
-    // popup 打开瞬间触发一次主动检查——不依赖 alarm 滞后
+    void refreshHot();
+    void refreshWarm();
+    const hot = setInterval(refreshHot, 1500);
+    const warm = setInterval(refreshWarm, 5000);
     void checkUpdate().then((u) => setUpdate(u)).catch(() => {});
-    // 同时触发一次重试推送 dirty queue ——网络刚恢复 / 刚续费 / 刚登录的
-    // 用户打开 popup 时立刻看到「✓ 已同步」而不是「⏳ 待同步」
     void flushSync().then((sy) => setSync(sy)).catch(() => {});
-    return () => clearInterval(t);
+    return () => { clearInterval(hot); clearInterval(warm); };
   }, []);
 
   return (
@@ -485,7 +498,7 @@ function OnboardingCard({
       {step === 3 && (
         <>
           <div className="text-emerald-700 text-[11px]">
-            ✓ MCP 服务器连上了（端口 {mcpState?.portsInUse.join(', ')}）
+            ✓ MCP 服务器连上了（{mcpState?.connectionCount ?? 1} 个连接）
           </div>
           <div className="text-blue-800 leading-relaxed">
             <span className="font-semibold">第 3 步：让 AI 试调一下</span>。
