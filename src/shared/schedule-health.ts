@@ -1,17 +1,23 @@
 // 调度健康度：从 scripts.runs[] + SW 启动时间推导"这个定时是不是真的跑了"。
 // 不引入新的数据收集——纯函数推导，给 popup 用。
 //
-// 检测窗口：过去 7 天每天 1 次的 daily schedule。如果当天 timeOfDay 已过去 30 分钟
-// 而 runs[] 在 ±30min 窗口里没记录 → 视为"漏跑"。
+// 匹配规则：本期"应该 7:30 触发" → 接受 [7:30 - 30min, 下一期 7:30 之间] 内任何 run
+// 作为"跑过了"。这样陈年延迟（Mac 早晨 8:15 才醒，chrome.alarms 积压触发）不会被
+// 误判成"漏跑"。
 //
-// 30min 容差的原因：chrome.alarms 在 SW idle 时被延迟、用户手动调度也算入计数、
-// 网络慢时下载完成时间会晚——±30min 足够吸收正常抖动，又不至于把"昨天 7:30 漏跑"
-// 跟"今天 7:30 跑了"混在一起。
+// 边界：
+//   - 左边 30min 容差吸收 chrome.alarms 提前触发的少见情况
+//   - 右边到"下一期 expectedAt" = 24h 后——任何当天后续 run 都算这一期完成
+//
+// LOOKBACK 默认 3 天（用户看 popup 不想被 7 天前的事情刷屏）
 
 import type { Script } from './types';
 
-const WINDOW_MS = 30 * 60_000;
-const LOOKBACK_DAYS = 7;
+const PRE_WINDOW_MS = 30 * 60_000;   // 允许提前 30min 触发
+const POST_WINDOW_MS = 24 * 60 * 60_000;  // 当天剩余时间内的任何 run 都算
+const LOOKBACK_DAYS = 3;
+/** 当 SW 不在判定也走这套：SW 启动时间晚于"本期 + 容差 1h"才确定 sw_was_down */
+const SW_DOWN_TOLERANCE_MS = 60 * 60_000;
 
 export interface MissedFire {
   scriptId: string;
@@ -38,32 +44,33 @@ export function detectMissedFires(
     const hh = +m[1], mm = +m[2];
 
     for (const expectedAt of expectedFireTimesPastDays(hh, mm, LOOKBACK_DAYS, now)) {
-      // 当前时间还没到这次预期时间 + 30min 容差 → 不算漏跑（说不定还没该跑）
-      if (now < expectedAt + WINDOW_MS) continue;
+      // 当前时间还没到这次预期时间 + 容差 → 不算漏跑
+      if (now < expectedAt + PRE_WINDOW_MS) continue;
 
       // 录制时间晚于预期时间 → 这次预期那时候脚本根本不存在
       if (s.createdAt > expectedAt) continue;
 
-      // 找有没有在 ±30min 窗口里的 run
+      // 匹配窗口 [expectedAt - 30min, expectedAt + 24h]：
+      // 允许 chrome.alarms 提前触发，也允许 Mac 睡到第二天才唤醒后延迟触发
       const matchingRun = s.runs.find(r =>
-        Math.abs(r.startedAt - expectedAt) <= WINDOW_MS
+        r.startedAt >= expectedAt - PRE_WINDOW_MS &&
+        r.startedAt < expectedAt + POST_WINDOW_MS
       );
 
       if (matchingRun) {
-        // 跑了——成功或失败都不算"漏跑"
+        // 跑了（成功 / 失败 / 延迟跑）——都不算"漏跑"
         continue;
       }
 
-      // 没跑——判断原因
+      // 真的没跑——判断原因
       let reason: MissedFire['reason'] = 'no_trace';
       let failureError: string | undefined;
 
-      // SW 当时不在（启动时间晚于预期 + 容差）→ Chrome / Mac 当时是关的
-      if (swStartedAt !== null && swStartedAt > expectedAt + WINDOW_MS) {
+      // SW 启动时间晚于 expectedAt + 1h 容差 → 这一期 Chrome 当时确定没在
+      if (swStartedAt !== null && swStartedAt > expectedAt + SW_DOWN_TOLERANCE_MS) {
         reason = 'sw_was_down';
       } else {
-        // SW 在，但没记录——可能 alarm 触发但跑挂了（极少见）。
-        // 查 ±2h 内是否有失败的 run，若有归类为 attempted_failed
+        // SW 在，但没记录。看 ±2h 内有没有相关失败 run
         const recentFailure = s.runs.find(r =>
           Math.abs(r.startedAt - expectedAt) <= 2 * 60 * 60_000 &&
           r.status !== 'success'

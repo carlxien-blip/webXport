@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Script, RunResult, ApiChain, ApiParam, CapturedRequest, Step, SelectorBundle } from '../shared/types';
 import { diagnoseScript } from './diagnose';
 import { detectMissedFires, formatExpectedTime, explainReason, type MissedFire } from '../shared/schedule-health';
@@ -55,6 +55,11 @@ export function App() {
   const [profile, setProfile] = useState<ProfileWire | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  // setInterval 在 useEffect mount 时只捕获一次 refresh 闭包——里头的 run / 其他
+  // state 全是初始值，永远拿不到最新。用 ref 持续指向最新 run，让 refresh 闭包能读到。
+  const runRef = useRef<RunState>(run);
+  useEffect(() => { runRef.current = run; }, [run]);
+
   const refresh = async () => {
     try {
       const [s, r, rs, lc, au, up, sy, st, pr] = await Promise.all([
@@ -62,8 +67,9 @@ export function App() {
       ]);
       // 检测"刚跑完一次"——run 之前 running、现在停了 → 从对应脚本的 runs[0] 拿
       // 最新结果显示一个 10s flash。否则用户根本不知道运行结果，看到 RunningBanner
-      // 消失只觉得"页面停住了"。
-      const wasRunning = run.running ? run.scriptId : null;
+      // 消失只觉得"页面停住了"。用 runRef.current 而不是 run 因为 run 被首 render 闭包冻住。
+      const prevRun = runRef.current;
+      const wasRunning = prevRun.running ? prevRun.scriptId : null;
       if (wasRunning && !rs.running) {
         const sc = s.find(x => x.id === wasRunning);
         const r0 = sc?.runs?.[0];
@@ -698,7 +704,7 @@ function SettingsBar({
             <span className="flex-1">
               <span className="font-medium text-neutral-800">API 加速重放</span>
               <span className="block text-neutral-500 mt-0.5">
-                开启时已适配的平台跑得快 5-10 倍，但**平台升级反爬时会失效**。
+                开启时已适配的平台跑得快 5-10 倍，但<strong>平台升级反爬时会失效</strong>。
                 关掉 = 所有脚本走稳定的"点击重放"路径，慢一点（10-30 秒）但平台升级不影响你。
                 <br/>
                 <strong>新用户 / 自家店每天跑 1-2 次的场景 → 建议关掉</strong>，省心。
@@ -751,7 +757,7 @@ function RecordingBar({
       </div>
       {(rec.stepCount ?? 0) <= 1 && (
         <div className="text-xxs text-amber-800 bg-amber-100 rounded px-2 py-1">
-          💡 选时间时**点"近 7 天 / 昨天 / 最近 1 天"这类按钮**，别点日历的具体日期格——
+          💡 选时间时<strong>点"近 7 天 / 昨天 / 最近 1 天"这类按钮</strong>，别点日历的具体日期格——
           重放时按钮会重新算最新日期，具体日期会被永久锁死。
         </div>
       )}
