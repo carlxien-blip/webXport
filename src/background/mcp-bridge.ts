@@ -13,10 +13,16 @@ const PROBE_TIMEOUT_MS = 1000;
 const SCAN_ALARM = 'webxport.mcp.scan';
 const SCAN_PERIOD_MIN = 1;
 const SCAN_DEBOUNCE_MS = 5_000;
+/** 心跳间隔。Chrome MV3 SW 闲置 30 秒就睡，睡了 WebSocket 也跟着断；WS 上有
+ *  收/发消息会续 30s 生命。所以发包间隔必须 < 30s，留点 buffer 选 20s。
+ *  Server 端会忽略 type=ping 的消息（onMessage 只认 rpc-reply），是 no-op。 */
+const HEARTBEAT_INTERVAL_MS = 20_000;
 
 interface PoolEntry {
   ws: WebSocket;
   port: number;
+  /** setInterval 句柄——连接关闭时清掉，避免泄漏 timer */
+  heartbeatTimer: ReturnType<typeof setInterval>;
 }
 
 const pool: Map<number, PoolEntry> = new Map();
@@ -83,11 +89,14 @@ async function scanOnce(): Promise<void> {
   lastScanAt = Date.now();
   try {
     prunePool();
-    // MCP server 总是绑最低空端口，遇到第一个 refused 就停——只产生 1 条 error log
+    // 扫整个 PORT_RANGE——以前假设 MCP server 总是从低到高连续绑端口，遇到
+    // 第一个 refused 就停。但实际多个 MCP client（Claude Desktop + Claude
+    // Code）并发启动时可能跳过中间端口（7654 + 7656，中间 7655 空），导致
+    // 高位端口的 server 永远连不上。代价就是每次 scan 多 2-3 条 error log，
+    // 可接受。
     for (const port of PORT_RANGE) {
       if (pool.has(port)) continue;
-      const ok = await tryConnect(port);
-      if (!ok) break;
+      await tryConnect(port);
     }
   } finally {
     scanning = false;
@@ -96,7 +105,10 @@ async function scanOnce(): Promise<void> {
 
 function prunePool(): void {
   for (const [port, entry] of pool) {
-    if (entry.ws.readyState !== WebSocket.OPEN) pool.delete(port);
+    if (entry.ws.readyState !== WebSocket.OPEN) {
+      clearInterval(entry.heartbeatTimer);
+      pool.delete(port);
+    }
   }
 }
 
@@ -130,7 +142,13 @@ function tryConnect(port: number): Promise<boolean> {
           const msg = JSON.parse(data);
           if (msg && msg.type === 'webxport-server-hello') {
             confirmed = true;
-            pool.set(port, { ws, port });
+            // 起心跳保持 SW 活着 + WS 不被中间设备 NAT timeout 干掉
+            const heartbeatTimer = setInterval(() => {
+              if (ws.readyState === WebSocket.OPEN) {
+                try { ws.send(JSON.stringify({ type: 'ping' })); } catch {}
+              }
+            }, HEARTBEAT_INTERVAL_MS);
+            pool.set(port, { ws, port, heartbeatTimer });
             console.log('[webxport mcp] connected on port', port);
             // 报上 Profile 身份——多 Profile MCP 架构需要服务端区分各路连接
             void sendClientHello(ws);
@@ -147,6 +165,8 @@ function tryConnect(port: number): Promise<boolean> {
     ws.addEventListener('close', () => {
       clearTimeout(probeTimeout);
       if (confirmed) {
+        const entry = pool.get(port);
+        if (entry) clearInterval(entry.heartbeatTimer);
         pool.delete(port);
         console.log('[webxport mcp] disconnected from port', port);
       } else {
