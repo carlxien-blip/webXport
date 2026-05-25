@@ -39,10 +39,13 @@ export function initDownloads(): void {
     const ext = extractExt(origBase);
     const seq = session.downloadedFiles.length;
     const suffix = seq > 0 ? `_${seq + 1}` : '';
-    // 业务日期优先于「今天」——拉昨天 / 上周的数据时归档名应该带数据日期，
-    // 不能用 new Date()。从平台给的 filename 抠（Shopee: "...2026_05_13-2026_05_16.csv"
-    // → 业务日期范围 2026-05-13 到 2026-05-16）。抠不到才退到今天。
-    const range = extractBusinessDateRange(origBase);
+    // 业务日期优先级：
+    //   1. AI / scheduler 传的 resolvedParamValues 里有 begin/end—— 这是最权威的
+    //      （拉历史数据时 AI 知道自己要的是哪天，归档名直接用那天）
+    //   2. 平台 filename 里能抠出日期（Shopee "...2026_05_13-2026_05_16.csv"）
+    //   3. 都没有 → 退到今天
+    const userRange = extractUserDateRange(session.resolvedParamValues);
+    const range = userRange ?? extractBusinessDateRange(origBase);
     const dateLabel = range
       ? (range.begin === range.end ? range.begin : `${range.begin}_to_${range.end}`)
       : todayLocal();
@@ -150,5 +153,26 @@ function todayLocal(): string {
   const mm = String(d.getMonth() + 1).padStart(2, '0');
   const dd = String(d.getDate()).padStart(2, '0');
   return `${yyyy}-${mm}-${dd}`;
+}
+
+/** 从 resolvedParamValues 里抠 begin/end 日期对——AI 传了什么日期就用什么。
+ *  Begin/end 名字按 api-params 里约定的写法尝试，找不到就返 null。
+ *  values 是 YYYY-MM-DD 格式（resolveValues 统一这个 canonical 形式）。 */
+function extractUserDateRange(values?: Record<string, string>): { begin: string; end: string } | null {
+  if (!values) return null;
+  const beginKeys = ['begin_date', 'begin', 'start_date', 'start', 'date_from', 'from_date', 'from'];
+  const endKeys = ['end_date', 'end', 'date_to', 'to_date', 'to', 'until'];
+  let begin: string | undefined;
+  let end: string | undefined;
+  for (const k of beginKeys) {
+    if (values[k]) { begin = values[k]; break; }
+  }
+  for (const k of endKeys) {
+    if (values[k]) { end = values[k]; break; }
+  }
+  if (!begin || !end) return null;
+  // 只接受 YYYY-MM-DD —— 防 unix 时间戳等怪格式污染文件名
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(begin) || !/^\d{4}-\d{2}-\d{2}$/.test(end)) return null;
+  return { begin, end };
 }
 

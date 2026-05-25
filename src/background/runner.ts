@@ -55,6 +55,9 @@ interface ActiveSession {
   mode: 'click' | 'api';
   /** Per-chain filename overrides (e.g. after unzip). Indexed by chain position. */
   apiFilenameOverrides: string[];
+  /** AI 传的（或 default 解析后的）日期值——下载 archive 时用这些做文件名
+   *  日期标签，比 todayLocal() 更准（拉历史数据时归档名应该是数据日期）。 */
+  resolvedParamValues?: Record<string, string>;
 }
 
 const RUN_TIMEOUT_MS = 5 * 60_000;
@@ -292,6 +295,7 @@ async function runApiReplay(
     },
     mode: 'api',
     apiFilenameOverrides: [],
+    resolvedParamValues: resolvedValues,
   };
 
   const errors: string[] = [];
