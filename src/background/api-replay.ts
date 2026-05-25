@@ -14,6 +14,15 @@ import type { ApiChain } from '../shared/types';
 import { getRules } from '../shared/rules';
 import { BYTEDANCE_SIGN_QUERY_PARAMS, isBytedanceSignedUrl } from '../shared/signing';
 
+/** 这些 host 上的 submit 请求会被页面 JS 动态注入 csrfId / bx-v / 反爬签名 header，
+ *  必须用 MAIN world 让页面的 XHR/fetch 拦截器跑起来——ISOLATED world 拦截器不生效，
+ *  服务器返 403。命中就切 MAIN。 */
+const MAIN_WORLD_HOSTS = [
+  /(?:^|\.)alimama\.com$/i,
+  /(?:^|\.)tmall\.com$/i,
+  /(?:^|\.)taobao\.com$/i,
+];
+
 export interface ApiReplayResult {
   ok: boolean;
   /** 最终下载 URL（绝大多数情况）。由 background 用 chrome.downloads.download() 拉，
@@ -51,12 +60,23 @@ export async function replayApiChain(tabId: number, chain: ApiChain): Promise<Ap
     downloadableUrlKeys: rules.downloadableUrlKeys,
   };
 
+  // ISOLATED 是默认，对绝大多数平台 fetch+credentials 够用。但**阿里系**
+  // (alimama / tmall / taobao) 的反爬把 csrfId / bx-v / 等签名通过 XHR
+  // 拦截器动态注入——这种拦截器只在 MAIN world 生效。ISOLATED 里 fetch
+  // 出去的请求拿不到这些 header，服务器返 403。
+  // 列里命中就切 MAIN，让页面自己的拦截器签请求。
+  const submitHost = (() => {
+    if (!chain.submit?.url) return '';
+    try { return new URL(chain.submit.url).host; } catch { return ''; }
+  })();
+  const needsMainWorld = MAIN_WORLD_HOSTS.some(re => re.test(submitHost));
+  const targetWorld: 'MAIN' | 'ISOLATED' = needsMainWorld ? 'MAIN' : 'ISOLATED';
+
   try {
-    console.log('[api-replay] calling chrome.scripting.executeScript (ISOLATED world)...');
-    // ISOLATED：默认世界，有 chrome.* API，对 fetch+credentials 足够。
-    // MAIN 留给后续需要调用页面 sign 函数（抖店 a_bogus）时再切。
+    console.log(`[api-replay] calling chrome.scripting.executeScript (${targetWorld} world)${needsMainWorld ? ' — host ' + submitHost + ' needs page-context fetch' : ''}...`);
     const injection = await chrome.scripting.executeScript({
       target: { tabId },
+      world: targetWorld,
       func: inTabReplay,
       args: [chain, keyLists],
     });
@@ -306,10 +326,67 @@ function inTabReplay(
       if (typeof submitInit.body === 'string') {
         debug.push('submit req body: ' + submitInit.body.slice(0, 4000));
       }
-      const submitResp = await fetch(chain.submit.url, submitInit);
-      debug.push('submit HTTP ' + submitResp.status);
-      if (!submitResp.ok) return { error: 'submit HTTP ' + submitResp.status, debug };
-      const submitData = await submitResp.json();
+      // 选 transport。阿里系（alimama / tmall / taobao）的反爬钩 jQuery
+      // $.ajax 这一层——它在内部生成 XHR 实例时给请求打了标记，被钩的
+      // send 看到标记才会注入 csrfId/bx-v。原始 XHR / fetch 没标记就被
+      // 拦截器跳过不签，结果就是 403。所以这些 host 必须走 window.$.ajax。
+      const isAlibabaHost = (() => {
+        try {
+          const h = new URL(chain.submit.url).host;
+          return /(?:^|\.)alimama\.com$/i.test(h)
+            || /(?:^|\.)tmall\.com$/i.test(h)
+            || /(?:^|\.)taobao\.com$/i.test(h);
+        } catch { return false; }
+      })();
+      let submitStatus: number;
+      let submitText: string;
+      type AnyWin = Window & { $?: (...args: unknown[]) => unknown; jQuery?: (...args: unknown[]) => unknown };
+      const jq = (window as AnyWin).$ ?? (window as AnyWin).jQuery;
+      const jqAjax = jq && typeof (jq as unknown as { ajax?: unknown }).ajax === 'function'
+        ? (jq as unknown as { ajax: (opts: Record<string, unknown>) => unknown }).ajax
+        : null;
+      if (isAlibabaHost && jqAjax) {
+        debug.push('using jQuery $.ajax (alimama-family interceptor hooks at this layer)');
+        const ajaxResult = await new Promise<{ status: number; text: string }>((resolve) => {
+          jqAjax({
+            url: chain.submit!.url,
+            type: chain.submit!.method,
+            contentType: headers['Content-Type'] || headers['content-type'] || 'application/json;charset=UTF-8',
+            data: typeof submitInit.body === 'string' ? submitInit.body : undefined,
+            xhrFields: { withCredentials: true },
+            // 不管成功失败都走 complete——我们要的是 status + responseText，
+            // 不靠 success/error 区分（jQuery 把 2xx 算 success，其他全部失败回调）。
+            complete: (jqXHR: { status: number; responseText: string }) => {
+              resolve({ status: jqXHR.status, text: jqXHR.responseText });
+            },
+          });
+        });
+        submitStatus = ajaxResult.status;
+        submitText = ajaxResult.text;
+      } else if (isAlibabaHost) {
+        debug.push('WARNING: alimama host but jQuery not loaded; falling back to raw XHR (likely 403)');
+        const xhrResult = await new Promise<{ status: number; text: string }>((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open(chain.submit!.method, chain.submit!.url, true);
+          xhr.withCredentials = true;
+          xhr.responseType = 'text';
+          for (const [k, v] of Object.entries(headers)) {
+            try { xhr.setRequestHeader(k, v); } catch {}
+          }
+          xhr.onload = () => resolve({ status: xhr.status, text: xhr.responseText });
+          xhr.onerror = () => reject(new Error('XHR network error'));
+          xhr.send(typeof submitInit.body === 'string' ? submitInit.body : null);
+        }).catch(() => ({ status: 0, text: '' }));
+        submitStatus = xhrResult.status;
+        submitText = xhrResult.text;
+      } else {
+        const submitResp = await fetch(chain.submit.url, submitInit);
+        submitStatus = submitResp.status;
+        submitText = await submitResp.text();
+      }
+      debug.push('submit HTTP ' + submitStatus);
+      if (submitStatus < 200 || submitStatus >= 300) return { error: 'submit HTTP ' + submitStatus, debug };
+      const submitData = JSON.parse(submitText);
       debug.push('submit body: ' + JSON.stringify(submitData).slice(0, 200));
 
       // 2. Try direct URL extraction from submit response (生意参谋 / pdd 推广:
