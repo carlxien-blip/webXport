@@ -300,8 +300,11 @@ function inTabReplay(
       debug.push('submit: ' + chain.submit.method + ' ' + chain.submit.url.slice(0, 80));
       // 关键诊断：实际发出去的 body 是什么。AI 改参数后，这条 log 是验证 substitution
       // 真的写进了的最直接证据——日期参数没替换好的话这里能立刻看出来。
+      // 截到 4000 字符——之前 300 太短，平台 body 常常含多个嵌套日期字段（如
+      // 小红书 blockKeys[].startDate / 巨量 dateRangeFilter），看不全就没法定位
+      // "为什么 startDate 替换了，服务器还是返回旧日期"。
       if (typeof submitInit.body === 'string') {
-        debug.push('submit req body: ' + submitInit.body.slice(0, 300));
+        debug.push('submit req body: ' + submitInit.body.slice(0, 4000));
       }
       const submitResp = await fetch(chain.submit.url, submitInit);
       debug.push('submit HTTP ' + submitResp.status);

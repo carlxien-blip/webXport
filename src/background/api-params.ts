@@ -558,7 +558,95 @@ export function applyValuesToChains(
     chain[target] = { ...req, url: url.toString() };
   }
 
+  // 3. 单天范围联动修复——平台前端常根据「选了几天」动态改一个 `timeUnit` /
+  //    `granularity` 字段（小红书千帆：多天 SUMMARY、单天 DAY）。录制时是多天，
+  //    body 里固化了 SUMMARY；AI 想拉单天数据时不联动改它，服务器会忽略
+  //    startDate/endDate 自己返 yesterday。这里做的事就一件：发现 begin==end
+  //    时，把 body 里所有"看着像粒度"的字段值从 SUMMARY/WEEK/MONTH 等切到 DAY。
+  if (isSingleDayRange(params, values)) {
+    for (let ci = 0; ci < out.length; ci++) {
+      const chain = out[ci];
+      if (!chain.submit?.bodyText) continue;
+      let body: unknown;
+      try { body = JSON.parse(chain.submit.bodyText); } catch { continue; }
+      const flipped: string[] = [];
+      shrinkGranularityInPlace(body, '', flipped);
+      if (flipped.length > 0) {
+        console.log(`[api-params] chain ${ci} single-day → flipped granularity:`, flipped.join('; '));
+        chain.submit = { ...chain.submit, bodyText: JSON.stringify(body) };
+      }
+    }
+  }
+
   return out;
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// 单天范围联动（granularity 字段自动收缩）
+// ─────────────────────────────────────────────────────────────────────
+
+/** 哪些 param.name 算「区间起点 / 终点」。case-insensitive 匹配。 */
+const BEGIN_NAME_PATTERNS = [/^begin(_date)?$/i, /^start(_date)?$/i, /^(date_)?from$/i, /^date_start$/i];
+const END_NAME_PATTERNS = [/^end(_date)?$/i, /^(date_)?to$/i, /^until$/i, /^date_end$/i];
+
+/** body 里哪些字段名算「时间粒度」字段。保守一点，只匹配明显语义。 */
+const GRANULARITY_KEY_PATTERNS = [
+  /^time[_-]?unit$/i,         // xhs 千帆 timeUnit
+  /^date[_-]?unit$/i,
+  /^stat[_-]?unit$/i,
+  /^aggregation[_-]?type$/i,
+  /^granularity$/i,
+  /^interval$/i,
+  /^time[_-]?range[_-]?type$/i,
+];
+
+/** 「比 DAY 更粗」的粒度值——单天范围下要被收缩。
+ *  大写 → 大写 DAY；小写 → 小写 day；其他原样不动。 */
+const SHRINK_TO_DAY: Record<string, string> = {
+  SUMMARY: 'DAY', summary: 'day',
+  TOTAL: 'DAY', total: 'day',
+  WEEK: 'DAY', week: 'day',
+  MONTH: 'DAY', month: 'day',
+  QUARTER: 'DAY', quarter: 'day',
+  YEAR: 'DAY', year: 'day',
+};
+
+function isSingleDayRange(params: ApiParam[], values: Record<string, string>): boolean {
+  let beginVal: string | undefined;
+  let endVal: string | undefined;
+  for (const p of params) {
+    const v = values[p.name];
+    if (v === undefined) continue;
+    if (BEGIN_NAME_PATTERNS.some(re => re.test(p.name))) beginVal = v;
+    else if (END_NAME_PATTERNS.some(re => re.test(p.name))) endVal = v;
+  }
+  return beginVal !== undefined && endVal !== undefined && beginVal === endVal;
+}
+
+function shrinkGranularityInPlace(node: unknown, path: string, flipped: string[]): void {
+  if (Array.isArray(node)) {
+    for (let i = 0; i < node.length; i++) {
+      shrinkGranularityInPlace(node[i], `${path}/${i}`, flipped);
+    }
+    return;
+  }
+  if (node && typeof node === 'object') {
+    const obj = node as Record<string, unknown>;
+    for (const k of Object.keys(obj)) {
+      const v = obj[k];
+      const childPath = `${path}/${encodePointerSegment(k)}`;
+      if (
+        typeof v === 'string' &&
+        GRANULARITY_KEY_PATTERNS.some(re => re.test(k)) &&
+        SHRINK_TO_DAY[v] !== undefined
+      ) {
+        obj[k] = SHRINK_TO_DAY[v];
+        flipped.push(`${childPath}: "${v}"→"${SHRINK_TO_DAY[v]}"`);
+        continue;
+      }
+      shrinkGranularityInPlace(v, childPath, flipped);
+    }
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────
