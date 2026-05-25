@@ -37,6 +37,8 @@ type View =
   | { kind: 'home' }
   | { kind: 'detail'; scriptId: string };
 
+const DISMISSED_MISSED_KEY = 'webxport.popup.dismissedMissed';
+
 export function App() {
   const [view, setView] = useState<View>({ kind: 'home' });
   const [scripts, setScripts] = useState<Script[]>([]);
@@ -45,7 +47,17 @@ export function App() {
   const [lastRunFlash, setLastRunFlash] = useState<{ scriptName: string; status: 'success' | 'failed' | 'aborted'; error?: string; files: number; at: number } | null>(null);
   const [swStartedAt, setSwStartedAt] = useState<number | null>(null);
   const [missedFires, setMissedFires] = useState<MissedFire[]>([]);
-  const [dismissedMissed, setDismissedMissed] = useState<Set<string>>(new Set());
+  // 持久化在 chrome.storage.local，popup 关掉再开「全部忽略」过的项不再弹。
+  // 老条目自然过期：missedFires 窗口只看过去 3 天，3 天前 dismiss 过的 key
+  // 也不会再出现在 missedFires，filter 时直接被忽略，不需要主动 GC。
+  const [dismissedMissed, _setDismissedMissed] = useState<Set<string>>(new Set());
+  const setDismissedMissed: typeof _setDismissedMissed = (updater) => {
+    _setDismissedMissed(prev => {
+      const next = typeof updater === 'function' ? (updater as (p: Set<string>) => Set<string>)(prev) : updater;
+      void chrome.storage.local.set({ [DISMISSED_MISSED_KEY]: Array.from(next) });
+      return next;
+    });
+  };
   const [mcpState, setMcpState] = useState<McpStateWire | null>(null);
   const [license, setLicense] = useState<LicenseStatusWire | null>(null);
   const [auth, setAuth] = useState<AuthWire | null>(null);
@@ -126,6 +138,16 @@ export function App() {
     const t = setTimeout(() => setLastRunFlash(null), 10_000);
     return () => clearTimeout(t);
   }, [lastRunFlash]);
+
+  // 启动时把上次 dismiss 过的 missedFire keys 从 storage 读回来
+  useEffect(() => {
+    chrome.storage.local.get(DISMISSED_MISSED_KEY).then(stored => {
+      const arr = stored[DISMISSED_MISSED_KEY];
+      if (Array.isArray(arr)) {
+        _setDismissedMissed(new Set(arr.filter(k => typeof k === 'string')));
+      }
+    }).catch(() => { /* ignore */ });
+  }, []);
 
   useEffect(() => {
     void refreshHot();
