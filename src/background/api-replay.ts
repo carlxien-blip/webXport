@@ -386,7 +386,15 @@ function inTabReplay(
       }
       debug.push('submit HTTP ' + submitStatus);
       if (submitStatus < 200 || submitStatus >= 300) return { error: 'submit HTTP ' + submitStatus, debug };
-      const submitData = JSON.parse(submitText);
+      // 服务器 200 但 body 不是 JSON（比如 CDN 拦截 / 鉴权过期返回 HTML 错误页）
+      // → 不要让 chain crash，明确报错让上层走诊断 / fallback。
+      let submitData: unknown;
+      try {
+        submitData = JSON.parse(submitText);
+      } catch {
+        debug.push('submit response not JSON (first 200 chars): ' + submitText.slice(0, 200));
+        return { error: 'submit HTTP 200 but response is not JSON (likely HTML error page or anti-bot challenge)', debug };
+      }
       debug.push('submit body: ' + JSON.stringify(submitData).slice(0, 200));
 
       // 2. Try direct URL extraction from submit response (生意参谋 / pdd 推广:
