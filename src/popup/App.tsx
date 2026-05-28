@@ -222,6 +222,8 @@ export function App() {
         <LastRunFlash flash={lastRunFlash} onDismiss={() => setLastRunFlash(null)} />
       )}
 
+      <McpVersionMismatchBanner mcpState={mcpState} />
+
       <ScheduleHealthBanner
         missed={missedFires.filter(m => !dismissedMissed.has(missedKey(m)))}
         onDismissOne={(m) => setDismissedMissed(prev => new Set(prev).add(missedKey(m)))}
@@ -1069,6 +1071,32 @@ function ScriptRow({
         </div>
       )}
     </button>
+  );
+}
+
+function McpVersionMismatchBanner({ mcpState }: { mcpState: McpStateWire | null }) {
+  if (!mcpState?.connected || !mcpState.serverVersions?.length) return null;
+  const extVer = chrome.runtime.getManifest().version;
+  // 取 major.minor 对比就够——patch 差异（0.3.0 vs 0.3.1）不算 breaking
+  const majorMinor = (v: string) => v.split('.').slice(0, 2).join('.');
+  const extMM = majorMinor(extVer);
+  const mismatched = mcpState.serverVersions.filter(v => majorMinor(v) !== extMM);
+  if (mismatched.length === 0) return null;
+  return (
+    <div className="border border-amber-300 bg-amber-50 rounded-md p-2 text-xs leading-relaxed">
+      <div className="font-medium text-amber-900 mb-1">⚠️ MCP server 版本可能跟扩展不匹配</div>
+      <div className="text-amber-800">
+        扩展 v{extVer}，MCP server v{mismatched.join(' / ')}。
+        某些新功能（dateMode / 单天联动等）可能不生效。
+        在终端跑：
+      </div>
+      <code className="block mt-1 px-2 py-1 bg-amber-100 rounded text-amber-900 font-mono text-[11px]">
+        npm update -g @webxport/mcp
+      </code>
+      <div className="text-amber-700 text-[10px] mt-1">
+        然后重启你的 AI 客户端（Claude Code / Cursor 等）。
+      </div>
+    </div>
   );
 }
 

@@ -57,6 +57,9 @@ export interface McpStateWire {
   connectionCount: number;
   /** 第一次有 AI agent 真的调过本扩展的时间——onboarding step 3→4 解锁条件 */
   firstCallAt: number | null;
+  /** 所有连进来的 mcp-server 报上的 version 列表（去重）。popup 跟扩展版本
+   *  对比，错位时提示用户 `npm update -g @webxport/mcp`。 */
+  serverVersions: string[];
 }
 
 export type RunPhase = 'replay' | 'draining';

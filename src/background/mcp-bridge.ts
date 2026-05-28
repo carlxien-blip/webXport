@@ -23,6 +23,8 @@ interface PoolEntry {
   port: number;
   /** setInterval 句柄——连接关闭时清掉，避免泄漏 timer */
   heartbeatTimer: ReturnType<typeof setInterval>;
+  /** server-hello 报上来的 mcp-server 版本——popup 用来跟扩展版本对比检测错位 */
+  serverVersion?: string;
 }
 
 const pool: Map<number, PoolEntry> = new Map();
@@ -43,14 +45,21 @@ export async function getMcpState(): Promise<{
   connected: boolean;
   connectionCount: number;
   firstCallAt: number | null;
+  serverVersions: string[];
 }> {
   prunePool();
-  const openCount = Array.from(pool.values()).filter(e => e.ws.readyState === WebSocket.OPEN).length;
+  const openEntries = Array.from(pool.values()).filter(e => e.ws.readyState === WebSocket.OPEN);
+  const openCount = openEntries.length;
+  // 收集所有连接的 server 版本，去重；popup 拿去跟扩展自己版本对比
+  const serverVersions = Array.from(new Set(
+    openEntries.map(e => e.serverVersion).filter((v): v is string => !!v)
+  ));
   const stored = await chrome.storage.local.get(FIRST_CALL_KEY);
   return {
     connected: openCount > 0,
     connectionCount: openCount,
     firstCallAt: (stored[FIRST_CALL_KEY] as number | undefined) ?? null,
+    serverVersions,
   };
 }
 
@@ -148,8 +157,9 @@ function tryConnect(port: number): Promise<boolean> {
                 try { ws.send(JSON.stringify({ type: 'ping' })); } catch {}
               }
             }, HEARTBEAT_INTERVAL_MS);
-            pool.set(port, { ws, port, heartbeatTimer });
-            console.log('[webxport mcp] connected on port', port);
+            const serverVersion = typeof msg.version === 'string' ? msg.version : undefined;
+            pool.set(port, { ws, port, heartbeatTimer, serverVersion });
+            console.log('[webxport mcp] connected on port', port, 'server v' + (serverVersion ?? '?'));
             // 报上 Profile 身份——多 Profile MCP 架构需要服务端区分各路连接
             void sendClientHello(ws);
             settle(true);
