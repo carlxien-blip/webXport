@@ -531,6 +531,14 @@ function OnboardingCard({
           <div className="text-blue-700 text-[11px]">
             AI 应该返回脚本列表。下一步会自动解锁。
           </div>
+          <a
+            href={`${URLS.site}/ai-guide`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-blue-700 text-[11px] underline hover:text-blue-900 inline-flex items-center gap-1"
+          >
+            AI 用得不对？复制一段「使用守则」给它 →
+          </a>
         </>
       )}
 
