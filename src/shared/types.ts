@@ -55,6 +55,12 @@ export interface RunResult {
   error?: string;
   failedAtStep?: number;
   downloadedFiles: string[];
+  /** 这次跑用的哪种重放路径——直接决定「AI 传日期能不能起作用」：
+   *  - 'api': 走 API replay，参数化日期生效（AI 传什么日期 server 返什么日期）
+   *  - 'click': 走 click replay（直接 / API 失败 fallback 都算），日期固定为录制时选的范围
+   *  - 'click_fallback': API replay 失败回退到 click 成了——参数化日期实际上没生效
+   *  v0.3 引入；老 run 没这个字段，前端 / MCP 当 undefined 处理。 */
+  mode?: 'api' | 'click' | 'click_fallback';
 }
 
 // v0.2: API chain capture/replay types.

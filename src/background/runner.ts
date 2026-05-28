@@ -176,6 +176,7 @@ export async function runScript(
       result = await runApiReplay(script, startedAt, userParams);
       console.log('[webxport] API replay done:', result.status, result.error ?? '', 'files:', result.downloadedFiles.length);
       if (result.status === 'success') {
+        result = { ...result, mode: 'api' };
         await recordRunResult(script.id, result);
         reportSuccessfulRun(script.targetUrl).catch(() => { /* never throw from telemetry */ });
         return result;
@@ -188,10 +189,15 @@ export async function runScript(
         console.log('[webxport] API replay failed → fallback to click replay');
         const apiError = result.error;
         result = await doRun(script, startedAt);
+        // 标记 mode = click_fallback——前端 / MCP 据此判定 AI 传日期实际没生效
+        result = { ...result, mode: 'click_fallback' };
         // click 也失败 → 报 API replay 的诊断（更具体），把 click 错误附在后面
         if (result.status !== 'success' && apiError) {
           result = { ...result, error: `API replay: ${apiError}; click fallback: ${result.error ?? '(无详情)'}` };
         }
+      } else {
+        // 没能 fallback，整次 run 视为 API 模式失败
+        result = { ...result, mode: 'api' };
       }
       await recordRunResult(script.id, result);
       if (result.status === 'success') {
@@ -204,6 +210,7 @@ export async function runScript(
 
     // Legacy click replay for scripts recorded before v0.2 (no apiChains).
     result = await doRun(script, startedAt);
+    result = { ...result, mode: 'click' };
     console.log('[webxport] runScript done:', result.status, result.error ?? '', 'files:', result.downloadedFiles.length);
     await recordRunResult(script.id, result);
     if (result.status === 'success') {

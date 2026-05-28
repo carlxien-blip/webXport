@@ -3,6 +3,7 @@ import type { Script, RunResult, ApiChain, ApiParam, CapturedRequest, Step, Sele
 import { diagnoseScript } from './diagnose';
 import { detectMissedFires, formatExpectedTime, explainReason, type MissedFire } from '../shared/schedule-health';
 import { computeHealth, suggestFix, type ScriptHealth } from '../shared/script-health';
+import { computeDateMode, dateModeLabel } from '../shared/date-mode';
 import type { McpStateWire } from '../shared/messages';
 import type { RunState, LicenseStatusWire, SettingsWire, AuthWire, UpdateStateWire, SyncStateWire, ProfileWire } from '../shared/messages';
 import {
@@ -1051,6 +1052,7 @@ function ScriptRow({
         <span className="truncate">
           {script.steps.length} 步 · {hostnameOf(script.targetUrl)}
         </span>
+        <DateModeBadge script={script} />
       </div>
       {script.runs[0] && <LastRunBadge run={script.runs[0]} />}
       {health.level === 'red' && health.lastFailureKind && (
@@ -1059,6 +1061,23 @@ function ScriptRow({
         </div>
       )}
     </button>
+  );
+}
+
+function DateModeBadge({ script }: { script: Script }) {
+  const mode = computeDateMode(script);
+  const { text, tooltip, color } = dateModeLabel(mode);
+  const cls =
+    color === 'green' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' :
+    color === 'amber' ? 'bg-amber-50 text-amber-700 border-amber-200' :
+    'bg-neutral-50 text-neutral-500 border-neutral-200';
+  return (
+    <span
+      title={tooltip}
+      className={`px-1.5 py-0.5 rounded text-[10px] border whitespace-nowrap ${cls} flex-shrink-0`}
+    >
+      📅 {text}
+    </span>
   );
 }
 

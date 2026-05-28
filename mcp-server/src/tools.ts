@@ -8,7 +8,7 @@ export const TOOLS = [
   {
     name: 'list_scripts',
     description:
-      'List all webxport scripts the user has recorded. Each script entry includes name, targetUrl, schedule (HH:mm or empty), archive folder, step count, the latest run summary if any, and `params` — the list of date parameters that script accepts (pass these via run_script). Each param has { name, type, default, sample }: name is what you pass; default is the rolling expression ("yesterday") used when not specified; sample is what was captured at recording time.',
+      'List all webxport scripts the user has recorded. Each script entry includes name, targetUrl, schedule (HH:mm or empty), archive folder, step count, the latest run summary if any, `params` (date parameters the script accepts), and `dateMode`.\n\n**`dateMode` is critical** — it tells you whether passing date params to run_script actually changes which day\'s data is returned:\n  - `"flexible"` → API replay works, passing begin_date/end_date will fetch that specific date range\n  - `"fixed"` → script can only return data for the date range that was selected when recording. Passing params has no effect. (Common on anti-bot-heavy platforms like Alimama/Tmall.)\n  - `"unknown"` → never run successfully; run it once with default params first to auto-detect\n\nWhen the user asks for a specific date and the script is `"fixed"`, **tell them up front** the script will return whatever date was recorded, not their requested date. Suggest they re-record with the dates they want, or use a different script.\n\nEach param has { name, type, default, sample }: name is what you pass to run_script; default is the rolling expression ("yesterday") used when not specified; sample is what was captured at recording time.',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -149,6 +149,24 @@ interface RawRun {
   error?: string;
   failedAtStep?: number;
   downloadedFiles: string[];
+  /** v0.3+: 这次跑用的重放模式——AI 据此判断「传日期是否真的起作用」 */
+  mode?: 'api' | 'click' | 'click_fallback';
+}
+
+/** 「这条脚本能不能调日期」推导。AI 看了这个就知道传 begin_date/end_date
+ *  有没有用。逻辑：最近 5 次内有 mode='api' 的 success → flexible；否则 fixed。
+ *  没 apiParams = 没识别出日期 → fixed。没跑过 = unknown。
+ *  跟扩展端 src/shared/date-mode.ts 是镜像实现（mcp-server 独立包，不能 import）。 */
+function computeDateModeForMcp(s: RawScript): 'flexible' | 'fixed' | 'unknown' {
+  if (!s.apiParams || s.apiParams.length === 0) return 'fixed';
+  const runs = s.runs ?? [];
+  if (runs.length === 0) return 'unknown';
+  const recentSuccesses = runs.slice(0, 5).filter(r => r.status === 'success');
+  if (recentSuccesses.length === 0) return 'unknown';
+  const last = recentSuccesses[0];
+  if (last.mode === 'api') return 'flexible';
+  if (last.mode === 'click' || last.mode === 'click_fallback') return 'fixed';
+  return 'unknown';
 }
 
 interface LogEntry {
@@ -174,6 +192,7 @@ function summarizeRun(run: RawRun) {
 }
 
 function summarizeScript(s: RawScript) {
+  const dateMode = computeDateModeForMcp(s);
   return {
     name: s.name,
     targetUrl: s.targetUrl,
@@ -186,6 +205,11 @@ function summarizeScript(s: RawScript) {
       default: p.default,
       sample: p.sample,
     })),
+    /** 关键字段——告诉 AI 传 begin/end_date 实际能不能起作用。
+     *  'flexible' → 传任意日期都会拿到对应数据（API replay 跑通）
+     *  'fixed'    → 传参数没用，永远拿录制时选的日期范围（只能 click replay）
+     *  'unknown'  → 还没跑过，先 run_script 一次自动判定 */
+    dateMode,
     latestRun: s.runs[0] ? summarizeRun(s.runs[0]) : null,
     // 多 Profile 用户区分同名脚本用：店1 / 店2 / 跨境账号 等
     profile: s.ownerProfileLabel ?? null,
