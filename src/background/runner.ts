@@ -175,6 +175,24 @@ export async function runScript(
     if (script.apiChains && script.apiChains.length > 0 && !allBlobFinals && apiReplayEnabled) {
       result = await runApiReplay(script, startedAt, userParams);
       console.log('[webxport] API replay done:', result.status, result.error ?? '', 'files:', result.downloadedFiles.length);
+      if (result.status === 'success') {
+        await recordRunResult(script.id, result);
+        reportSuccessfulRun(script.targetUrl).catch(() => { /* never throw from telemetry */ });
+        return result;
+      }
+      // API replay 失败——能 fallback 到 click replay 吗？平台反爬硬（alimama
+      // 这种）或 chain 检测过时时，click replay 通常还能跑通。条件：
+      //   - script 有 steps（录制时的点击序列），不然 doRun 跑不起来
+      //   - 失败原因不是用户主动 abort
+      if (script.steps && script.steps.length > 0 && result.status !== 'aborted') {
+        console.log('[webxport] API replay failed → fallback to click replay');
+        const apiError = result.error;
+        result = await doRun(script, startedAt);
+        // click 也失败 → 报 API replay 的诊断（更具体），把 click 错误附在后面
+        if (result.status !== 'success' && apiError) {
+          result = { ...result, error: `API replay: ${apiError}; click fallback: ${result.error ?? '(无详情)'}` };
+        }
+      }
       await recordRunResult(script.id, result);
       if (result.status === 'success') {
         reportSuccessfulRun(script.targetUrl).catch(() => { /* never throw from telemetry */ });
