@@ -33,7 +33,12 @@ export type LicenseStatus =
   | { kind: 'expired'; expiredAt: number | null }
   | { kind: 'invalid'; reason: string };
 
-export async function getLicenseStatus(): Promise<LicenseStatus> {
+/**
+ * @param opts.forceFresh 跳过 6h 缓存直接打服务器。
+ *   用在 popup 锁屏状态（试用过期 / unactivated）——用户刚付完款需要立即看到解锁，
+ *   不能等 6h 缓存过期。Default false（其他路径继续享受缓存）。
+ */
+export async function getLicenseStatus(opts?: { forceFresh?: boolean }): Promise<LicenseStatus> {
   const auth = await getAuth();
   if (!auth) return { kind: 'unactivated' };
 
@@ -41,7 +46,7 @@ export async function getLicenseStatus(): Promise<LicenseStatus> {
   const now = Date.now();
   const cacheAge = cache ? now - cache.lastVerifiedAt : Infinity;
 
-  if (cacheAge > REVERIFY_MS) {
+  if (opts?.forceFresh || cacheAge > REVERIFY_MS) {
     const fresh = await fetchLicense(auth.token);
     if (fresh.kind === 'ok') {
       await writeCache({ lastVerifiedAt: now, lastAttemptAt: now, active: fresh.active });

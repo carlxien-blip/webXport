@@ -5,7 +5,7 @@
 // 没有 Chrome Web Store 的自动更新，这是退而求其次的方案：用户至少
 // 知道有新版，知道去哪下。
 
-import { URLS } from '../shared/api-base';
+import { URLS, ALLOWED_DOWNLOAD_URL } from '../shared/api-base';
 
 const VERSION_URL = URLS.versionJson;
 const STATE_KEY = 'webxport.update.state';
@@ -54,6 +54,9 @@ export async function runCheck(): Promise<UpdateState> {
     const res = await fetch(VERSION_URL, { cache: 'no-cache' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = (await res.json()) as RemoteVersion;
+    if (data.downloadUrl && !ALLOWED_DOWNLOAD_URL.test(data.downloadUrl)) {
+      throw new Error(`downloadUrl rejected by allowlist: ${data.downloadUrl}`);
+    }
     const hasUpdate = semverGt(data.latest, current);
     const latestEntry = data.changelog.find((c) => c.version === data.latest);
     const state: UpdateState = {

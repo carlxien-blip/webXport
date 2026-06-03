@@ -8,12 +8,15 @@
 
 import type { ApiChain, RunResult, Script } from '../shared/types';
 import { getRecentLogs } from './log-buffer';
+import { getAuth } from './auth';
 
 import { API_BASE } from '../shared/api-base';
 const SETTINGS_KEY = 'webxport.settings';
 const REPORTED_DOMAINS_KEY = 'webxport.reportedDomains';
 const FAILURE_THROTTLE_KEY = 'webxport.failureThrottle';
 const FAILURE_THROTTLE_MS = 60 * 60 * 1000; // 1 hour: don't spam same script+error
+const SUCCESS_RESOLVE_KEY = 'webxport.successResolveThrottle';
+const SUCCESS_RESOLVE_THROTTLE_MS = 24 * 60 * 60 * 1000; // 24h per (domain, version)
 const EXTENSION_VERSION = chrome.runtime.getManifest().version;
 
 interface Settings {
@@ -144,13 +147,84 @@ export async function reportFailedRun(
     })),
   };
 
+  // Attach Bearer token if logged in — server uses it to attribute the report
+  // to a user (匿名上报仍兼容；token 校验失败也只是降级为匿名)。
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  try {
+    const auth = await getAuth();
+    if (auth?.token) headers['Authorization'] = `Bearer ${auth.token}`;
+  } catch {
+    // ignore — anonymous report is the fallback
+  }
+
   fetch(`${API_BASE}/api/diagnostics/report`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify(payload),
   }).catch(() => {
     // Silent failure — diagnostics report should never block runs.
   });
+}
+
+/** Fire after a successful run. Lets the server auto-resolve this user's
+ *  老版本报错（同人同域名，extension_version < 本次成功版本）。Best-effort；
+ *  未登录 / 关闭 reportFailures / 24h 内同 (domain,version) 已 ping → 跳过。
+ *
+ *  抑制策略选 (domain, version) 而不是 script.id，因为我们要的语义是
+ *  「这个用户在这个版本上能跑通这个平台」——多脚本同平台合并一条就够了。 */
+export async function reportSuccessRunForResolution(targetUrl: string): Promise<void> {
+  const settings = await readSettings();
+  // reportFailures 这个开关既覆盖失败上报也覆盖成功 ping——同一类 telemetry，
+  // 单一旋钮符合用户预期：用户关掉就是「啥也别往 webxport.cn 传」。
+  if (!settings.reportFailures) return;
+
+  let domain: string;
+  try {
+    domain = new URL(targetUrl).hostname.toLowerCase();
+  } catch {
+    return;
+  }
+  if (!domain) return;
+
+  const auth = await getAuth();
+  if (!auth?.token) return; // 匿名 ping 服务器会 401，省一次往返
+
+  const throttleKey = `${domain}::${EXTENSION_VERSION}`;
+  const now = Date.now();
+  const throttle = await readSuccessResolveThrottle();
+  if (throttle[throttleKey] && now - throttle[throttleKey] < SUCCESS_RESOLVE_THROTTLE_MS) return;
+  // 在 fetch 之前先写 throttle——故意的。两难取其轻：
+  //   A) 写在前面：网络瞬断丢掉这次 ping → 下次跑（次日及之后）会重试。
+  //   B) 写在后面：popup/SW 在 fetch 在飞时被 Chrome 关掉 → 永远不写 → 用户
+  //      每次跑都重发，server 端 UPDATE 也都是 no-op。
+  // 我们的场景里 (A) 的成本（多等一天 auto-resolve）远小于 (B) 的成本
+  // （持续刷服务器 + 日志噪声）。Service worker 寿命短，(B) 比想象的常见。
+  throttle[throttleKey] = now;
+  // 清掉超过 7 天的旧条目，防止 chrome.storage.local 慢慢膨胀
+  for (const [k, ts] of Object.entries(throttle)) {
+    if (now - ts > 7 * 24 * 60 * 60 * 1000) delete throttle[k];
+  }
+  await writeSuccessResolveThrottle(throttle);
+
+  fetch(`${API_BASE}/api/diagnostics/success`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${auth.token}`,
+    },
+    body: JSON.stringify({ domain, extensionVersion: EXTENSION_VERSION }),
+  }).catch(() => {
+    // Silent — telemetry never blocks runs
+  });
+}
+
+async function readSuccessResolveThrottle(): Promise<Record<string, number>> {
+  const out = await chrome.storage.local.get(SUCCESS_RESOLVE_KEY);
+  return (out[SUCCESS_RESOLVE_KEY] as Record<string, number> | undefined) ?? {};
+}
+
+async function writeSuccessResolveThrottle(t: Record<string, number>): Promise<void> {
+  await chrome.storage.local.set({ [SUCCESS_RESOLVE_KEY]: t });
 }
 
 interface SanitizedReq {

@@ -81,8 +81,8 @@ export async function getActiveTabId(): Promise<number | null> {
   return tabs[0]?.id ?? null;
 }
 
-export async function getLicense(): Promise<LicenseStatusWire> {
-  const r = await send<Extract<BackgroundToPopup, { type: 'license/result' }>>({ type: 'license/get' });
+export async function getLicense(opts?: { forceFresh?: boolean }): Promise<LicenseStatusWire> {
+  const r = await send<Extract<BackgroundToPopup, { type: 'license/result' }>>({ type: 'license/get', forceFresh: opts?.forceFresh });
   return r.status;
 }
 

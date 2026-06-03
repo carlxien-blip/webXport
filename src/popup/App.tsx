@@ -32,7 +32,17 @@ import {
   getMcpState,
   type RecordingState,
 } from './api';
-import { URLS } from '../shared/api-base';
+import { URLS, ALLOWED_DOWNLOAD_URL } from '../shared/api-base';
+import { getOrCreateDeviceId } from '../background/device-id';
+
+/** 打开 webxport.cn/extension-login，把 ext_id 和 device_id 都带过去。
+ *  device_id 是浏览器装机后第一次打开 popup 时生成的稳定随机串——后端用它精确
+ *  数「真实设备数」，避免 popup 反复点登录刷出一堆 token 行。 */
+async function openLoginPage(): Promise<void> {
+  const deviceId = await getOrCreateDeviceId();
+  const url = `${URLS.login}?ext_id=${chrome.runtime.id}&device_id=${encodeURIComponent(deviceId)}`;
+  chrome.tabs.create({ url });
+}
 
 type View =
   | { kind: 'home' }
@@ -67,6 +77,20 @@ export function App() {
   const [settings, setSettingsState] = useState<SettingsWire | null>(null);
   const [profile, setProfile] = useState<ProfileWire | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  // v0.3.2: 加载超时——首次 license 拉取 > 5s 没结果时显示重试按钮，
+  // 避免网络挂导致 popup 永远卡在「加载中...」。`retryNonce` 每次重试 +1，
+  // 触发计时器重启；`stalled` true 时显示错误墙 + 重试按钮。
+  const [stalled, setStalled] = useState(false);
+  const [retryNonce, setRetryNonce] = useState(0);
+  useEffect(() => {
+    setStalled(false);
+    const t = setTimeout(() => setStalled(true), 5000);
+    return () => clearTimeout(t);
+  }, [retryNonce]);
+  useEffect(() => {
+    if (license !== null) setStalled(false);
+  }, [license]);
 
   // setInterval mount 时只捕获一次闭包——state 全是初始值。用 ref 持续指向最新值，
   // 让 setInterval 跑的回调能读到真正最新的 run。
@@ -153,12 +177,97 @@ export function App() {
   useEffect(() => {
     void refreshHot();
     void refreshWarm();
+    // 每次打开 popup 都跳缓存拉一次最新 license——确保管理员手动开通后用户重开 popup
+    // 立刻看到「终身」，不必等 6h 缓存自然过期。一次额外 fetch，没有定时开销。
+    void getLicense({ forceFresh: true }).then(setLicense).catch(() => { /* ignore */ });
     const hot = setInterval(refreshHot, 1500);
     const warm = setInterval(refreshWarm, 5000);
     void checkUpdate().then((u) => setUpdate(u)).catch(() => {});
     void flushSync().then((sy) => setSync(sy)).catch(() => {});
     return () => { clearInterval(hot); clearInterval(warm); };
   }, []);
+
+  // v0.3.2: 锁屏状态下加速 license 重验（每 15s 强制跳缓存打服务器）——
+  // 让用户付完款后 15s 内自动解锁，不必等 6h 缓存过期再开 popup。
+  // license=active 时不跑（避免对正常用户每 15s 多打一次服务器）。
+  useEffect(() => {
+    if (!license || license.kind === 'active') return;
+    const tick = async () => {
+      try {
+        const fresh = await getLicense({ forceFresh: true });
+        setLicense(fresh);
+      } catch {
+        // 网络挂，下次 tick 再试——别打扰 UI
+      }
+    };
+    const interval = setInterval(tick, 15_000);
+    return () => clearInterval(interval);
+  }, [license?.kind]);
+
+  // ─── v0.3.2 license wall ───
+  // 不登录 / 试用过期 / 验证失败 → 锁掉整个 popup，只剩对应行动按钮。
+  // 「免费版」概念在 v0.3.2 取消了——所有用户必须登录 + 7 天试用 / ¥49.9 早鸟买断（前 200 人）。
+  if (license === null) {
+    if (stalled) {
+      return (
+        <div className="p-3 flex flex-col gap-3">
+          <Header />
+          <NetworkErrorWall
+            onRetry={() => {
+              void refreshWarm();
+              setRetryNonce(n => n + 1);
+            }}
+          />
+        </div>
+      );
+    }
+    return (
+      <div className="p-3 flex flex-col gap-3">
+        <Header />
+        <div className="text-xs text-neutral-400 text-center py-12">加载中...</div>
+      </div>
+    );
+  }
+  if (!auth || license.kind === 'unactivated') {
+    return (
+      <div className="p-3 flex flex-col gap-3">
+        <Header />
+        <LoginWall
+          onLogin={() => {
+            void openLoginPage();
+          }}
+        />
+      </div>
+    );
+  }
+  if (license.kind === 'expired') {
+    return (
+      <div className="p-3 flex flex-col gap-3">
+        <Header />
+        <TrialExpiredWall
+          email={auth.email}
+          onPurchase={() => chrome.tabs.create({ url: URLS.purchase })}
+          onLogout={async () => {
+            await logout();
+            await refresh();
+          }}
+        />
+      </div>
+    );
+  }
+  if (license.kind === 'invalid') {
+    return (
+      <div className="p-3 flex flex-col gap-3">
+        <Header />
+        <InvalidLicenseWall
+          reason={license.reason}
+          onRelogin={() => {
+            void openLoginPage();
+          }}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="p-3 flex flex-col gap-3">
@@ -175,7 +284,7 @@ export function App() {
         auth={auth}
         license={license}
         onLogin={() => {
-          chrome.tabs.create({ url: `${URLS.login}?ext_id=${chrome.runtime.id}` });
+          void openLoginPage();
         }}
         onLogout={async () => {
           const pending = (sync?.dirtyScriptIds.length ?? 0) + (sync?.pendingDeleteIds.length ?? 0);
@@ -197,6 +306,8 @@ export function App() {
         onRename={async (label) => {
           const updated = await setProfileLabel(label);
           setProfile(updated);
+          // 起名 / 取消名会重盖脚本归属，刷新列表反映新的 owner 标签
+          await refresh();
         }}
       />
       <SettingsBar
@@ -290,10 +401,10 @@ export function App() {
               // 不对（每店一个 Profile 是设计前提）。不强拦——有人就是想跨 Profile
               // 跑相同 UI 的脚本——但默认拦一下避免拉错店数据。
               const target = scripts.find((s) => s.id === id);
-              if (target?.ownerProfileId && profile && target.ownerProfileId !== profile.id) {
+              if (target?.ownerProfileId && profile?.id && target.ownerProfileId !== profile.id) {
                 const ok = confirm(
-                  `这个脚本是在「${target.ownerProfileLabel ?? '别的 Profile'}」录的，\n` +
-                  `当前 Profile 是「${profile.label}」。\n\n` +
+                  `这个脚本是在「${target.ownerProfileLabel ?? '别的店'}」录的，\n` +
+                  `当前店铺是「${profile.label}」。\n\n` +
                   `cookie / 登录店铺很可能不一样，跑出来可能是错的店或者直接失败。\n\n` +
                   `还是要跑吗？`
                 );
@@ -379,14 +490,14 @@ function AccountBar({
               )}
               {license?.kind === 'expired' && (
                 <div className="flex flex-col gap-1">
-                  <div className="text-red-600">会员已到期 — AI 调用功能已停</div>
+                  <div className="text-red-600">会员已到期</div>
                   <a
-                    href={URLS.upgrade}
+                    href={URLS.purchase}
                     target="_blank"
                     rel="noreferrer"
                     className="px-2 py-1 rounded bg-red-600 text-white text-center hover:bg-red-700"
                   >
-                    联系作者升级（¥30/月）
+                    ¥49.9 终身买断
                   </a>
                 </div>
               )}
@@ -428,23 +539,60 @@ function ProfileBar({
   onRename: (label: string) => Promise<void>;
 }) {
   if (!profile) return null;
+  // 未起名 = 单店默认态：脚本无归属、所有 Chrome 可见。只有同平台运营多个店、
+  // 每店一个 Chrome 时才需要起店名做隔离。
+  if (!profile.label) {
+    return (
+      <div className="flex items-center justify-between text-xs text-neutral-400 -mt-1">
+        <span title="只有同平台运营多个店、每店一个 Chrome 时才需要。单店用户无需设置——脚本对你的 AI 全部可见。">
+          🏪 多店隔离：未设置（单店无需管）
+        </span>
+        <button
+          onClick={async () => {
+            const next = prompt(
+              '如果这个 Chrome 用来运营某个店，给它起个店名（比如「店2 小红书」），本店录的脚本会跟别的店隔离。\n单店用户留空即可：',
+              ''
+            );
+            if (next == null) return;
+            const trimmed = next.trim();
+            if (!trimmed) return;
+            await onRename(trimmed);
+          }}
+          className="text-blue-600 hover:underline"
+        >
+          设置店名
+        </button>
+      </div>
+    );
+  }
   return (
     <div className="flex items-center justify-between text-xs text-neutral-600 -mt-1">
       <span>
-        📍 当前 Profile：<span className="font-medium text-neutral-800">{profile.label}</span>
+        🏪 当前店铺：<span className="font-medium text-neutral-800">{profile.label}</span>
       </span>
-      <button
-        onClick={async () => {
-          const next = prompt('给这个 Chrome Profile 起个名字（比如「店2 小红书」）：', profile.label);
-          if (next == null) return;
-          const trimmed = next.trim();
-          if (!trimmed || trimmed === profile.label) return;
-          await onRename(trimmed);
-        }}
-        className="text-blue-600 hover:underline"
-      >
-        改名
-      </button>
+      <div className="flex items-center gap-2">
+        <button
+          onClick={async () => {
+            const next = prompt('改店名：', profile.label);
+            if (next == null) return;
+            const trimmed = next.trim();
+            if (!trimmed || trimmed === profile.label) return;
+            await onRename(trimmed);
+          }}
+          className="text-blue-600 hover:underline"
+        >
+          改名
+        </button>
+        <button
+          onClick={async () => {
+            if (!confirm(`取消店名「${profile.label}」？本店脚本会变回「无归属」，对所有 Chrome 可见。`)) return;
+            await onRename('');
+          }}
+          className="text-neutral-400 hover:underline"
+        >
+          取消
+        </button>
+      </div>
     </div>
   );
 }
@@ -549,7 +697,7 @@ function OnboardingCard({
           <div className="text-emerald-700 font-medium">✓ 你的 Chrome 现在是 AI 的工具箱了</div>
           <div className="text-blue-800 leading-relaxed text-[11px]">
             随便跟 AI 说"用 webxport 拉昨天的小红书数据"——它会自己调你录的脚本。
-            14 天免费试用之后 ¥30/月。问题反馈：webxport.cn
+            7 天免费试用之后 ¥49.9 一次买断终身使用（早鸟限前 200 人）。问题反馈：webxport.cn
           </div>
           <button
             onClick={dismiss}
@@ -652,24 +800,107 @@ function SyncBanner({ state }: { state: SyncStateWire | null }) {
 }
 
 function UpdateBanner({ state }: { state: UpdateStateWire | null }) {
+  const [phase, setPhase] = useState<'idle' | 'downloading' | 'done' | 'error'>('idle');
+  const [error, setError] = useState('');
+  const mounted = useRef(true);
+  useEffect(() => {
+    return () => { mounted.current = false; };
+  }, []);
+
   if (!state || !state.hasUpdate || !state.downloadUrl) return null;
+  const { downloadUrl: url, latest, current, notes } = state;
+
+  async function handleDownload() {
+    setPhase('downloading');
+    setError('');
+    try {
+      // Defense-in-depth：update-check 已挡一次，popup 再挡一次。
+      // 任何一层先被绕过都拦得住。
+      if (!ALLOWED_DOWNLOAD_URL.test(url)) {
+        throw new Error('下载链接不合法，请到 webxport.cn 手动下载');
+      }
+      const filename = url.split('/').pop() || `webxport-${latest}.zip`;
+      const id = await new Promise<number>((resolve, reject) => {
+        chrome.downloads.download({ url, filename, saveAs: false }, (dlId) => {
+          const err = chrome.runtime.lastError;
+          if (err || dlId === undefined) {
+            reject(new Error(err?.message || '下载失败'));
+          } else {
+            resolve(dlId);
+          }
+        });
+      });
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          chrome.downloads.onChanged.removeListener(listener);
+          reject(new Error('下载超时'));
+        }, 30_000);
+        const listener = (delta: chrome.downloads.DownloadDelta) => {
+          if (delta.id !== id) return;
+          const next = delta.state?.current;
+          if (next === 'complete') {
+            clearTimeout(timer);
+            chrome.downloads.onChanged.removeListener(listener);
+            resolve();
+          } else if (next === 'interrupted') {
+            clearTimeout(timer);
+            chrome.downloads.onChanged.removeListener(listener);
+            reject(new Error('下载中断'));
+          }
+        };
+        chrome.downloads.onChanged.addListener(listener);
+      });
+      chrome.downloads.show(id);
+      if (!mounted.current) return;
+      setPhase('done');
+    } catch (e) {
+      if (!mounted.current) return;
+      setError((e as Error).message);
+      setPhase('error');
+    }
+  }
+
   return (
     <div className="rounded border border-blue-200 bg-blue-50 text-blue-800 text-xs px-2 py-2 flex flex-col gap-1">
       <div className="flex items-center gap-2">
         <span className="font-semibold">新版本可用</span>
-        <span className="font-mono text-blue-600">{state.current} → {state.latest}</span>
-        <a
-          href={state.downloadUrl}
-          target="_blank"
-          rel="noreferrer"
-          className="ml-auto px-2 py-0.5 rounded bg-blue-600 text-white hover:bg-blue-700"
-        >
-          下载更新
-        </a>
+        <span className="font-mono text-blue-600">{current} → {latest}</span>
+        {phase === 'idle' && (
+          <button
+            onClick={handleDownload}
+            className="ml-auto px-2 py-0.5 rounded bg-blue-600 text-white hover:bg-blue-700"
+          >
+            一键下载
+          </button>
+        )}
+        {phase === 'downloading' && (
+          <span className="ml-auto text-blue-600">下载中…</span>
+        )}
+        {phase === 'done' && (
+          <span className="ml-auto text-green-700 font-semibold">✓ 已下载</span>
+        )}
+        {phase === 'error' && (
+          <button
+            onClick={handleDownload}
+            className="ml-auto px-2 py-0.5 rounded bg-red-600 text-white hover:bg-red-700"
+          >
+            重试
+          </button>
+        )}
       </div>
-      {state.notes.length > 0 && (
+      {phase === 'error' && (
+        <div className="text-red-700 mt-1">{error}</div>
+      )}
+      {phase === 'done' && (
+        <ol className="list-decimal list-inside text-blue-800 mt-1 pl-1 leading-snug space-y-0.5">
+          <li>已为你打开下载文件夹，双击 zip 解压</li>
+          <li>把解压出来的文件 <b>覆盖</b> 到原 webXport 扩展文件夹（同名替换）</li>
+          <li>打开 <span className="font-mono">chrome://extensions/</span>，找到 webXport 点 ⟳ 刷新</li>
+        </ol>
+      )}
+      {phase === 'idle' && notes.length > 0 && (
         <ul className="list-disc list-inside text-blue-700 mt-1 pl-1 leading-tight">
-          {state.notes.slice(0, 3).map((n, i) => (
+          {notes.slice(0, 3).map((n, i) => (
             <li key={i}>{n}</li>
           ))}
         </ul>
@@ -827,17 +1058,18 @@ function HomeView({
   onImportScripts: (incoming: Script[]) => Promise<void>;
 }) {
   const [name, setName] = useState('');
-  // 「全部 / 当前 Profile」过滤。多 Profile 用户默认看当前店的脚本；
-  // 单 Profile 用户感受不到（otherCount === 0 时切换按钮自动隐藏）。
+  // 「全部 / 当前店铺」过滤。只对起了店名的多店用户生效；没起名的单店用户
+  // 永远看全部（otherCount === 0，切换按钮自动隐藏）。
   const [scope, setScope] = useState<'mine' | 'all'>('mine');
 
-  const otherCount = profile
-    ? scripts.filter((s) => s.ownerProfileId && s.ownerProfileId !== profile.id).length
+  const named = !!profile?.id;
+  const otherCount = named
+    ? scripts.filter((s) => s.ownerProfileId && s.ownerProfileId !== profile!.id).length
     : 0;
   const visible =
-    scope === 'all' || !profile
+    scope === 'all' || !named
       ? scripts
-      : scripts.filter((s) => !s.ownerProfileId || s.ownerProfileId === profile.id);
+      : scripts.filter((s) => !s.ownerProfileId || s.ownerProfileId === profile!.id);
 
   return (
     <>
@@ -1784,6 +2016,115 @@ function ApiCallRow({ label, req, highlight }: { label: string; req: CapturedReq
           </pre>
         </details>
       )}
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// v0.3.2 license walls — 用户必须登录 + 在试用/付费期内才能进 popup 主界面
+// ─────────────────────────────────────────────────────────────────────
+
+function LoginWall({ onLogin }: { onLogin: () => void }) {
+  return (
+    <div className="flex flex-col items-center text-center py-8 gap-4">
+      <div className="text-5xl">🔒</div>
+      <div>
+        <h2 className="text-base font-semibold text-neutral-900">请先登录 webXport</h2>
+        <p className="text-xs text-neutral-500 mt-1.5 leading-relaxed">
+          登录后自动开通<strong className="text-neutral-700"> 7 天免费试用</strong>
+          <br />全功能可用，到期 ¥49.9 终身买断（早鸟限前 200 人）
+        </p>
+      </div>
+      <button
+        onClick={onLogin}
+        className="w-full px-4 py-2.5 rounded-full bg-red-600 text-white text-sm font-medium hover:bg-red-700 shadow-lg shadow-red-600/20"
+      >
+        去网站登录
+      </button>
+      <p className="text-xxs text-neutral-400 leading-relaxed">
+        会打开新标签页 · 邮箱收一封带链接的邮件 · 点链接自动登录回来
+      </p>
+    </div>
+  );
+}
+
+function TrialExpiredWall({
+  email,
+  onPurchase,
+  onLogout,
+}: {
+  email: string;
+  onPurchase: () => void;
+  onLogout: () => void;
+}) {
+  return (
+    <div className="flex flex-col items-center text-center py-6 gap-4">
+      <div className="text-5xl">⏰</div>
+      <div>
+        <h2 className="text-base font-semibold text-neutral-900">7 天试用已结束</h2>
+        <p className="text-xs text-neutral-500 mt-1.5 leading-relaxed">
+          继续使用请 <strong className="text-neutral-700">¥49.9 终身买断</strong>
+          <br />一次付费，所有功能永久解锁
+        </p>
+      </div>
+      <button
+        onClick={onPurchase}
+        className="w-full px-4 py-3 rounded-full bg-amber-500 text-white text-sm font-semibold hover:bg-amber-600 shadow-lg shadow-amber-500/30"
+      >
+        🎁 早鸟 ¥49.9 终身版
+      </button>
+      <div className="text-xs text-neutral-400">已登录：{email}</div>
+      <button
+        onClick={onLogout}
+        className="text-xxs text-neutral-400 underline hover:text-neutral-600"
+      >
+        换个账号
+      </button>
+    </div>
+  );
+}
+
+function NetworkErrorWall({ onRetry }: { onRetry: () => void }) {
+  return (
+    <div className="flex flex-col items-center text-center py-8 gap-4">
+      <div className="text-5xl">📡</div>
+      <div>
+        <h2 className="text-base font-semibold text-neutral-900">无法连接服务器</h2>
+        <p className="text-xs text-neutral-500 mt-1.5 leading-relaxed">
+          检查一下网络，或者稍后再试
+          <br />（webXport 服务器可能临时维护中）
+        </p>
+      </div>
+      <button
+        onClick={onRetry}
+        className="w-full px-4 py-2.5 rounded-full bg-neutral-900 text-white text-sm font-medium hover:bg-neutral-800"
+      >
+        重试
+      </button>
+    </div>
+  );
+}
+
+function InvalidLicenseWall({
+  reason,
+  onRelogin,
+}: {
+  reason: string;
+  onRelogin: () => void;
+}) {
+  return (
+    <div className="flex flex-col items-center text-center py-8 gap-4">
+      <div className="text-5xl">⚠️</div>
+      <div>
+        <h2 className="text-base font-semibold text-neutral-900">登录验证失败</h2>
+        <p className="text-xs text-neutral-500 mt-1.5">{reason}</p>
+      </div>
+      <button
+        onClick={onRelogin}
+        className="w-full px-4 py-2.5 rounded-full bg-red-600 text-white text-sm font-medium hover:bg-red-700"
+      >
+        重新登录
+      </button>
     </div>
   );
 }

@@ -13,6 +13,11 @@
 import type { ApiChain } from '../shared/types';
 import { getRules } from '../shared/rules';
 import { BYTEDANCE_SIGN_QUERY_PARAMS, isBytedanceSignedUrl } from '../shared/signing';
+// 注意：url-extractor 模块**只用来跑独立单测**（vitest 里 import 没问题）。
+// 运行时的 URL 提取逻辑是字面复制进 inTabReplay 体内的——chrome.scripting.executeScript
+// 只序列化函数源码，模块 import 不跟着过去（v0.3.6 → 0.3.7 那次回归：minified 名
+// `Pt` 在 JD 页面里抛 `Pt is not defined`）。要改提取规则两边必须一起改，
+// test/no-cross-context-imports.test.ts 守门防漂移。
 
 /** 这些 host 上的 submit 请求会被页面 JS 动态注入 csrfId / bx-v / 反爬签名 header，
  *  必须用 MAIN world 让页面的 XHR/fetch 拦截器跑起来——ISOLATED world 拦截器不生效，
@@ -249,48 +254,94 @@ function inTabReplay(
       debug.push('multi-step branch');
       if (!chain.submit) return { error: 'multi-step chain missing submit', debug };
 
-      // findDownloadableUrl: recursively search any JSON for a URL field that
-      // looks like a downloadable file (or an OSS/S3-style signed URL).
-      // Accepts BOTH absolute (https://...) and path-absolute relative URLs
-      // (/api/...). Shopee returns `data.download_url: "/api/pas/v1/.../direct_download/?export_id=..."`
-      // — relative to the same host as the submit, must be resolved against
-      // submitOrigin before fetch().
+      // ⚠️ URL 提取逻辑：字面复制自 ./url-extractor。**改一边必须同时改另一边**——
+      // 这边是运行时（in-tab，无法 import），那边是单测（vitest 里跑）。
+      // test/no-cross-context-imports.test.ts 守 inTabReplay 不再引入外部 import。
       const submitOrigin = (() => {
         try { return new URL(chain.submit.url).origin; } catch { return ''; }
       })();
-      function resolveUrl(u: string): string {
+      const urlOpts = { submitOrigin, keys: keyLists.downloadableUrlKeys as string[] };
+
+      function resolveUrl(u: string, origin: string): string {
         if (/^https?:\/\//.test(u)) return u;
-        if (u.startsWith('/') && submitOrigin) return submitOrigin + u;
-        return u; // fallback — let fetch fail naturally
+        if (u.startsWith('//') && u.length > 2) return 'https:' + u;
+        if (u.startsWith('/') && !u.startsWith('//') && origin) return origin + u;
+        return u;
       }
+
       function findDownloadableUrl(obj: unknown): string | null {
         if (obj === null || obj === undefined) return null;
         if (typeof obj === 'string') {
           const isAbs = /^https?:\/\//.test(obj);
+          const isProtoRel = obj.startsWith('//') && obj.length > 2;
           const isPath = obj.startsWith('/') && obj.length > 1 && !obj.startsWith('//');
-          if (!isAbs && !isPath) return null;
-          // Direct ext or known CDN host or query containing Signature/Expires
-          if (/\.(xlsx?|csv|pdf|zip|docx?)(\?|$)/i.test(obj)) return resolveUrl(obj);
-          if (/\.(oss|cos|s3|cloudfront|qcloud|amazonaws|cdn)\./i.test(obj)) return resolveUrl(obj);
-          if (/[?&](Signature|Expires|sign|signature)=/i.test(obj)) return resolveUrl(obj);
+          if (!isAbs && !isProtoRel && !isPath) return null;
+          if (/\.(xlsx?|csv|pdf|zip|docx?)(\?|$)/i.test(obj)) return resolveUrl(obj, urlOpts.submitOrigin);
+          if (/\.(oss|cos|s3|cloudfront|qcloud|amazonaws|cdn)\./i.test(obj)) return resolveUrl(obj, urlOpts.submitOrigin);
+          if (/[?&](Signature|Expires|sign|signature)=/i.test(obj)) return resolveUrl(obj, urlOpts.submitOrigin);
           return null;
         }
         if (typeof obj !== 'object') return null;
         const o = obj as Record<string, unknown>;
-        for (const k of keyLists.downloadableUrlKeys) {
+        for (const k of urlOpts.keys) {
           const v = o[k];
           if (typeof v !== 'string') continue;
           if (/^https?:\/\//.test(v)) return v;
-          // 关键修复：相对路径也接收（如 Shopee data.download_url: "/api/.../direct_download/?export_id=..."）
-          if (v.startsWith('/') && v.length > 1 && !v.startsWith('//')) {
-            return resolveUrl(v);
-          }
+          if (v.startsWith('//') && v.length > 2) return resolveUrl(v, urlOpts.submitOrigin);
+          if (v.startsWith('/') && v.length > 1) return resolveUrl(v, urlOpts.submitOrigin);
         }
         for (const v of Object.values(o)) {
           const found = findDownloadableUrl(v);
           if (found) return found;
         }
         return null;
+      }
+
+      function isListyResponse(obj: unknown): boolean {
+        if (!obj || typeof obj !== 'object') return false;
+        if (Array.isArray(obj)) {
+          if (obj.length < 2) return false;
+          let withId = 0;
+          for (const item of obj) {
+            if (item && typeof item === 'object') {
+              const rec = item as Record<string, unknown>;
+              for (const k of ['id', 'task_id', 'taskId', 'report_id', 'reportId', 'job_id', 'jobId', 'export_id', 'exportId']) {
+                if (rec[k] !== undefined) { withId++; break; }
+              }
+            }
+          }
+          return withId >= 2;
+        }
+        for (const v of Object.values(obj as Record<string, unknown>)) {
+          if (isListyResponse(v)) return true;
+        }
+        return false;
+      }
+
+      function findUrlForTask(obj: unknown, taskId: string): { found: boolean; url: string | null } {
+        function objMentionsTaskId(o: unknown): boolean {
+          if (!o || typeof o !== 'object') return false;
+          const rec = o as Record<string, unknown>;
+          for (const v of Object.values(rec)) {
+            if (v === taskId) return true;
+            if (typeof v === 'number' && String(v) === taskId) return true;
+          }
+          return false;
+        }
+        function searchSubtree(o: unknown): { found: boolean; url: string | null } {
+          if (!o || typeof o !== 'object') return { found: false, url: null };
+          if (objMentionsTaskId(o)) {
+            const u = findDownloadableUrl(o);
+            return { found: true, url: u };
+          }
+          const entries = Array.isArray(o) ? o : Object.values(o as Record<string, unknown>);
+          for (const v of entries) {
+            const r = searchSubtree(v);
+            if (r.found) return r;
+          }
+          return { found: false, url: null };
+        }
+        return searchSubtree(obj);
       }
 
       // 1. submit
@@ -467,58 +518,7 @@ function inTabReplay(
           return null;
         }
 
-        /** True iff obj contains an array of ≥2 objects each with an id-like field.
-         *  This is the structural signature of a list/multi-task response.
-         *  A per-task response (single object with url/status) returns false. */
-        function isListyResponse(obj: unknown): boolean {
-          if (!obj || typeof obj !== 'object') return false;
-          if (Array.isArray(obj)) {
-            if (obj.length < 2) return false;
-            let withId = 0;
-            for (const item of obj) {
-              if (item && typeof item === 'object') {
-                const rec = item as Record<string, unknown>;
-                for (const k of ['id', 'task_id', 'taskId', 'report_id', 'reportId', 'job_id', 'jobId', 'export_id', 'exportId']) {
-                  if (rec[k] !== undefined) { withId++; break; }
-                }
-              }
-            }
-            return withId >= 2;
-          }
-          for (const v of Object.values(obj as Record<string, unknown>)) {
-            if (isListyResponse(v)) return true;
-          }
-          return false;
-        }
-
-        /** Find downloadable URL in the subtree that contains our task_id.
-         *  Returns null if subtree found but no URL yet (task still processing),
-         *  OR if task_id not present anywhere in obj. */
-        function findUrlForTask(obj: unknown, taskId: string): { found: boolean; url: string | null } {
-          function objMentionsTaskId(o: unknown): boolean {
-            if (!o || typeof o !== 'object') return false;
-            const rec = o as Record<string, unknown>;
-            for (const v of Object.values(rec)) {
-              if (v === taskId) return true;
-              if (typeof v === 'number' && String(v) === taskId) return true;
-            }
-            return false;
-          }
-          function searchSubtree(o: unknown): { found: boolean; url: string | null } {
-            if (!o || typeof o !== 'object') return { found: false, url: null };
-            if (objMentionsTaskId(o)) {
-              const u = findDownloadableUrl(o);
-              return { found: true, url: u };
-            }
-            const entries = Array.isArray(o) ? o : Object.values(o as Record<string, unknown>);
-            for (const v of entries) {
-              const r = searchSubtree(v);
-              if (r.found) return r;
-            }
-            return { found: false, url: null };
-          }
-          return searchSubtree(obj);
-        }
+        // isListyResponse + findUrlForTask 抽到 ./url-extractor 了，看那边的定义
 
         const taskId = findTaskId(submitData);
         if (taskId) debug.push('task_id=' + taskId);
