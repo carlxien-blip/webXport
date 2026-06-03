@@ -25,7 +25,7 @@ import { getLicenseStatus } from './license';
 import { installAuthListener, getAuth, logout, onAuthChange } from './auth';
 import { initUpdateChecker, getUpdateState, runCheck } from './update-check';
 import { pullAndMerge, flushQueue } from './cloud-sync';
-import { getDirtyState, bootstrapDirtyIfNeeded, needsProfileV2Migration, markProfileV2Migrated } from './sync-queue';
+import { getDirtyState, bootstrapDirtyIfNeeded } from './sync-queue';
 import { readSettings, setReportPlatforms, setReportFailures, setApiReplayEnabled } from './platform-report';
 import { getProfile, setProfileLabel } from './profile';
 import { startCapture, stopCapture, attachResponseBody, addChildTab, isRecordingRoot, getRootTabForChild } from './api-capture';
@@ -446,13 +446,12 @@ async function cloudPullSafely(): Promise<void> {
         }
       });
     }
-    // profile opt-in 一次性迁移：pull 完之后清理旧版本系统自动生成的随机 profile
-    // 归属——默认 Profile-xxxx 剥成无主（MCP 立刻全可见），真起过名的转成 label-as-id。
-    if (await needsProfileV2Migration()) {
-      const n = await migrateOwnersV2();
-      if (n > 0) console.log(`[cloud-sync] profile-v2 migration: cleaned ${n} stale owner stamps`);
-      await markProfileV2Migrated();
-    }
+    // profile opt-in 迁移：每次 pull 后都跑（幂等）。不能用一次性标记——首次启动
+    // 若还没登录，pull 是空的、迁移在 0 脚本上跑完就被标记完成；之后登录、脚本
+    // 带旧的 Profile-xxxx 归属同步下来，就再也不会被剥成无主，旧 mcp-server 会把
+    // 它们全过滤掉。migrateOwnersV2 对已清理过的脚本是 no-op，重复跑无副作用。
+    const cleaned = await migrateOwnersV2();
+    if (cleaned > 0) console.log(`[cloud-sync] profile-v2 migration: cleaned ${cleaned} stale owner stamps`);
     // After pull, also push anything we owe to the server. If pull was no-op
     // (no auth/license), flushQueue is also no-op.
     const flushed = await flushQueue((id) => getScript(id));
