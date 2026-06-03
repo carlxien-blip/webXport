@@ -99,6 +99,19 @@ export async function markOwnerBootstrapped(): Promise<void> {
   await chrome.storage.local.set({ [OWNER_BOOTSTRAP_KEY]: Date.now() });
 }
 
+/** 第三次一次性迁移（profile opt-in 改造）：把旧版本系统自动生成的随机 profile
+ *  归属清理掉——默认 `Profile-xxxx` 归属剥成无主，用户真起过名的重新用名字当 id。 */
+const PROFILE_V2_KEY = 'webxport.migration.profileV2.v1';
+
+export async function needsProfileV2Migration(): Promise<boolean> {
+  const out = await chrome.storage.local.get(PROFILE_V2_KEY);
+  return !out[PROFILE_V2_KEY];
+}
+
+export async function markProfileV2Migrated(): Promise<void> {
+  await chrome.storage.local.set({ [PROFILE_V2_KEY]: Date.now() });
+}
+
 export async function bootstrapDirtyIfNeeded(allScriptIds: string[]): Promise<boolean> {
   const out = await chrome.storage.local.get(BOOTSTRAP_KEY);
   if (out[BOOTSTRAP_KEY]) return false; // already bootstrapped

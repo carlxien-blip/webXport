@@ -4,7 +4,7 @@
 
 import { setRemoteRules, validateRuleSet, type RuleSet } from '../shared/rules';
 import { API_BASE } from '../shared/api-base';
-import { getProfile } from './profile';
+import { getOrCreateDeviceId } from './device-id';
 
 const STORAGE_KEY = 'webxport.rules.cache';
 const STORAGE_LAST_GOOD_KEY = 'webxport.rules.lastGood';
@@ -61,11 +61,12 @@ export async function initRulesLoader(): Promise<void> {
 }
 
 async function refreshRules(): Promise<void> {
-  // installId = profile.id（每 Chrome profile 一个，启动时生成）。
+  // installId = deviceId（每个 Chrome / storage 一个，装机时生成）。
   // 服务器拿它哈希分桶决定服 stable 还是 canary，所以同一台机器永远拿到同
   // 通道，不会今天 stable 明天 canary 翻来覆去。
+  // （profile 现在是 opt-in 可空，不能再当 installId。）
   let installId = '';
-  try { installId = (await getProfile()).id; } catch {}
+  try { installId = await getOrCreateDeviceId(); } catch {}
   const url = installId
     ? `${API_BASE}/api/rules?installId=${encodeURIComponent(installId)}`
     : `${API_BASE}/api/rules`;

@@ -18,7 +18,7 @@ export const TOOLS = [
   {
     name: 'run_script',
     description:
-      'Run a recorded webxport script by name. Use `params` to override the script\'s date parameters — e.g. `{ begin_date: "2026-05-12", end_date: "2026-05-14" }` to fetch a specific 3-day window. Accepted param names per script are returned by list_scripts. Param values may be absolute dates ("YYYY-MM-DD") or relative expressions ("yesterday", "today", "Nd_ago"). Unspecified params use their stored default. By default waits for the run to fully complete and returns absolute file paths of any downloaded files. Set waitForResult=false to fire-and-forget; in that case poll get_run_status. If the user has multiple Chrome Profiles connected (e.g. multiple e-commerce stores), and the same script name exists in more than one, pass `profile` to disambiguate — use the `profile` field returned by list_scripts.',
+      'Run a recorded webxport script by name. Use `params` to override the script\'s date parameters — e.g. `{ begin_date: "2026-05-12", end_date: "2026-05-14" }` to fetch a specific 3-day window. Accepted param names per script are returned by list_scripts. Param values may be absolute dates ("YYYY-MM-DD") or relative expressions ("yesterday", "today", "Nd_ago"). Unspecified params use their stored default. By default waits for the run to fully complete and returns absolute file paths of any downloaded files. Set waitForResult=false to fire-and-forget; in that case poll get_run_status. Most users have no profile set — then `profile` is unnecessary. Only when the user runs multiple stores (each in its own named Chrome) and the same script name exists in more than one, pass `profile` to disambiguate — use the non-null `profile` field returned by list_scripts.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -30,7 +30,7 @@ export const TOOLS = [
         },
         profile: {
           type: 'string',
-          description: 'Optional Chrome Profile label (as returned by list_scripts `profile` field). Required only when the same script name exists in multiple Profiles.',
+          description: 'Optional store name (as returned by list_scripts `profile` field). Required only when the user runs multiple named stores and the same script name exists in more than one.',
         },
         waitForResult: {
           type: 'boolean',
@@ -216,41 +216,37 @@ function summarizeScript(s: RawScript) {
   };
 }
 
-/** 在所有连上的 Profile 里找指定名字的脚本，返回归属 Profile。
- *  消歧规则：
- *    - 显式传 profile → 必须匹配（label 或 id）
- *    - 没传 + 唯一一份 → 返回那一份
- *    - 没传 + 多份 → 抛错，提示 AI 加 profile 参数 */
+/** 在所有连上的 Chrome 里找指定名字的脚本，返回该路由到哪条连接。
+ *  路由规则（profile opt-in 后）：
+ *    - 未命名连接（用户没起店名）→ 接受它本地有的任何同名脚本
+ *    - 命名连接（起了店名）→ 只接受 owner == 本店名 的脚本（隔离，不接别店副本）
+ *  消歧：显式 profile 优先；没传且唯一 → 用它；没传且多份 → 抛错让 AI 指定。 */
 async function resolveScriptTarget(
   scriptName: string,
   explicitProfile: string | undefined
-): Promise<{ profileId: string; profileLabel: string }> {
-  const perProfile = await bridge.callAll('list_scripts', {});
-  const candidates: { profileId: string; profileLabel: string }[] = [];
-  for (const [profileId, outcome] of perProfile) {
+): Promise<{ connectionId: string; profileLabel: string }> {
+  const perConn = await bridge.callAll('list_scripts', {});
+  const conns = new Map(bridge.listConnections().map((c) => [c.connectionId, c]));
+  const candidates: { connectionId: string; profileLabel: string }[] = [];
+  for (const [connId, outcome] of perConn) {
     if (!outcome.ok) continue;
+    const conn = conns.get(connId);
+    if (!conn) continue;
+    const named = conn.profileId !== '';
     const scripts = outcome.result as RawScript[];
     for (const s of scripts) {
       if (s.name !== scriptName) continue;
-      // 云同步会把别 Profile 录的脚本副本拉到本 Profile。这种副本里的
-      // ownerProfileId 还是原 Profile，连接里看到也只是路过——必须只接受
-      // owner == 当前 connection 的脚本，否则会误路由到副本所在的 Profile，
-      // 用错 cookie 拉错店。
-      // 老脚本（没 ownerProfileId）允许任意 connection 接管——兼容
-      // 升级前录的脚本。
-      if (s.ownerProfileId && s.ownerProfileId !== profileId) continue;
-      candidates.push({
-        profileId,
-        profileLabel: s.ownerProfileLabel ?? profileId,
-      });
+      if (named && s.ownerProfileId !== conn.profileId) continue;
+      candidates.push({ connectionId: connId, profileLabel: conn.profileLabel });
+      break;
     }
   }
   if (candidates.length === 0) {
-    throw new Error(`找不到名为「${scriptName}」的脚本（在所有连上的 Chrome Profile 里都没有）`);
+    throw new Error(`找不到名为「${scriptName}」的脚本（在所有连上的 Chrome 里都没有）`);
   }
   if (explicitProfile) {
     const matched = candidates.find(
-      (c) => c.profileLabel === explicitProfile || c.profileId === explicitProfile
+      (c) => c.profileLabel === explicitProfile || c.connectionId === explicitProfile
     );
     if (!matched) {
       const all = candidates.map((c) => c.profileLabel).join(' / ');
@@ -261,7 +257,7 @@ async function resolveScriptTarget(
   if (candidates.length > 1) {
     const all = candidates.map((c) => c.profileLabel).join(' / ');
     throw new Error(
-      `脚本「${scriptName}」在多个 Profile 都存在：${all}。请加 profile 参数指定（例：profile: "${candidates[0].profileLabel}"）`
+      `脚本「${scriptName}」在多个 Chrome 都能跑：${all}。多店请在每个 Chrome 的 webXport popup 顶部起不同店名，再传 profile 参数指定（例：profile: "${candidates[0].profileLabel}"）`
     );
   }
   return candidates[0];
@@ -270,24 +266,29 @@ async function resolveScriptTarget(
 export async function handleTool(name: string, args: Record<string, unknown>): Promise<unknown> {
   switch (name) {
     case 'list_scripts': {
-      // 跨所有连上的 Chrome Profile 聚合脚本。每条带 profile 字段供 AI 区分同名脚本。
-      // 云同步会让每个 Profile 都有所有脚本的副本——聚合时只保留 owner 是
-      // 当前 connection 的那一份，避免 AI 看到 N 倍的重复列表。
-      // 没 ownerProfileId 的老脚本归到第一个看到它的 Profile（兼容升级）。
-      const perProfile = await bridge.callAll('list_scripts', {});
+      // 跨所有连上的 Chrome 聚合脚本。云同步会让每个 Chrome 都有全部脚本副本，
+      // 按连接的 profile 命名状态决定可见性 + 用 script.id 去重：
+      //   - 命名连接（起了店名）→ 只露 owner == 本店名 的脚本（多店隔离）
+      //   - 未命名连接 → 露它本地有的一切（无 profile 的用户看到全部脚本）
+      // 命名连接先认领（owner 精确匹配），未命名连接再补剩下的，避免重复。
+      const perConn = await bridge.callAll('list_scripts', {});
+      const conns = new Map(bridge.listConnections().map((c) => [c.connectionId, c]));
+      // named 连接排前面，保证带 owner 的脚本归到正确的店、未命名不抢
+      const ordered = [...perConn.entries()].sort(
+        (a, b) => (conns.get(a[0])?.profileId ? 0 : 1) - (conns.get(b[0])?.profileId ? 0 : 1)
+      );
       const merged: ReturnType<typeof summarizeScript>[] = [];
-      const claimedOldScripts = new Set<string>();
-      for (const [profileId, outcome] of perProfile) {
+      const seen = new Set<string>();
+      for (const [connId, outcome] of ordered) {
         if (!outcome.ok) continue;
+        const conn = conns.get(connId);
+        if (!conn) continue;
+        const named = conn.profileId !== '';
         const scripts = outcome.result as RawScript[];
         for (const s of scripts) {
-          if (s.ownerProfileId) {
-            if (s.ownerProfileId !== profileId) continue;
-          } else {
-            // 老脚本：用 id 去重，先来先得
-            if (claimedOldScripts.has(s.id)) continue;
-            claimedOldScripts.add(s.id);
-          }
+          if (named && s.ownerProfileId !== conn.profileId) continue;
+          if (seen.has(s.id)) continue;
+          seen.add(s.id);
           merged.push(summarizeScript(s));
         }
       }
@@ -306,7 +307,7 @@ export async function handleTool(name: string, args: Record<string, unknown>): P
       const target = await resolveScriptTarget(scriptName, explicitProfile);
 
       const result = (await bridge.callOne(
-        target.profileId,
+        target.connectionId,
         'run_script',
         { name: scriptName, waitForResult: wait, params: userParams },
         timeoutMs
@@ -328,18 +329,18 @@ export async function handleTool(name: string, args: Record<string, unknown>): P
       if (scriptName) {
         const explicitProfile = args.profile as string | undefined;
         const target = await resolveScriptTarget(scriptName, explicitProfile);
-        const data = (await bridge.callOne(target.profileId, 'get_runs', { name: scriptName })) as {
+        const data = (await bridge.callOne(target.connectionId, 'get_runs', { name: scriptName })) as {
           runs: RawRun[];
         };
         return data.runs.map(summarizeRun);
       }
-      const perProfile = await bridge.callAll('get_runs', { name: undefined });
-      const profileLabels = new Map(bridge.listProfiles().map((p) => [p.profileId, p.profileLabel]));
+      const perConn = await bridge.callAll('get_runs', { name: undefined });
+      const connLabels = new Map(bridge.listConnections().map((c) => [c.connectionId, c.profileLabel]));
       const merged: { name: string; profile: string; runs: ReturnType<typeof summarizeRun>[] }[] = [];
-      for (const [profileId, outcome] of perProfile) {
+      for (const [connId, outcome] of perConn) {
         if (!outcome.ok) continue;
         const list = outcome.result as { name: string; runs: RawRun[] }[];
-        const label = profileLabels.get(profileId) ?? profileId.slice(0, 6);
+        const label = connLabels.get(connId) ?? connId.slice(0, 6);
         for (const entry of list) {
           merged.push({
             name: entry.name,
@@ -368,7 +369,7 @@ export async function handleTool(name: string, args: Record<string, unknown>): P
       const paramOverrides = (args.params as Record<string, string> | undefined) ?? {};
       const explicitProfile = args.profile as string | undefined;
       const target = await resolveScriptTarget(scriptName, explicitProfile);
-      return await bridge.callOne(target.profileId, 'update_script_params', {
+      return await bridge.callOne(target.connectionId, 'update_script_params', {
         name: scriptName,
         params: paramOverrides,
       });
@@ -377,13 +378,13 @@ export async function handleTool(name: string, args: Record<string, unknown>): P
       const limit = (args.limit as number | undefined) ?? 200;
       const levels = args.levels as string[] | undefined;
       // 日志按 Profile 加前缀聚合——调试多 Profile 时方便看哪条日志来自哪个 Profile
-      const perProfile = await bridge.callAll('get_recent_logs', { limit, levels });
-      const profileLabels = new Map(bridge.listProfiles().map((p) => [p.profileId, p.profileLabel]));
+      const perConn = await bridge.callAll('get_recent_logs', { limit, levels });
+      const connLabels = new Map(bridge.listConnections().map((c) => [c.connectionId, c.profileLabel]));
       const merged: { profile: string; entries: LogEntry[] }[] = [];
-      for (const [profileId, outcome] of perProfile) {
+      for (const [connId, outcome] of perConn) {
         if (!outcome.ok) continue;
         merged.push({
-          profile: profileLabels.get(profileId) ?? profileId.slice(0, 6),
+          profile: connLabels.get(connId) ?? connId.slice(0, 6),
           entries: outcome.result as LogEntry[],
         });
       }
@@ -394,7 +395,7 @@ export async function handleTool(name: string, args: Record<string, unknown>): P
       const rawTime = args.timeOfDay as string | null | undefined;
       const explicitProfile = args.profile as string | undefined;
       const target = await resolveScriptTarget(scriptName, explicitProfile);
-      return await bridge.callOne(target.profileId, 'set_schedule', {
+      return await bridge.callOne(target.connectionId, 'set_schedule', {
         name: scriptName,
         timeOfDay: rawTime ?? null,
       });

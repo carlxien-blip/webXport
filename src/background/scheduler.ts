@@ -16,8 +16,10 @@ export function initScheduler(): void {
     // 跨 Profile 保护：脚本是别的 Profile 录的就不要在这边触发——cookie 不同
     // 大概率拉错店或失败。云同步会把别处录的脚本拖到这边，所以这条 alarm
     // 可能根本不该是我们的事。
+    // 只有当前 Chrome 起了店名才做隔离；没起名 = 单店，跑自己有的一切（和 MCP
+    // 「未命名连接不过滤」保持一致）。
     const profile = await getProfile();
-    if (script.ownerProfileId && script.ownerProfileId !== profile.id) {
+    if (profile.id && script.ownerProfileId && script.ownerProfileId !== profile.id) {
       console.log('[scheduler] skip cross-profile alarm', id, 'owner=', script.ownerProfileLabel);
       chrome.alarms.clear(alarm.name);
       return;
@@ -39,8 +41,8 @@ export async function syncAllAlarms(): Promise<void> {
   const scripts = await listScripts();
   for (const s of scripts) {
     if (!s.schedule.timeOfDay) continue;
-    // 只为本 Profile 录的脚本（或没标 owner 的老脚本）注册 alarm。
-    if (s.ownerProfileId && s.ownerProfileId !== profile.id) continue;
+    // 起了店名才隔离；没起名就为所有脚本注册 alarm。
+    if (profile.id && s.ownerProfileId && s.ownerProfileId !== profile.id) continue;
     await scheduleScript(s.id, s.schedule.timeOfDay);
   }
 }

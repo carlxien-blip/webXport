@@ -32,9 +32,12 @@ interface RpcReply {
   error?: string;
 }
 
-/** 一个扩展连接（一个 Chrome Profile 的 SW）。 */
+/** 一个扩展连接（一个 Chrome / 一份 storage 的 SW）。 */
 interface ExtensionConn {
   ws: WebSocket;
+  /** 每个 Chrome / storage 唯一（= 扩展 deviceId）。连接表的 key，路由用。 */
+  connectionId: string;
+  /** 用户起的店名；没起名时为空串。只做隔离过滤用，可能多个连接都为空。 */
   profileId: string;
   profileLabel: string;
   version: string;
@@ -43,7 +46,8 @@ interface ExtensionConn {
   nextId: number;
 }
 
-export interface ProfileInfo {
+export interface ConnectionInfo {
+  connectionId: string;
   profileId: string;
   profileLabel: string;
 }
@@ -55,8 +59,8 @@ export type CallOutcome =
 class WSBridge {
   private wss: WebSocketServer | null = null;
   private port: number = -1;
-  /** profileId → connection。同一个 Profile 重连会替换旧连接（避免内存泄漏），
-   *  但不同 Profile 的连接全部共存。 */
+  /** connectionId → connection。同一个 Chrome 重连会替换旧连接（避免内存泄漏），
+   *  但不同 Chrome 的连接全部共存——connectionId 唯一，未命名也不会撞 key。 */
   private extensions: Map<string, ExtensionConn> = new Map();
 
   async init(): Promise<void> {
@@ -119,22 +123,27 @@ class WSBridge {
         try {
           const msg = JSON.parse(text);
           if (msg && msg.type === 'webxport-client-hello' && typeof msg.profileId === 'string') {
-            // 替换同 profileId 的旧连接（同一个 Profile 的 SW 重启会重连）
-            const old = this.extensions.get(msg.profileId);
+            // connectionId 是连接表 key（每个 Chrome 唯一）。老版本扩展不发
+            // connectionId，回退用 profileId 兼容。
+            const connectionId: string =
+              (typeof msg.connectionId === 'string' && msg.connectionId) || msg.profileId || 'unknown';
+            // 替换同 connectionId 的旧连接（同一个 Chrome 的 SW 重启会重连）
+            const old = this.extensions.get(connectionId);
             if (old && old.ws.readyState === WebSocket.OPEN) {
-              old.ws.close(1000, 'replaced by new connection from same profile');
+              old.ws.close(1000, 'replaced by new connection from same chrome');
             }
             registered = {
               ws,
+              connectionId,
               profileId: msg.profileId,
-              profileLabel: msg.profileLabel || msg.profileId,
+              profileLabel: msg.profileLabel || msg.profileId || '(未命名)',
               version: msg.version || '?',
               pending: new Map(),
               nextId: 1,
             };
-            this.extensions.set(msg.profileId, registered);
+            this.extensions.set(connectionId, registered);
             process.stderr.write(
-              `[webxport-mcp] registered profile=${registered.profileLabel} (${registered.profileId.slice(0, 6)}) v${registered.version}; total connections=${this.extensions.size}\n`
+              `[webxport-mcp] registered conn=${connectionId.slice(0, 6)} profile=${registered.profileLabel} v${registered.version}; total connections=${this.extensions.size}\n`
             );
             return;
           }
@@ -149,8 +158,8 @@ class WSBridge {
     ws.on('close', () => {
       if (registered) {
         // 只在 this.extensions 中仍是这个连接时才删（防替换时误删新的）
-        const current = this.extensions.get(registered.profileId);
-        if (current === registered) this.extensions.delete(registered.profileId);
+        const current = this.extensions.get(registered.connectionId);
+        if (current === registered) this.extensions.delete(registered.connectionId);
         process.stderr.write(
           `[webxport-mcp] disconnected profile=${registered.profileLabel}; remaining=${this.extensions.size}\n`
         );
@@ -180,27 +189,28 @@ class WSBridge {
     else call.resolve(msg.result);
   }
 
-  /** 列出所有已注册的 Profile（用于 list_scripts 聚合时给每条脚本贴 owner 标签）。 */
-  listProfiles(): ProfileInfo[] {
+  /** 列出所有已注册的连接（每个 Chrome 一条），含 profile 名供过滤 / 贴标签。 */
+  listConnections(): ConnectionInfo[] {
     return Array.from(this.extensions.values()).map((c) => ({
+      connectionId: c.connectionId,
       profileId: c.profileId,
       profileLabel: c.profileLabel,
     }));
   }
 
-  /** 向指定 Profile 发 RPC。 */
-  async callOne(profileId: string, method: string, params: unknown, timeoutMs = 60_000): Promise<unknown> {
-    const conn = this.extensions.get(profileId);
+  /** 向指定连接发 RPC。 */
+  async callOne(connectionId: string, method: string, params: unknown, timeoutMs = 60_000): Promise<unknown> {
+    const conn = this.extensions.get(connectionId);
     if (!conn || conn.ws.readyState !== WebSocket.OPEN) {
       throw new Error(
-        `Profile "${profileId.slice(0, 6)}" 没连上 MCP server。打开对应 Chrome Profile 的 webXport popup 一次（W 图标）唤醒它。`
+        `对应的 Chrome 没连上 MCP server。打开那个 Chrome 的 webXport popup 一次（W 图标）唤醒它。`
       );
     }
     return this.send(conn, method, params, timeoutMs);
   }
 
-  /** 向所有 Profile 并发发 RPC，返回 Map<profileId, result | error>。
-   *  list_scripts 这种「聚合所有 Profile 的脚本」用。某个 Profile 失败不阻塞其他。 */
+  /** 向所有连接并发发 RPC，返回 Map<connectionId, result | error>。
+   *  list_scripts 这种「聚合所有 Chrome 的脚本」用。某条连接失败不阻塞其他。 */
   async callAll(
     method: string,
     params: unknown,
@@ -211,16 +221,16 @@ class WSBridge {
     );
     if (conns.length === 0) {
       throw new Error(
-        '没有任何 Chrome Profile 的扩展连上 MCP server。打开 webXport popup 一次唤醒。'
+        '没有任何 Chrome 的 webXport 扩展连上 MCP server。打开 webXport popup 一次唤醒。'
       );
     }
     const results: [string, CallOutcome][] = await Promise.all(
       conns.map(async (c): Promise<[string, CallOutcome]> => {
         try {
           const r = await this.send(c, method, params, timeoutMs);
-          return [c.profileId, { ok: true, result: r }];
+          return [c.connectionId, { ok: true, result: r }];
         } catch (e) {
-          return [c.profileId, { ok: false, error: (e as Error).message }];
+          return [c.connectionId, { ok: false, error: (e as Error).message }];
         }
       })
     );

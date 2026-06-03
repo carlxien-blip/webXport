@@ -42,23 +42,76 @@ export async function getScript(id: string): Promise<Script | null> {
 
 export async function upsertScript(script: Script): Promise<void> {
   // Local-originated write: stamp updatedAt so cloud sync gets a fresh LWW marker.
-  // Owner Profile handling:
-  //   - ownerProfileId: stamp only if missing; never steal cross-Profile scripts
-  //   - ownerProfileLabel: for OWN scripts (or unstamped scripts about to become
-  //     ours), always refresh to current Profile label — so Profile rename
-  //     propagates to existing scripts. For foreign-Profile scripts, leave label
-  //     untouched even if we're editing them (e.g. schedule tweak in Profile B
-  //     on a script recorded in Profile A — don't relabel as Profile B).
+  // Owner Profile handling（profile 改成 opt-in 后）：
+  //   - 没起店名（profile.id 为空）→ 完全不盖 owner，脚本保持无主、所有 Chrome 可见
+  //   - 起了店名 → 只给本来无主 / 本店的脚本盖；别店录的脚本不抢
   const profile = await getProfile();
+  const named = profile.id !== '';
   const isOwn = !script.ownerProfileId || script.ownerProfileId === profile.id;
   const next: Script = {
     ...script,
     updatedAt: Date.now(),
-    ownerProfileId: script.ownerProfileId ?? profile.id,
-    ownerProfileLabel: isOwn ? profile.label : script.ownerProfileLabel,
+    ownerProfileId: named ? (script.ownerProfileId ?? profile.id) : script.ownerProfileId,
+    ownerProfileLabel: named && isOwn ? profile.label : script.ownerProfileLabel,
   };
   await writeSingle(next);
   void pushScript(next);
+}
+
+/** profile opt-in 改造的一次性迁移：清理旧版本系统自动生成的随机 profile 归属。
+ *   - 默认 `Profile-xxxx` 归属（用户从没起过名）→ 剥成无主 → MCP 立刻全可见
+ *   - 用户真起过名的（label 不是默认格式）→ 把 id 改成 label 本身（label-as-id）
+ *  改过的脚本推回云端，清掉同账号其他设备上的脏归属。返回改动条数。 */
+export async function migrateOwnersV2(): Promise<number> {
+  const { scripts } = await readAll();
+  const touched: Script[] = [];
+  for (const s of scripts) {
+    if (!s.ownerProfileId) continue;
+    const looksAuto =
+      !s.ownerProfileLabel || s.ownerProfileLabel === `Profile-${s.ownerProfileId.slice(0, 4)}`;
+    if (looksAuto) {
+      delete s.ownerProfileId;
+      delete s.ownerProfileLabel;
+    } else if (s.ownerProfileId !== s.ownerProfileLabel) {
+      s.ownerProfileId = s.ownerProfileLabel;
+    } else {
+      continue;
+    }
+    s.updatedAt = Date.now();
+    touched.push(s);
+  }
+  if (touched.length) {
+    await writeAll({ scripts });
+    for (const s of touched) void pushScript(s);
+  }
+  return touched.length;
+}
+
+/** 用户给 Chrome 起名 / 改名 / 取消名时调用。把「原本属于我的」脚本（无主 或
+ *  旧店名）重新盖成新店名——单店转多店时声明「这台 Chrome 上录的都归这家店」。
+ *  newLabel 为空 = 取消命名，把它们剥回无主。改动推回云。 */
+export async function restampOwnership(oldId: string, newLabel: string): Promise<void> {
+  const { scripts } = await readAll();
+  const touched: Script[] = [];
+  for (const s of scripts) {
+    const wasMine = !s.ownerProfileId || s.ownerProfileId === oldId;
+    if (!wasMine) continue;
+    if (newLabel) {
+      if (s.ownerProfileId === newLabel) continue;
+      s.ownerProfileId = newLabel;
+      s.ownerProfileLabel = newLabel;
+    } else {
+      if (!s.ownerProfileId) continue;
+      delete s.ownerProfileId;
+      delete s.ownerProfileLabel;
+    }
+    s.updatedAt = Date.now();
+    touched.push(s);
+  }
+  if (touched.length) {
+    await writeAll({ scripts });
+    for (const s of touched) void pushScript(s);
+  }
 }
 
 /** Local upsert WITHOUT touching updatedAt and WITHOUT cloud push. Used by

@@ -1,41 +1,33 @@
-// 每个 Chrome Profile 装一份扩展，chrome.storage.local 天然是 per-Profile 的，
-// 所以下面这个 instanceId 就唯一标识"这个 Profile 上的这份扩展"。
-// 用户可改的 label（"店2 小红书" 之类）让 UI 一眼能看出当前 Profile 是哪家店。
+// Profile = 用户给「这个 Chrome」起的店铺名，**纯 opt-in**。
 //
-// 用途：录脚本时盖在 Script.ownerProfileId / ownerProfileLabel 上 → 云同步
-// 后其他 Profile 拉到这条脚本也能显示「这是店2录的」，避免在错的 Profile
-// 跑错店。
+// 只有真要在同平台隔离多个店（每店一个 Chrome profile / 一套登录态）的用户才需要
+// 起名。绝大多数单店用户永远不设——这时 profile 为空，脚本无归属，MCP 不做任何
+// 过滤，所有脚本都可见。
+//
+// 关键：身份 = 用户输入的名字本身（id === label）。所以换电脑 / 重装扩展后，只要
+// 重新输入同一个店名，旧脚本的 ownerProfileId 立刻对得上——身份可重建，不靠任何
+// 系统自动生成的随机串。
+//
+// 旧版本曾经每个 Chrome 自动生成一个随机 id 当隔离钥匙，导致 storage 一清空（换
+// 未打包目录 / 重装）就换钥匙、旧脚本全失配。这一版彻底去掉自动生成。
 
-const ID_KEY = 'webxport.profile.id.v1';
 const LABEL_KEY = 'webxport.profile.label.v1';
 
-function shortRandomId(): string {
-  // 8 字符就够区分了，纯本地用，不要 nanoid 这种依赖
-  const bytes = new Uint8Array(6);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
-}
-
 export interface ProfileInfo {
+  /** 用户起的店名；没起名时为空串。id === label。 */
   id: string;
   label: string;
 }
 
-/** 第一次叫的时候自动生成 id；之后永远返回同一个。
- *  label 默认 "Profile-xxxx"，用户可改。 */
+/** 没起名 → { id: '', label: '' }。起了名 → id 和 label 都等于那个名字。 */
 export async function getProfile(): Promise<ProfileInfo> {
-  const out = await chrome.storage.local.get([ID_KEY, LABEL_KEY]);
-  let id = out[ID_KEY] as string | undefined;
-  if (!id) {
-    id = shortRandomId();
-    await chrome.storage.local.set({ [ID_KEY]: id });
-  }
-  const label = (out[LABEL_KEY] as string | undefined) ?? `Profile-${id.slice(0, 4)}`;
-  return { id, label };
+  const out = await chrome.storage.local.get(LABEL_KEY);
+  const label = ((out[LABEL_KEY] as string | undefined) ?? '').trim();
+  return { id: label, label };
 }
 
+/** 传空串 = 取消命名（变回无 profile 状态）。 */
 export async function setProfileLabel(label: string): Promise<void> {
   const trimmed = label.trim().slice(0, 40);
-  if (!trimmed) return;
   await chrome.storage.local.set({ [LABEL_KEY]: trimmed });
 }

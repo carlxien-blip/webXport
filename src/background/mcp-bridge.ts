@@ -4,6 +4,7 @@ import { scheduleScript, unscheduleScript } from './scheduler';
 import { isMcpAllowed } from './license';
 import { getRecentLogs } from './log-buffer';
 import { getProfile } from './profile';
+import { getOrCreateDeviceId } from './device-id';
 import type { LogEntry } from './log-buffer';
 import type { Script, RunResult } from '../shared/types';
 
@@ -192,11 +193,15 @@ function tryConnect(port: number): Promise<boolean> {
 
 async function sendClientHello(ws: WebSocket): Promise<void> {
   try {
-    const profile = await getProfile();
+    const [profile, connectionId] = await Promise.all([getProfile(), getOrCreateDeviceId()]);
     if (ws.readyState !== WebSocket.OPEN) return;
+    // connectionId（每个 Chrome / storage 唯一）是 bridge 连接表的 key——保证两个
+    // 未命名 Chrome 也不会撞 key 互顶。profileId 只在用户起了店名时非空，纯做隔离
+    // 过滤用。
     ws.send(
       JSON.stringify({
         type: 'webxport-client-hello',
+        connectionId,
         profileId: profile.id,
         profileLabel: profile.label,
         version: chrome.runtime.getManifest().version,

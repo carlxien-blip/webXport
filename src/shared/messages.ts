@@ -38,7 +38,7 @@ export type PopupToBackground =
   | { type: 'script/run'; id: string }
   | { type: 'script/abort' }
   | { type: 'script/run-state' }
-  | { type: 'license/get' }
+  | { type: 'license/get'; forceFresh?: boolean }
   | { type: 'auth/get' }
   | { type: 'auth/logout' }
   | { type: 'update/get' }
@@ -93,9 +93,9 @@ export type BackgroundToPopup =
   | { type: 'mcp/state-result'; state: McpStateWire };
 
 export interface ProfileWire {
-  /** Per-Profile UUID generated locally on first run. */
+  /** 店铺名身份。opt-in：没起名时为空串，id === label。 */
   id: string;
-  /** User-editable friendly name ("店2 小红书"). Default "Profile-XXXX". */
+  /** 用户起的店名（"店2 小红书"）；没起名时为空串。 */
   label: string;
 }
 

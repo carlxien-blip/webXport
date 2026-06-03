@@ -13,6 +13,8 @@ import {
   deleteScript,
   upsertScriptSilent,
   deleteScriptSilent,
+  restampOwnership,
+  migrateOwnersV2,
 } from './storage';
 import { runScript, handleContentMessage, getActiveReplayForTab, getRunState, abortRun } from './runner';
 import { initScheduler, syncAllAlarms, scheduleScript, unscheduleScript } from './scheduler';
@@ -23,7 +25,7 @@ import { getLicenseStatus } from './license';
 import { installAuthListener, getAuth, logout, onAuthChange } from './auth';
 import { initUpdateChecker, getUpdateState, runCheck } from './update-check';
 import { pullAndMerge, flushQueue } from './cloud-sync';
-import { getDirtyState, bootstrapDirtyIfNeeded, needsOwnerBootstrap, markOwnerBootstrapped } from './sync-queue';
+import { getDirtyState, bootstrapDirtyIfNeeded, needsProfileV2Migration, markProfileV2Migrated } from './sync-queue';
 import { readSettings, setReportPlatforms, setReportFailures, setApiReplayEnabled } from './platform-report';
 import { getProfile, setProfileLabel } from './profile';
 import { startCapture, stopCapture, attachResponseBody, addChildTab, isRecordingRoot, getRootTabForChild } from './api-capture';
@@ -202,7 +204,7 @@ async function handlePopupMessage(msg: PopupToBackground, _sender: chrome.runtim
     case 'script/run-state':
       return { type: 'script/run-state-result', state: getRunState() };
     case 'license/get':
-      return { type: 'license/result', status: await getLicenseStatus() };
+      return { type: 'license/result', status: await getLicenseStatus({ forceFresh: msg.forceFresh }) };
     case 'auth/get':
       return { type: 'auth/result', auth: await readAuthWire() };
     case 'auth/logout':
@@ -219,9 +221,16 @@ async function handlePopupMessage(msg: PopupToBackground, _sender: chrome.runtim
       return { type: 'sync/result', state: await readSyncWire() };
     case 'profile/get':
       return { type: 'profile/result', profile: await getProfile() };
-    case 'profile/set-label':
+    case 'profile/set-label': {
+      const before = await getProfile();
       await setProfileLabel(msg.label);
-      return { type: 'profile/result', profile: await getProfile() };
+      const after = await getProfile();
+      // 起名 / 改名 → 把原本属于我的脚本（无主 或 旧店名）重新盖成新店名；
+      // 取消名 → 剥回无主。同步到 owner 字段，避免改完名旧脚本失配。
+      if (before.id !== after.id) await restampOwnership(before.id, after.label);
+      void syncAllAlarms();
+      return { type: 'profile/result', profile: after };
+    }
     case 'settings/get':
       return { type: 'settings/result', settings: await readSettings() };
     case 'settings/set':
@@ -437,19 +446,12 @@ async function cloudPullSafely(): Promise<void> {
         }
       });
     }
-    // Owner 一次性迁移：pull 完之后，本地仍然没 owner 的脚本说明云端也没归属
-    // （否则 pull 会把 owner 字段带进来）。这种「老脚本」安全归到当前 Profile，
-    // 再通过 upsertScript 推回云。下个 Profile 拉下来就有归属了。
-    if (await needsOwnerBootstrap()) {
-      const after = await listScripts();
-      const orphans = after.filter((s) => !s.ownerProfileId);
-      if (orphans.length > 0) {
-        console.log(`[cloud-sync] owner-bootstrap: claiming ${orphans.length} orphan scripts for current profile`);
-        for (const s of orphans) {
-          await upsertScript(s); // 自动盖 owner + 推云 + mark dirty
-        }
-      }
-      await markOwnerBootstrapped();
+    // profile opt-in 一次性迁移：pull 完之后清理旧版本系统自动生成的随机 profile
+    // 归属——默认 Profile-xxxx 剥成无主（MCP 立刻全可见），真起过名的转成 label-as-id。
+    if (await needsProfileV2Migration()) {
+      const n = await migrateOwnersV2();
+      if (n > 0) console.log(`[cloud-sync] profile-v2 migration: cleaned ${n} stale owner stamps`);
+      await markProfileV2Migrated();
     }
     // After pull, also push anything we owe to the server. If pull was no-op
     // (no auth/license), flushQueue is also no-op.
