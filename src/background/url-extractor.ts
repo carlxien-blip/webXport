@@ -157,7 +157,8 @@ export function recordedLongId(urls: string[]): string | null {
  *  锚定在录制 taskId 的精确位数上，把误命中（时间戳 13 位 / 商品 ID 10 位）挡在外面。 */
 export function findTaskIdByShape(rawResponseText: string, recordedId: string): string | null {
   if (!recordedId) return null;
-  const re = new RegExp(`\\d{${recordedId.length}}`, 'g');
+  // 负向边界：只认正好 recordedId.length 位的完整数字，别把更长数字的子串切出来当 taskId。
+  const re = new RegExp(`(?<!\\d)\\d{${recordedId.length}}(?!\\d)`, 'g');
   for (const m of rawResponseText.match(re) || []) {
     if (m !== recordedId) return m;
   }

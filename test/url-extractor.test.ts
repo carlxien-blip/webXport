@@ -270,6 +270,11 @@ describe('findTaskIdByShape', () => {
     const raw = '{"otm":1780479915571,"masterId":590414,"spuId":10023678958482}';
     expect(findTaskIdByShape(raw, recorded)).toBe(null);
   });
+  it('更长数字（20+ 位）不被切出 19 位子串', () => {
+    // 24441747308646159991234 是 23 位——不能匹配成它的前 19 位
+    const raw = '{"weird":24441747308646159991234,"data":true}';
+    expect(findTaskIdByShape(raw, recorded)).toBe(null);
+  });
   it('recordedId 为空时返回 null', () => {
     expect(findTaskIdByShape('{"data":123}', '')).toBe(null);
   });
