@@ -6,7 +6,7 @@
 //   修法：识别 `//host/path` 形态，自动补 `https:`。
 
 import { describe, it, expect } from 'vitest';
-import { extractDownloadableUrl, resolveUrl, isListyResponse, findUrlForTask } from '../src/background/url-extractor';
+import { extractDownloadableUrl, resolveUrl, isListyResponse, findUrlForTask, recordedLongId, findTaskIdByShape } from '../src/background/url-extractor';
 import { DEFAULT_RULES } from '../src/shared/rules';
 
 const KEYS = DEFAULT_RULES.downloadableUrlKeys;
@@ -223,5 +223,54 @@ describe('findUrlForTask - listy 响应里按 task_id 匹配', () => {
       found: true,
       url: 'https://storage.jd.com/file.xlsx',
     });
+  });
+});
+
+// 京东商智「先建任务再轮询」导出的 taskId 形状识别——submit 返回新 taskId，但不在
+// taskIdKeys 白名单里、19 位超 JS 安全整数。用录制 URL 里 taskId 的位数当模板去认。
+describe('recordedLongId', () => {
+  it('从京东 poll URL 抠出 19 位 taskId', () => {
+    expect(recordedLongId([
+      'https://szgateway.jd.com/api/common/downloadCenter/getFileLink.ajax?taskId=2444174730864615424',
+    ])).toBe('2444174730864615424');
+  });
+  it('从 final storage URL 路径里抠出 taskId', () => {
+    expect(recordedLongId([
+      '',
+      'https://storage.jd.com/sz-store/jdsz/2444174730864615424/file_2026-06-02_2026-06-02.xlsx?Signature=x',
+    ])).toBe('2444174730864615424');
+  });
+  it('没有长数字时返回 null', () => {
+    expect(recordedLongId(['https://x.com/a.ajax?type=spu', ''])).toBe(null);
+  });
+  it('短数字（日期 8 位 / 时间戳 13 位）不误当 taskId', () => {
+    expect(recordedLongId(['https://x.com/dl?date=20260602&t=1780479915571'])).toBe(null);
+  });
+});
+
+describe('findTaskIdByShape', () => {
+  const recorded = '2444174730864615424'; // 19 位
+  it('Case A：响应里有同位数的新 taskId（数字字面量，精度不丢）', () => {
+    const raw = '{"code":0,"success":true,"data":2444174730864615999,"traceId":null}';
+    expect(findTaskIdByShape(raw, recorded)).toBe('2444174730864615999');
+  });
+  it('Case A：新 taskId 是字符串也能认', () => {
+    const raw = '{"code":0,"data":{"taskId":"2444174730900000001"},"traceId":null}';
+    expect(findTaskIdByShape(raw, recorded)).toBe('2444174730900000001');
+  });
+  it('Case B：响应只回 success、没有同位数数字 → null（不误命中）', () => {
+    const raw = '{"code":0,"success":true,"data":true,"traceId":null}';
+    expect(findTaskIdByShape(raw, recorded)).toBe(null);
+  });
+  it('响应里只有旧 taskId（回显）时不返回它', () => {
+    const raw = '{"data":2444174730864615424,"traceId":null}';
+    expect(findTaskIdByShape(raw, recorded)).toBe(null);
+  });
+  it('时间戳/商品 ID 等不同位数的数字不误命中', () => {
+    const raw = '{"otm":1780479915571,"masterId":590414,"spuId":10023678958482}';
+    expect(findTaskIdByShape(raw, recorded)).toBe(null);
+  });
+  it('recordedId 为空时返回 null', () => {
+    expect(findTaskIdByShape('{"data":123}', '')).toBe(null);
   });
 });

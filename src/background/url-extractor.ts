@@ -133,3 +133,33 @@ export function findUrlForTask(
   }
   return searchSubtree(obj);
 }
+
+/** 从录制的 poll / final URL 里捞出录制时那个长数字任务 ID（snowflake 风格，≥16 位）。
+ *  京东商智这类导出把 taskId 焊在 URL 里：
+ *    poll  getFileLink.ajax?taskId=2444174730864615424
+ *    final storage.jd.com/sz-store/jdsz/2444174730864615424/...
+ *  我们用它的「位数」当模板，去 submit 响应里认新任务 ID（见 findTaskIdByShape）。 */
+export function recordedLongId(urls: string[]): string | null {
+  for (const u of urls) {
+    const m = (u || '').match(/\d{16,}/);
+    if (m) return m[0];
+  }
+  return null;
+}
+
+/** submit 响应里按「和录制 taskId 同样位数、但值不同」认新任务 ID。
+ *
+ *  为什么不解析 JSON 再找字段：京东 taskId 是 19 位，超过 JS 安全整数（2^53≈16 位），
+ *  JSON.parse 当成 number 会丢精度（...615424 → ...615400）。所以**直接在原始响应文本上
+ *  正则**——数字/字符串两种返回方式都稳，且字段名叫什么都无所谓。
+ *
+ *  只在 findTaskId（关键字白名单 + hex）扑空时兜底用——不打扰已经能正常识别的平台。
+ *  锚定在录制 taskId 的精确位数上，把误命中（时间戳 13 位 / 商品 ID 10 位）挡在外面。 */
+export function findTaskIdByShape(rawResponseText: string, recordedId: string): string | null {
+  if (!recordedId) return null;
+  const re = new RegExp(`\\d{${recordedId.length}}`, 'g');
+  for (const m of rawResponseText.match(re) || []) {
+    if (m !== recordedId) return m;
+  }
+  return null;
+}

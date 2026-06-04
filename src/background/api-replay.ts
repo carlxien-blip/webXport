@@ -520,7 +520,35 @@ function inTabReplay(
 
         // isListyResponse + findUrlForTask 抽到 ./url-extractor 了，看那边的定义
 
-        const taskId = findTaskId(submitData);
+        // ⚠️ 字面复制自 ./url-extractor 的 recordedLongId / findTaskIdByShape。改一边必须同时改另一边。
+        // 京东商智这类导出：submit 返回的新 taskId 不在 taskIdKeys 白名单里、且是 19 位数字
+        // （JSON.parse 会丢精度），findTaskId 认不出 → 退回 poll 录制时写死的旧 taskId → 抓旧文件。
+        // 兜底：用录制 poll/final URL 里 taskId 的「位数」当模板，去原始响应文本里认新 ID。
+        function recordedLongId(urls: string[]): string | null {
+          for (const u of urls) {
+            const m = (u || '').match(/\d{16,}/);
+            if (m) return m[0];
+          }
+          return null;
+        }
+        function findTaskIdByShape(rawResponseText: string, recordedId: string): string | null {
+          if (!recordedId) return null;
+          const re = new RegExp(`\\d{${recordedId.length}}`, 'g');
+          for (const m of rawResponseText.match(re) || []) {
+            if (m !== recordedId) return m;
+          }
+          return null;
+        }
+
+        let taskId = findTaskId(submitData);
+        if (!taskId) {
+          const recordedId = recordedLongId([...chain.polls.map(p => p.url), chain.final ? chain.final.url : '']);
+          const shaped = recordedId ? findTaskIdByShape(submitText, recordedId) : null;
+          if (shaped) {
+            taskId = shaped;
+            debug.push('task_id by shape-match (recorded len=' + (recordedId as string).length + '): ' + shaped);
+          }
+        }
         if (taskId) debug.push('task_id=' + taskId);
         else debug.push('no task_id detected — will poll as-is and accept any URL in response');
 
