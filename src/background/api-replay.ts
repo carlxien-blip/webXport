@@ -48,8 +48,12 @@ export interface ApiReplayResult {
  * 在指定 tab 内执行一条 API 链路重放。
  * tab 必须已经 navigate 到目标平台并加载完成。
  */
-export async function replayApiChain(tabId: number, chain: ApiChain): Promise<ApiReplayResult> {
-  console.log('[api-replay] replayApiChain enter tab=', tabId, 'chain has submit/polls/final:', !!chain.submit, chain.polls.length, !!chain.final);
+export async function replayApiChain(
+  tabId: number,
+  chain: ApiChain,
+  opts?: { submitOnly?: boolean }
+): Promise<ApiReplayResult> {
+  console.log('[api-replay] replayApiChain enter tab=', tabId, 'chain has submit/polls/final:', !!chain.submit, chain.polls.length, !!chain.final, opts?.submitOnly ? '(submitOnly)' : '');
 
   // 字节系（抖店罗盘 等）走 MAIN world：bdms 在页面里包了 window.fetch，
   // 自动给 URL 加 a_bogus / msToken。我们剥掉录制时的旧值，让 bdms 为
@@ -86,7 +90,7 @@ export async function replayApiChain(tabId: number, chain: ApiChain): Promise<Ap
       target: { tabId },
       world: targetWorld,
       func: inTabReplay,
-      args: [chain, keyLists],
+      args: [chain, keyLists, !!opts?.submitOnly],
     });
     console.log('[api-replay] executeScript returned, frames:', injection.length);
 
@@ -94,13 +98,15 @@ export async function replayApiChain(tabId: number, chain: ApiChain): Promise<Ap
       return { ok: false, error: 'executeScript returned 0 frames' };
     }
     const first = injection[0];
-    const result = first.result as { url?: string; base64?: string; error?: string; debug?: string[] } | undefined;
+    const result = first.result as { url?: string; base64?: string; error?: string; debug?: string[]; submitDone?: boolean } | undefined;
     if (result?.debug?.length) {
       console.log('[api-replay] in-tab debug breadcrumbs:');
       for (const line of result.debug) console.log('   →', line);
     }
     if (!result) return { ok: false, error: 'executeScript returned no result' };
     if (result.error) return { ok: false, error: result.error };
+    // submitOnly：建任务成功即返回，不要求 url/base64（京东下载中心流由 runner 接管后续）。
+    if (opts?.submitOnly) return { ok: true };
     if (!result.url && !result.base64) return { ok: false, error: 'no url or base64 in result' };
 
     if (result.url) console.log('[api-replay] got final url:', result.url.slice(0, 120));
@@ -126,8 +132,9 @@ export async function replayApiChain(tabId: number, chain: ApiChain): Promise<Ap
 
 function inTabReplay(
   chain: ApiChain,
-  keyLists: { taskIdKeys: string[]; taskIdUrlParamKeys: string[]; downloadableUrlKeys: string[] }
-): Promise<{ url?: string; base64?: string; error?: string; debug?: string[] }> {
+  keyLists: { taskIdKeys: string[]; taskIdUrlParamKeys: string[]; downloadableUrlKeys: string[] },
+  submitOnly: boolean
+): Promise<{ url?: string; base64?: string; error?: string; debug?: string[]; submitDone?: boolean }> {
   return (async () => {
     const debug: string[] = [];
     debug.push('entered ISOLATED world, chain has submit=' + !!chain.submit + ', polls=' + chain.polls.length + ', final=' + !!chain.final);
@@ -440,6 +447,9 @@ function inTabReplay(
       }
       debug.push('submit HTTP ' + submitStatus);
       if (submitStatus < 200 || submitStatus >= 300) return { error: 'submit HTTP ' + submitStatus, debug };
+      // submitOnly：建任务请求已 2xx，任务已在服务器排队生成。后续（导航下载中心 + 按日期
+      // 点下载）由 runner 的京东下载中心编排接管——这里到此为止，不跑被反爬挡死的 getTaskList。
+      if (submitOnly) { debug.push('submitOnly: task submitted (HTTP ' + submitStatus + '), handing off'); return { debug, submitDone: true }; }
       // 服务器 200 但 body 不是 JSON（比如 CDN 拦截 / 鉴权过期返回 HTML 错误页）
       // → 不要让 chain crash，明确报错让上层走诊断 / fallback。
       let submitData: unknown;

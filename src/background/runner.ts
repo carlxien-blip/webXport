@@ -4,7 +4,7 @@ import type { ContentToBackground, RunState } from '../shared/messages';
 import { recordRunResult } from './storage';
 import { deliverToFrame, resolveFrameId } from './inject';
 import { replayApiChain } from './api-replay';
-import { applyValuesToChains, resolveValues } from './api-params';
+import { applyValuesToChains, resolveValues, detectStaleExport } from './api-params';
 import { hasRequestBoundSignHeaders } from '../shared/signing';
 import { waitForDownloadValidation } from './downloads';
 import { unzipSync } from 'fflate';
@@ -181,6 +181,23 @@ export async function runScript(
         reportSuccessfulRun(script.targetUrl).catch(() => { /* never throw from telemetry */ });
         return result;
       }
+
+      // 安全分流：只有「常规 API replay 跑出了旧数据（Phase 1 判 stale）」且这条链是
+      // 京东下载中心模式时，才回退到京东专用流。这样**完全不碰任何现在能跑的脚本**——
+      // 跑成功的（jd-shop 等）在上面就 return 了，根本到不了这里。
+      const jdIdx = script.apiChains.findIndex(isJdDownloadCenterChain);
+      if (jdIdx >= 0 && /拉到旧数据/.test(result.error ?? '')) {
+        console.log('[webxport] API replay 判 stale → 京东下载中心专用流');
+        const jd = await runJdDownloadCenter(script, jdIdx, startedAt, userParams);
+        if (jd.status === 'success') {
+          const ok = { ...jd, mode: 'api' as const };
+          await recordRunResult(script.id, ok);
+          reportSuccessfulRun(script.targetUrl).catch(() => {});
+          return ok;
+        }
+        result = { ...result, error: `${result.error}；京东下载中心专用流也未成：${jd.error ?? '(无详情)'}` };
+      }
+
       // API replay 失败——能 fallback 到 click replay 吗？平台反爬硬（alimama
       // 这种）或 chain 检测过时时，click replay 通常还能跑通。条件：
       //   - script 有 steps（录制时的点击序列），不然 doRun 跑不起来
@@ -372,6 +389,16 @@ async function runApiReplay(
       }
     }
 
+    // 静默坑兜底：API replay 抓到「旧任务」时文件名/URL 里的日期跟请求的不沾
+    // （京东 submit 不回 taskId、重放 poll 旧 taskId 的场景）。判定 stale → 当本 chain
+    // 失败，触发上层 fallback 到 click replay，并把失败上报服务器——不再静默存旧数据。
+    const stale = detectStaleExport(resolvedValues, filename + ' ' + (urlForDownload ?? ''));
+    if (stale) {
+      console.warn('[api-replay] chain', i + 1, 'STALE: 文件日期', stale.found.join('/'), '≠ 请求', stale.requested.join('/'));
+      errors.push(`chain ${i + 1} 拉到旧数据：文件日期 ${stale.found.join('/')} ≠ 请求 ${stale.requested.join('/')}（平台异步导出/反爬，API 路抓到了旧任务）`);
+      continue;
+    }
+
     const downloadUrl = base64
       ? 'data:application/octet-stream;base64,' + base64
       : urlForDownload!;
@@ -410,6 +437,125 @@ async function runApiReplay(
     error: errors.length > 0 ? errors.join('; ') : undefined,
     downloadedFiles: active ? [...active.downloadedFiles] : [],
   };
+}
+
+// ─── 京东商智下载中心专用流 ─────────────────────────────────────────────
+// 京东离线导出是异步的：submit 建任务（不回 taskId）→ 任务进「下载中心」列表 →
+// 在那个页面刷新等就绪 → 点下载。API 路死在反爬（getTaskList -407），多标签点击
+// 重放也跟不过去。这里的解法：submit 建任务后，把当前标签**直接导航**到下载中心页
+// （绕开新标签），让京东自己的页面调 getTaskList（它带签名）渲染列表，我们按「报表
+// 日期」找到就绪那条、点它的下载按钮——所有签名请求都由京东页面自己发，反爬不沾。
+
+function isJdDownloadCenterChain(chain: { submit?: { url: string }; polls?: { url: string }[] }): boolean {
+  const submitUrl = chain.submit?.url ?? '';
+  const pollUrl = chain.polls?.[0]?.url ?? '';
+  return /(?:^|\.)szgateway\.jd\.com/.test(submitUrl) && /\/downloadCenter\/getFileLink\b/.test(pollUrl);
+}
+
+function downloadCenterUrlFromSteps(steps: Script['steps']): string | null {
+  for (const s of steps) {
+    const f = (s as { frameUrl?: string }).frameUrl;
+    if (f && /reports?-center\/download-center/.test(f)) return f;
+  }
+  return null;
+}
+
+/** 报表日期 = 解析后的 begin/start 日期（不是 compare 对比区间）。 */
+function pickReportDate(resolved: Record<string, string>): string | null {
+  for (const [k, v] of Object.entries(resolved)) {
+    if (/begin|start/i.test(k) && !/compare/i.test(k) && /^\d{4}-\d{2}-\d{2}$/.test(v)) return v;
+  }
+  for (const v of Object.values(resolved)) if (/^\d{4}-\d{2}-\d{2}$/.test(v)) return v;
+  return null;
+}
+
+/** 注入下载中心页面：找「taskName 含目标日期 + 已就绪（非正在生成）」的最新任务行，点它的下载。
+ *  通用启发式（不写死京东 DOM）：行容器文本含日期且不含「正在生成/生成中/排队」，
+ *  行内找文本正好是「下载」的可点元素。返回点没点到 + 是否有同日期但还在生成的行。 */
+function clickReadyDownloadForDate(targetDate: string): { clicked: boolean; generating: boolean; rows: number } {
+  const rowSel = 'tr,[class*="row"],[class*="Row"],li';
+  const rows = Array.from(document.querySelectorAll(rowSel));
+  let generating = false;
+  let matched = 0;
+  for (const row of rows) {
+    const txt = row.textContent || '';
+    if (txt.indexOf(targetDate) < 0) continue;
+    matched++;
+    if (/正在生成|生成中|处理中|排队中?|准备中/.test(txt)) { generating = true; continue; }
+    const clickable = Array.from(row.querySelectorAll('a,button,[role="button"],span,i')).find((e) => {
+      const t = (e.textContent || '').trim();
+      return t === '下载' && (e as HTMLElement).offsetParent !== null;
+    });
+    if (clickable) { (clickable as HTMLElement).click(); return { clicked: true, generating: false, rows: matched }; }
+  }
+  return { clicked: false, generating, rows: matched };
+}
+
+async function runJdDownloadCenter(
+  script: Script,
+  chainIdx: number,
+  startedAt: number,
+  userParams: Record<string, string>
+): Promise<RunResult> {
+  const apiParams = script.apiParams ?? [];
+  const resolvedValues = resolveValues(apiParams, userParams);
+  const reportDate = pickReportDate(resolvedValues);
+  const dcUrl = downloadCenterUrlFromSteps(script.steps);
+  const chain = applyValuesToChains(script.apiChains!, apiParams, resolvedValues)[chainIdx];
+
+  const fail = (error: string): RunResult => ({
+    startedAt, endedAt: Date.now(), status: 'failed', error,
+    downloadedFiles: active ? [...active.downloadedFiles] : [],
+  });
+
+  if (!reportDate) return fail('京东下载中心流：拿不到报表日期（脚本没暴露 begin_date 参数？）');
+  if (!dcUrl) return fail('京东下载中心流：录制步骤里找不到下载中心页面 URL');
+
+  const tab = await openOrFocusTab(script.targetUrl);
+  if (tab.id === undefined) return fail('无法获取 tab id');
+  const tabId = tab.id;
+  await waitForTabComplete(tabId);
+
+  active = {
+    scriptId: script.id, script, tabId, startedAt, downloadedFiles: [],
+    lastDoneStepIndex: -1, drainEndsAt: null, drainTimer: null, resolve: () => {},
+    mode: 'api', apiFilenameOverrides: [], resolvedParamValues: resolvedValues,
+  };
+  const aborted = () => !active || active.scriptId !== script.id || active.tabId !== tabId;
+
+  console.log('[jd-dc] submit 建任务 date=', reportDate, 'dcUrl=', dcUrl);
+  const sub = await replayApiChain(tabId, chain, { submitOnly: true });
+  if (!sub.ok) return fail('京东建任务失败：' + (sub.error ?? '未知'));
+
+  await chrome.tabs.update(tabId, { url: dcUrl });
+  await waitForTabComplete(tabId);
+
+  const filesBefore = active.downloadedFiles.length;
+  let clicked = false;
+  for (let i = 0; i < 40; i++) {
+    if (aborted()) return fail('用户中止');
+    try {
+      const inj = await chrome.scripting.executeScript({ target: { tabId }, func: clickReadyDownloadForDate, args: [reportDate] });
+      const out = inj[0]?.result as { clicked: boolean; generating: boolean; rows: number } | undefined;
+      console.log('[jd-dc] 找下载 attempt', i, out);
+      if (out?.clicked) { clicked = true; break; }
+    } catch (e) {
+      console.warn('[jd-dc] executeScript err:', (e as Error).message);
+    }
+    await new Promise((r) => setTimeout(r, 2000));
+    await chrome.tabs.reload(tabId);
+    await waitForTabComplete(tabId);
+  }
+  if (!clicked) return fail(`下载中心 60 秒内没等到「${reportDate}」的就绪任务`);
+
+  // 页面点了下载 → chrome.downloads 触发 → downloads.ts 归档进 active.downloadedFiles
+  for (let i = 0; i < 30; i++) {
+    if (active && active.downloadedFiles.length > filesBefore) {
+      return { startedAt, endedAt: Date.now(), status: 'success', downloadedFiles: [...active.downloadedFiles] };
+    }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  return fail('点了下载但 30 秒内没看到文件落地');
 }
 
 async function doRun(script: Script, startedAt: number): Promise<RunResult> {

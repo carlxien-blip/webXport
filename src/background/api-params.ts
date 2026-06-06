@@ -683,3 +683,35 @@ function setByPointer(root: unknown, pointer: string, value: string | number): v
     (cur as Record<string, unknown>)[last] = value;
   }
 }
+
+/** 从字符串里抠出所有日期 token，归一化成 YYYY-MM-DD（覆盖 YYYY-MM-DD / YYYY/MM/DD / YYYYMMDD）。
+ *  YYYYMMDD 用前后非数字边界 + 合法年月日校验，避免把 taskId / 时间戳的数字段误当日期。 */
+export function extractDatesNormalized(s: string): string[] {
+  const out: string[] = [];
+  for (const m of s.matchAll(/(\d{4})[-/](\d{2})[-/](\d{2})/g)) {
+    out.push(`${m[1]}-${m[2]}-${m[3]}`);
+  }
+  for (const m of s.matchAll(/(?<!\d)(\d{4})(\d{2})(\d{2})(?!\d)/g)) {
+    const y = +m[1], mo = +m[2], d = +m[3];
+    if (y >= 2020 && y <= 2099 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
+      out.push(`${m[1]}-${m[2]}-${m[3]}`);
+    }
+  }
+  return out;
+}
+
+/** 检测 API replay 是否拉到了「旧数据」：下载文件名/URL 里的日期跟请求的日期完全不沾。
+ *  京东这类 submit 不回 taskId、重放抓到旧任务的场景——文件名带 _2026-06-02_2026-06-02_，
+ *  但请求的是 2026-06-05。返回非 null = 判定 stale，调用方当失败处理 + 回退 click。
+ *  保守：只在「请求有日期 且 名/URL 有日期 且 两边交集为空」时报，避免误伤区间/无日期场景。 */
+export function detectStaleExport(
+  resolvedValues: Record<string, string>,
+  urlOrName: string
+): { requested: string[]; found: string[] } | null {
+  const requested = [...new Set(Object.values(resolvedValues).filter((v) => /^\d{4}-\d{2}-\d{2}$/.test(v)))];
+  if (requested.length === 0) return null;
+  const found = [...new Set(extractDatesNormalized(urlOrName))];
+  if (found.length === 0) return null;
+  if (found.some((d) => requested.includes(d))) return null;
+  return { requested, found };
+}

@@ -1,0 +1,46 @@
+import { describe, it, expect } from 'vitest';
+import { extractDatesNormalized, detectStaleExport } from '../src/background/api-params';
+
+describe('extractDatesNormalized', () => {
+  it('YYYY-MM-DD', () => {
+    expect(extractDatesNormalized('582204_商品明细_2026-06-02_2026-06-02_x.xlsx'))
+      .toEqual(['2026-06-02', '2026-06-02']);
+  });
+  it('YYYYMMDD（抖店风格）', () => {
+    expect(extractDatesNormalized('全店报表_20260605_abc.xls')).toEqual(['2026-06-05']);
+  });
+  it('YYYY/MM/DD', () => {
+    expect(extractDatesNormalized('begin=2026/06/05')).toEqual(['2026-06-05']);
+  });
+  it('京东 final URL 里的 taskId(19位) / Expires(10位) 不被误当日期', () => {
+    const url = 'https://storage.jd.com/sz-store/jdsz/2444174730864615424/x_2026-06-02_2026-06-02_z.xlsx?Expires=1780529958&Signature=abc';
+    expect(extractDatesNormalized(url)).toEqual(['2026-06-02', '2026-06-02']);
+  });
+  it('非法 8 位数字（月日越界）不当日期', () => {
+    expect(extractDatesNormalized('id=20269999')).toEqual([]);
+  });
+});
+
+describe('detectStaleExport', () => {
+  const reqYesterday = { begin_date: '2026-06-05', end_date: '2026-06-05' };
+  it('京东抓到旧任务（文件 06-02 ≠ 请求 06-05）→ 判 stale', () => {
+    const name = '582204_商品明细_2026-06-02_2026-06-02_x.xlsx';
+    const s = detectStaleExport(reqYesterday, name);
+    expect(s).not.toBeNull();
+    expect(s!.found).toContain('2026-06-02');
+    expect(s!.requested).toContain('2026-06-05');
+  });
+  it('日期对上（06-05）→ 不 stale', () => {
+    expect(detectStaleExport(reqYesterday, 'x_2026-06-05_2026-06-05_y.xlsx')).toBeNull();
+  });
+  it('请求是区间，文件含区间端点 → 不 stale', () => {
+    const req = { begin_date: '2026-06-01', end_date: '2026-06-05' };
+    expect(detectStaleExport(req, 'x_2026-06-01_2026-06-05_y.xlsx')).toBeNull();
+  });
+  it('请求无日期参数 → 不判（返回 null）', () => {
+    expect(detectStaleExport({}, 'x_2026-06-02_y.xlsx')).toBeNull();
+  });
+  it('文件名不含日期 → 无法判（返回 null，不误伤）', () => {
+    expect(detectStaleExport(reqYesterday, 'report.xlsx')).toBeNull();
+  });
+});
