@@ -467,17 +467,20 @@ function clickReadyDownloadForDate(targetDate: string): { clicked: boolean; gene
     });
     if (clickable) { (clickable as HTMLElement).click(); return { clicked: true, generating: false, rows: matched }; }
   }
-  // 没点到 → 抓真实 DOM 回去诊断，按真页面写死选择器（不再盲猜）。
+  // 没点到 → 抓全真实 DOM 回去诊断，对着真页面写死选择器（不再盲猜、一次到位）。
   let sample = '';
   try {
-    if (firstDateRow) {
-      sample = '[dateRow] ' + (firstDateRow as HTMLElement).outerHTML.replace(/\s+/g, ' ').slice(0, 1400);
-    } else {
-      const dls = Array.from(document.querySelectorAll('a,button,span')).filter((e) => /下载/.test(e.textContent || '')).slice(0, 4);
-      const tbl = document.querySelector('table,[class*="table"],[class*="Table"]');
-      sample = '[noDateRow] 下载元素=[' + dls.map((e) => e.tagName + ':"' + (e.textContent || '').trim().slice(0, 12) + '"').join(', ')
-        + '] table=' + ((tbl as HTMLElement | null)?.outerHTML.replace(/\s+/g, ' ').slice(0, 1000) ?? '(无table)');
-    }
+    // 所有「下载」叶子元素：标签 + class + 文字——直接告诉我该点谁
+    const dlEls = Array.from(document.querySelectorAll('a,button,span,div,i'))
+      .filter((e) => e.children.length === 0 && /下载/.test(e.textContent || ''))
+      .slice(0, 10)
+      .map((e) => e.tagName.toLowerCase() + '.' + String((e as HTMLElement).className || '').trim().split(/\s+/).slice(0, 3).join('.') + '="' + (e.textContent || '').trim().slice(0, 10) + '"');
+    const rowHtml = firstDateRow
+      ? (firstDateRow as HTMLElement).outerHTML.replace(/\s+/g, ' ').slice(0, 3000)
+      : '(页面没有含日期 ' + targetDate + ' 的行)';
+    const tbl = document.querySelector('table,[class*="table" i],[class*="list" i]');
+    sample = '下载元素=[' + dlEls.join(' | ') + '] ‖ dateRow=' + rowHtml
+      + (firstDateRow ? '' : ' ‖ table=' + ((tbl as HTMLElement | null)?.outerHTML.replace(/\s+/g, ' ').slice(0, 1800) ?? '(无)'));
   } catch (e) { sample = 'sample err: ' + (e as Error).message; }
   return { clicked: false, generating, rows: matched, sample };
 }
@@ -529,10 +532,6 @@ async function runJdDownloadCenter(
       const inj = await chrome.scripting.executeScript({ target: { tabId }, func: clickReadyDownloadForDate, args: [reportDate] });
       const out = inj[0]?.result as { clicked: boolean; generating: boolean; rows: number; sample?: string } | undefined;
       console.log('[jd-dc] 找下载 attempt', i, 'clicked=', out?.clicked, 'rows=', out?.rows, 'generating=', out?.generating);
-      // 找不到下载按钮时，把真实 DOM 打进日志（会随失败诊断上报服务器）——据此写死选择器。
-      if (out && !out.clicked && out.sample && (i === 0 || i === 10 || i === 39)) {
-        console.log('[jd-dc] DOM sample attempt', i, ':', out.sample);
-      }
       if (out?.clicked) { clicked = true; break; }
     } catch (e) {
       console.warn('[jd-dc] executeScript err:', (e as Error).message);
@@ -541,7 +540,18 @@ async function runJdDownloadCenter(
     await chrome.tabs.reload(tabId);
     await waitForTabComplete(tabId);
   }
-  if (!clicked) return fail(`下载中心 60 秒内没等到「${reportDate}」的就绪任务`);
+  if (!clicked) {
+    // 没点到 → 抓一次新鲜的真实 DOM，分块打进日志（单条 ≤1800 避开 2000 截断、且是缓冲区
+    // 最末尾不被挤掉）。随失败诊断自动上报服务器，我据此对着真页面写死选择器。
+    try {
+      const inj = await chrome.scripting.executeScript({ target: { tabId }, func: clickReadyDownloadForDate, args: [reportDate] });
+      const s = (inj[0]?.result as { sample?: string } | undefined)?.sample ?? '(无 sample)';
+      for (let c = 0; c < s.length; c += 1800) {
+        console.log(`[jd-dc] DOM sample [${c}/${s.length}]: ${s.slice(c, c + 1800)}`);
+      }
+    } catch (e) { console.warn('[jd-dc] 抓 DOM sample 失败:', (e as Error).message); }
+    return fail(`下载中心 60 秒内没等到「${reportDate}」的就绪任务（DOM sample 已记入日志）`);
+  }
 
   // 页面点了下载 → chrome.downloads 触发 → downloads.ts 归档进 active.downloadedFiles
   for (let i = 0; i < 30; i++) {
