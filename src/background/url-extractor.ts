@@ -228,7 +228,7 @@ export function reportDateFromBody(bodyText: string | undefined): string | null 
   try {
     const obj = JSON.parse(bodyText) as Record<string, unknown>;
     for (const [k, v] of Object.entries(obj)) {
-      if (/^(start|begin)/i.test(k) && /compare/i.test(k) === false && typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)) {
+      if (/^(start|begin)/i.test(k) && !/compare/i.test(k) && typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)) {
         return v;
       }
     }
