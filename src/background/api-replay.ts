@@ -26,6 +26,10 @@ const MAIN_WORLD_HOSTS = [
   /(?:^|\.)alimama\.com$/i,
   /(?:^|\.)tmall\.com$/i,
   /(?:^|\.)taobao\.com$/i,
+  // 京东商智 szgateway：getTaskList 等接口要 user-mnp/user-mup 动态签名头（缺了返 -407
+  // 「不安全的请求」）。MAIN world 里 fetch 是页面被反爬钩过的 fetch，自动签名。
+  // L2 试验：成不成看 getTaskList 还报不报 -407。
+  /(?:^|\.)szgateway\.jd\.com$/i,
 ];
 
 export interface ApiReplayResult {
