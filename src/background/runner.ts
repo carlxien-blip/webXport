@@ -457,11 +457,13 @@ function clickReadyDownloadForDate(targetDate: string): { clicked: boolean; gene
   let firstDateRow: Element | null = null;
   for (const row of rows) {
     const txt = row.textContent || '';
-    if (txt.indexOf(targetDate) < 0) continue;
+    // 日期必须出现在文件名里（_日期_ / _日期 形式），不能是创建时间列——京东文件名
+    // 是 ..._2026-06-05_2026-06-05，创建时间却可能是别的日子（06-05 的数据 06-06 生成）。
+    if (txt.indexOf('_' + targetDate) < 0 && txt.indexOf(targetDate + '_') < 0) continue;
     matched++;
     if (!firstDateRow) firstDateRow = row;
     if (/正在生成|生成中|处理中|排队中?|准备中/.test(txt)) { generating = true; continue; }
-    const clickable = Array.from(row.querySelectorAll('a,button,[role="button"],span,i')).find((e) => {
+    const clickable = Array.from(row.querySelectorAll('a,button,[role="button"]')).find((e) => {
       const t = (e.textContent || '').trim();
       return t === '下载' && (e as HTMLElement).offsetParent !== null;
     });
@@ -526,22 +528,27 @@ async function runJdDownloadCenter(
 
   const filesBefore = active.downloadedFiles.length;
   let clicked = false;
-  for (let i = 0; i < 40; i++) {
+  // 京东下载中心是 SPA：reload 后要异步拉数据才渲染表格。所以**别 reload-spam**——先等
+  // SPA 渲染再查；只有「该日期任务还在生成」或长时间没出现时才 reload 刷新状态。
+  for (let i = 0; i < 30; i++) {
     if (aborted()) return fail('用户中止');
+    await new Promise((r) => setTimeout(r, 2500)); // 给 SPA 异步渲染时间
     try {
-      // allFrames：京东下载中心任务表在 iframe 里，顶层 frame 只有空菜单壳。跑进所有 frame。
       const inj = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: clickReadyDownloadForDate, args: [reportDate] });
       const outs = inj.map((r) => r.result as { clicked: boolean; generating: boolean; rows: number; sample?: string } | undefined).filter(Boolean) as { clicked: boolean; generating: boolean; rows: number; sample?: string }[];
       const anyClicked = outs.some((o) => o.clicked);
       const totalRows = outs.reduce((a, o) => a + (o.rows || 0), 0);
-      console.log('[jd-dc] 找下载 attempt', i, 'frames=', inj.length, 'clicked=', anyClicked, 'rows=', totalRows, 'generating=', outs.some((o) => o.generating));
+      const anyGenerating = outs.some((o) => o.generating);
+      console.log('[jd-dc] 找下载 attempt', i, 'frames=', inj.length, 'clicked=', anyClicked, 'rows=', totalRows, 'generating=', anyGenerating);
       if (anyClicked) { clicked = true; break; }
+      // 该日期任务在生成中 → reload 刷新状态；或每 6 次兜底 reload 一次（防表格没刷新）。
+      if (anyGenerating || (i > 0 && i % 6 === 0)) {
+        await chrome.tabs.reload(tabId);
+        await waitForTabComplete(tabId);
+      }
     } catch (e) {
       console.warn('[jd-dc] executeScript err:', (e as Error).message);
     }
-    await new Promise((r) => setTimeout(r, 2000));
-    await chrome.tabs.reload(tabId);
-    await waitForTabComplete(tabId);
   }
   if (!clicked) {
     // 没点到 → 抓一次新鲜的真实 DOM，分块打进日志（单条 ≤1800 避开 2000 截断、且是缓冲区
