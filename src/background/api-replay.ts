@@ -610,15 +610,24 @@ function inTabReplay(
           const reportDate = reportDateFromBody(typeof submitInit.body === 'string' ? submitInit.body : undefined);
           if (listUrl && reportDate) {
             debug.push('Case-B download-center: list=' + listUrl.slice(0, 80) + ' date=' + reportDate);
-            for (let i = 0; i < 12; i++) {
+            for (let i = 0; i < 40; i++) {
               if (isAborted()) return { error: 'aborted by user', debug };
               try {
                 const lr = await fetch(listUrl, { method: 'GET', credentials: 'include', headers: buildHeaders(chain.polls[0]) });
-                const picked = pickTaskIdByDate(JSON.parse(await lr.text()), reportDate, keyLists.taskIdKeys);
-                if (picked) { taskId = picked; debug.push('task_id from getTaskList[' + reportDate + ']: ' + picked); break; }
-              } catch (e) { debug.push('getTaskList err: ' + (e as Error).message); }
+                const txt = await lr.text();
+                if (i === 0) debug.push('getTaskList HTTP ' + lr.status + ' ct=' + (lr.headers.get('content-type') || '?') + ' body[0..240]: ' + txt.slice(0, 240));
+                const parsed = JSON.parse(txt);
+                const picked = pickTaskIdByDate(parsed, reportDate, keyLists.taskIdKeys);
+                if (picked) { taskId = picked; debug.push('task_id from getTaskList[' + reportDate + '] attempt ' + i + ': ' + picked); break; }
+                if (i === 0 || i === 8 || i === 20) {
+                  const names = JSON.stringify(parsed).match(/"taskName":"[^"]*"/g) || [];
+                  const hit = names.filter(n => n.indexOf(reportDate) >= 0).length;
+                  debug.push('getTaskList attempt ' + i + ': ' + names.length + ' tasks total, ' + hit + ' match ' + reportDate + (names[0] ? ' | newest=' + names[0].slice(0, 80) : ''));
+                }
+              } catch (e) { debug.push('getTaskList err (attempt ' + i + '): ' + (e as Error).message); }
               await new Promise(r => setTimeout(r, 1500));
             }
+            if (!taskId) debug.push('Case-B: no task matching ' + reportDate + ' after 40 attempts (60s)');
           }
         }
         if (taskId) debug.push('task_id=' + taskId);
