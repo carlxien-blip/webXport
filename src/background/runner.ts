@@ -467,7 +467,20 @@ function clickReadyDownloadForDate(targetDate: string): { clicked: boolean; gene
       const t = (e.textContent || '').trim();
       return t === '下载' && (e as HTMLElement).offsetParent !== null;
     });
-    if (clickable) { (clickable as HTMLElement).click(); return { clicked: true, generating: false, rows: matched }; }
+    if (clickable) {
+      const el = clickable as HTMLElement;
+      // JMT 是 React 组件，光 .click() 可能不触发；补完整 pointer+mouse 事件序列。
+      try { el.scrollIntoView({ block: 'center' }); } catch { /* noop */ }
+      for (const type of ['pointerover', 'pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+        try {
+          const Ctor = type.indexOf('pointer') === 0 ? PointerEvent : MouseEvent;
+          el.dispatchEvent(new Ctor(type, { bubbles: true, cancelable: true, view: window }));
+        } catch { try { el.click(); } catch { /* noop */ } }
+      }
+      // 回传被点那行的真实文本（含状态列）——诊断它点的时候到底是「已生成」还是还在生成。
+      const rowText = (row.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 260);
+      return { clicked: true, generating: false, rows: matched, sample: 'CLICKED-row: ' + rowText };
+    }
   }
   // 没点到 → 抓全真实 DOM 回去诊断，对着真页面写死选择器（不再盲猜、一次到位）。
   let sample = 'frame=' + location.href.slice(0, 90) + ' ‖ ';
@@ -540,7 +553,12 @@ async function runJdDownloadCenter(
       const totalRows = outs.reduce((a, o) => a + (o.rows || 0), 0);
       const anyGenerating = outs.some((o) => o.generating);
       console.log('[jd-dc] 找下载 attempt', i, 'frames=', inj.length, 'clicked=', anyClicked, 'rows=', totalRows, 'generating=', anyGenerating);
-      if (anyClicked) { clicked = true; break; }
+      if (anyClicked) {
+        const clickedSample = outs.find((o) => o.clicked)?.sample;
+        if (clickedSample) console.log('[jd-dc]', clickedSample);
+        clicked = true;
+        break;
+      }
       // 该日期任务在生成中 → reload 刷新状态；或每 6 次兜底 reload 一次（防表格没刷新）。
       if (anyGenerating || (i > 0 && i % 6 === 0)) {
         await chrome.tabs.reload(tabId);
