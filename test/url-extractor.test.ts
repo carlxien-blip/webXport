@@ -6,7 +6,7 @@
 //   修法：识别 `//host/path` 形态，自动补 `https:`。
 
 import { describe, it, expect } from 'vitest';
-import { extractDownloadableUrl, resolveUrl, isListyResponse, findUrlForTask, recordedLongId, findTaskIdByShape } from '../src/background/url-extractor';
+import { extractDownloadableUrl, resolveUrl, isListyResponse, findUrlForTask, recordedLongId, findTaskIdByShape, pickTaskIdByDate, jdTaskListUrl, reportDateFromBody } from '../src/background/url-extractor';
 import { DEFAULT_RULES } from '../src/shared/rules';
 
 const KEYS = DEFAULT_RULES.downloadableUrlKeys;
@@ -277,5 +277,82 @@ describe('findTaskIdByShape', () => {
   });
   it('recordedId 为空时返回 null', () => {
     expect(findTaskIdByShape('{"data":123}', '')).toBe(null);
+  });
+});
+
+// 京东商智下载中心列表（真实响应裁剪）——submit 不回 taskId，按 taskName 里的日期捞最新任务。
+describe('pickTaskIdByDate（JD 下载中心列表，真实数据）', () => {
+  const KEYS = ['task_id', 'taskId', 'taskID', 'id'];
+  // 取自用户真机抓的 downloadCenter 列表（时间倒序，最新在前）
+  const list = {
+    header: { code: 0, desc: 'success' },
+    body: {
+      data: [
+        { createTime: '2026-06-04 23:48:39', taskName: '582204_商品明细_离线_包括对比时间_分天下载_2026-06-03_2026-06-03', taskId: '2445082176493637632', taskStatues: 2 },
+        { createTime: '2026-06-04 23:43:09', taskName: '582204_商品明细_离线_包括对比时间_分天下载_2026-06-03_2026-06-03', taskId: '2445079412255617024', taskStatues: 2 },
+        { createTime: '2026-06-04 18:50:45', taskName: '582204_商品明细_离线_包括对比时间_分天下载_2026-06-02_2026-06-02', taskId: '2444932235535769600', taskStatues: 2 },
+        { createTime: '2026-06-03 17:45:43', taskName: '582204_商品明细_离线_包括对比时间_分天下载_2026-06-02_2026-06-02', taskId: '2444174730864615424', taskStatues: 2 },
+        { createTime: '2026-06-01 14:05:07', taskName: '582204_商品明细_离线_包括对比时间_分天下载_2026-05-31_2026-05-31', taskId: '2442614147247407104', taskStatues: 2 },
+      ],
+      traceId: null,
+    },
+    errors: null,
+  };
+  it('06-03 → 最新的那条 06-03 任务（列表第一条）', () => {
+    expect(pickTaskIdByDate(list, '2026-06-03', KEYS)).toBe('2445082176493637632');
+  });
+  it('06-02 → 最新的 06-02（18:50 那条），不是录制时写死的旧 17:45', () => {
+    expect(pickTaskIdByDate(list, '2026-06-02', KEYS)).toBe('2444932235535769600');
+    expect(pickTaskIdByDate(list, '2026-06-02', KEYS)).not.toBe('2444174730864615424');
+  });
+  it('05-31 → 对应日期任务', () => {
+    expect(pickTaskIdByDate(list, '2026-05-31', KEYS)).toBe('2442614147247407104');
+  });
+  it('列表里还没有该日期 → null（继续轮询）', () => {
+    expect(pickTaskIdByDate(list, '2026-06-04', KEYS)).toBe(null);
+  });
+  it('taskId 是 19 位字符串，整段返回不丢精度', () => {
+    expect(pickTaskIdByDate(list, '2026-06-03', KEYS)).toHaveLength(19);
+  });
+});
+
+describe('jdTaskListUrl（从 getFileLink 推导下载中心列表接口）', () => {
+  it('getFileLink.ajax?taskId=X → getTaskList.ajax（去掉 query）', () => {
+    expect(jdTaskListUrl([
+      'https://szgateway.jd.com/api/common/downloadCenter/getFileLink.ajax?taskId=2444174730864615424',
+    ])).toBe('https://szgateway.jd.com/api/common/downloadCenter/getTaskList.ajax');
+  });
+  it('多个 poll 里只挑 getFileLink 那条', () => {
+    expect(jdTaskListUrl([
+      'https://szgateway.jd.com/api/common/foo/bar.ajax',
+      'https://szgateway.jd.com/api/common/downloadCenter/getFileLink.ajax?taskId=9',
+    ])).toBe('https://szgateway.jd.com/api/common/downloadCenter/getTaskList.ajax');
+  });
+  it('不是这个模式 → null', () => {
+    expect(jdTaskListUrl(['https://x.com/api/export?id=1'])).toBe(null);
+    expect(jdTaskListUrl([])).toBe(null);
+  });
+});
+
+describe('reportDateFromBody（从 submit body 取报表日期）', () => {
+  it('取 startDate（报表区间），不是 compareStartDate（对比区间）', () => {
+    const body = JSON.stringify({
+      proType: 'spu', startDate: '2026-06-03', endDate: '2026-06-03',
+      compareStartDate: '2026-06-02', compareEndDate: '2026-06-02',
+    });
+    expect(reportDateFromBody(body)).toBe('2026-06-03');
+  });
+  it('字段顺序里 compare 在前也不会被误取', () => {
+    const body = JSON.stringify({
+      compareStartDate: '2026-06-02', startDate: '2026-06-03', endDate: '2026-06-03',
+    });
+    expect(reportDateFromBody(body)).toBe('2026-06-03');
+  });
+  it('非 JSON body 退回第一个日期', () => {
+    expect(reportDateFromBody('begin=2026-06-03&end=2026-06-03')).toBe('2026-06-03');
+  });
+  it('空 body → null', () => {
+    expect(reportDateFromBody(undefined)).toBe(null);
+    expect(reportDateFromBody('{}')).toBe(null);
   });
 });

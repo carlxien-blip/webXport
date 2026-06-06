@@ -155,6 +155,42 @@ export function recordedLongId(urls: string[]): string | null {
  *
  *  只在 findTaskId（关键字白名单 + hex）扑空时兜底用——不打扰已经能正常识别的平台。
  *  锚定在录制 taskId 的精确位数上，把误命中（时间戳 13 位 / 商品 ID 10 位）挡在外面。 */
+/** 异步「下载中心列表」模式：submit 只建任务、不回 taskId，taskId 要从下载中心列表
+ *  按日期捞（京东商智 jdsz）。在列表响应里找 taskName/name 含 targetDate、且最靠前
+ *  （列表通常时间倒序＝最新在前）那条任务的 id。
+ *  返回 null = 列表里还没出现该日期的任务（继续轮询）。 */
+export function pickTaskIdByDate(obj: unknown, targetDate: string, taskIdKeys: string[]): string | null {
+  function findTaskArray(o: unknown): Record<string, unknown>[] | null {
+    if (Array.isArray(o)) {
+      const objs = o.filter((x): x is Record<string, unknown> => !!x && typeof x === 'object');
+      if (objs.length > 0 && objs.some(x => taskIdKeys.some(k => k in x))) return objs;
+    }
+    if (o && typeof o === 'object') {
+      for (const v of Object.values(o as Record<string, unknown>)) {
+        const r = findTaskArray(v);
+        if (r) return r;
+      }
+    }
+    return null;
+  }
+  const tasks = findTaskArray(obj);
+  if (!tasks) return null;
+  for (const t of tasks) {
+    // 只在「文件名」类字段里匹配数据日期——不能碰 createTime/modifiedTime：06-03 的数据
+    // 可能是 06-04 才生成的，拿生成时间匹配会张冠李戴。
+    const mentionsDate = Object.entries(t).some(
+      ([k, v]) => /name|file|title/i.test(k) && typeof v === 'string' && v.includes(targetDate),
+    );
+    if (!mentionsDate) continue;
+    for (const k of taskIdKeys) {
+      const v = t[k];
+      if (typeof v === 'string' && v.length > 0) return v;
+      if (typeof v === 'number' && Number.isInteger(v)) return String(v);
+    }
+  }
+  return null;
+}
+
 export function findTaskIdByShape(rawResponseText: string, recordedId: string): string | null {
   if (!recordedId) return null;
   // 负向边界：只认正好 recordedId.length 位的完整数字，别把更长数字的子串切出来当 taskId。
@@ -163,4 +199,42 @@ export function findTaskIdByShape(rawResponseText: string, recordedId: string): 
     if (m !== recordedId) return m;
   }
   return null;
+}
+
+/** 京东商智下载中心：从录制的 getFileLink poll URL 推导出兄弟「列表」接口 getTaskList。
+ *    .../downloadCenter/getFileLink.ajax?taskId=X  →  .../downloadCenter/getTaskList.ajax
+ *  submit 不返回 taskId，得调这个列表接口按日期捞。返回 null = 不是这个模式（非京东/没录到 getFileLink）。 */
+export function jdTaskListUrl(pollUrls: string[]): string | null {
+  for (const u of pollUrls) {
+    if (/\/downloadCenter\/getFileLink\b/.test(u || '')) {
+      try {
+        const url = new URL(u);
+        url.pathname = url.pathname.replace(/getFileLink(\.ajax)?$/, 'getTaskList$1');
+        url.search = '';
+        return url.toString();
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+/** 从（已替换好日期的）submit body 里取「报表日期」——用来跟下载中心 taskName 里的
+ *  日期范围匹配。优先取 start/begin 类字段（报表区间，不是 compare 对比区间）；
+ *  取不到就退回 body 里第一个 YYYY-MM-DD。 */
+export function reportDateFromBody(bodyText: string | undefined): string | null {
+  if (!bodyText) return null;
+  try {
+    const obj = JSON.parse(bodyText) as Record<string, unknown>;
+    for (const [k, v] of Object.entries(obj)) {
+      if (/^(start|begin)/i.test(k) && /compare/i.test(k) === false && typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)) {
+        return v;
+      }
+    }
+  } catch {
+    // 非 JSON body，往下走正则兜底
+  }
+  const m = bodyText.match(/\d{4}-\d{2}-\d{2}/);
+  return m ? m[0] : null;
 }

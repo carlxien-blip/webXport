@@ -550,6 +550,77 @@ function inTabReplay(
             debug.push('task_id by shape-match (recorded len=' + (recordedId as string).length + '): ' + shaped);
           }
         }
+        // Case B（京东商智下载中心）：submit 不回 taskId，从兄弟接口 getTaskList 按「报表日期」捞。
+        // submit 刚建的任务秒级出现在列表里，轮询直到该日期任务出现；其就绪与否由下面的
+        // getFileLink poll 循环兜（generating 时 getFileLink 无 URL → 继续轮询）。
+        // ⚠️ jdTaskListUrl / reportDateFromBody / pickTaskIdByDate 字面复制自 ./url-extractor，改一边必须同步另一边。
+        if (!taskId) {
+          function jdTaskListUrl(pollUrls: string[]): string | null {
+            for (const u of pollUrls) {
+              if (/\/downloadCenter\/getFileLink\b/.test(u || '')) {
+                try {
+                  const url = new URL(u);
+                  url.pathname = url.pathname.replace(/getFileLink(\.ajax)?$/, 'getTaskList$1');
+                  url.search = '';
+                  return url.toString();
+                } catch { return null; }
+              }
+            }
+            return null;
+          }
+          function reportDateFromBody(bodyText: string | undefined): string | null {
+            if (!bodyText) return null;
+            try {
+              const obj = JSON.parse(bodyText) as Record<string, unknown>;
+              for (const [k, v] of Object.entries(obj)) {
+                if (/^(start|begin)/i.test(k) && /compare/i.test(k) === false && typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)) return v;
+              }
+            } catch { /* 非 JSON，正则兜底 */ }
+            const m = bodyText.match(/\d{4}-\d{2}-\d{2}/);
+            return m ? m[0] : null;
+          }
+          function pickTaskIdByDate(o2: unknown, targetDate: string, idKeys: string[]): string | null {
+            function findTaskArray(o: unknown): Record<string, unknown>[] | null {
+              if (Array.isArray(o)) {
+                const objs = o.filter((x): x is Record<string, unknown> => !!x && typeof x === 'object');
+                if (objs.length > 0 && objs.some(x => idKeys.some(k => k in x))) return objs;
+              }
+              if (o && typeof o === 'object') {
+                for (const v of Object.values(o as Record<string, unknown>)) {
+                  const r = findTaskArray(v);
+                  if (r) return r;
+                }
+              }
+              return null;
+            }
+            const tasks = findTaskArray(o2);
+            if (!tasks) return null;
+            for (const t of tasks) {
+              const mentionsDate = Object.entries(t).some(([k, v]) => /name|file|title/i.test(k) && typeof v === 'string' && v.includes(targetDate));
+              if (!mentionsDate) continue;
+              for (const k of idKeys) {
+                const v = t[k];
+                if (typeof v === 'string' && v.length > 0) return v;
+                if (typeof v === 'number' && Number.isInteger(v)) return String(v);
+              }
+            }
+            return null;
+          }
+          const listUrl = jdTaskListUrl(chain.polls.map(p => p.url));
+          const reportDate = reportDateFromBody(typeof submitInit.body === 'string' ? submitInit.body : undefined);
+          if (listUrl && reportDate) {
+            debug.push('Case-B download-center: list=' + listUrl.slice(0, 80) + ' date=' + reportDate);
+            for (let i = 0; i < 12; i++) {
+              if (isAborted()) return { error: 'aborted by user', debug };
+              try {
+                const lr = await fetch(listUrl, { method: 'GET', credentials: 'include', headers: buildHeaders(chain.polls[0]) });
+                const picked = pickTaskIdByDate(JSON.parse(await lr.text()), reportDate, keyLists.taskIdKeys);
+                if (picked) { taskId = picked; debug.push('task_id from getTaskList[' + reportDate + ']: ' + picked); break; }
+              } catch (e) { debug.push('getTaskList err: ' + (e as Error).message); }
+              await new Promise(r => setTimeout(r, 1500));
+            }
+          }
+        }
         if (taskId) debug.push('task_id=' + taskId);
         else debug.push('no task_id detected — will poll as-is and accept any URL in response');
 
