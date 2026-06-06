@@ -449,15 +449,17 @@ async function runApiReplay(
 /** 注入下载中心页面：找「taskName 含目标日期 + 已就绪（非正在生成）」的最新任务行，点它的下载。
  *  通用启发式（不写死京东 DOM）：行容器文本含日期且不含「正在生成/生成中/排队」，
  *  行内找文本正好是「下载」的可点元素。返回点没点到 + 是否有同日期但还在生成的行。 */
-function clickReadyDownloadForDate(targetDate: string): { clicked: boolean; generating: boolean; rows: number } {
+function clickReadyDownloadForDate(targetDate: string): { clicked: boolean; generating: boolean; rows: number; sample?: string } {
   const rowSel = 'tr,[class*="row"],[class*="Row"],li';
   const rows = Array.from(document.querySelectorAll(rowSel));
   let generating = false;
   let matched = 0;
+  let firstDateRow: Element | null = null;
   for (const row of rows) {
     const txt = row.textContent || '';
     if (txt.indexOf(targetDate) < 0) continue;
     matched++;
+    if (!firstDateRow) firstDateRow = row;
     if (/正在生成|生成中|处理中|排队中?|准备中/.test(txt)) { generating = true; continue; }
     const clickable = Array.from(row.querySelectorAll('a,button,[role="button"],span,i')).find((e) => {
       const t = (e.textContent || '').trim();
@@ -465,7 +467,19 @@ function clickReadyDownloadForDate(targetDate: string): { clicked: boolean; gene
     });
     if (clickable) { (clickable as HTMLElement).click(); return { clicked: true, generating: false, rows: matched }; }
   }
-  return { clicked: false, generating, rows: matched };
+  // 没点到 → 抓真实 DOM 回去诊断，按真页面写死选择器（不再盲猜）。
+  let sample = '';
+  try {
+    if (firstDateRow) {
+      sample = '[dateRow] ' + (firstDateRow as HTMLElement).outerHTML.replace(/\s+/g, ' ').slice(0, 1400);
+    } else {
+      const dls = Array.from(document.querySelectorAll('a,button,span')).filter((e) => /下载/.test(e.textContent || '')).slice(0, 4);
+      const tbl = document.querySelector('table,[class*="table"],[class*="Table"]');
+      sample = '[noDateRow] 下载元素=[' + dls.map((e) => e.tagName + ':"' + (e.textContent || '').trim().slice(0, 12) + '"').join(', ')
+        + '] table=' + ((tbl as HTMLElement | null)?.outerHTML.replace(/\s+/g, ' ').slice(0, 1000) ?? '(无table)');
+    }
+  } catch (e) { sample = 'sample err: ' + (e as Error).message; }
+  return { clicked: false, generating, rows: matched, sample };
 }
 
 async function runJdDownloadCenter(
@@ -513,8 +527,12 @@ async function runJdDownloadCenter(
     if (aborted()) return fail('用户中止');
     try {
       const inj = await chrome.scripting.executeScript({ target: { tabId }, func: clickReadyDownloadForDate, args: [reportDate] });
-      const out = inj[0]?.result as { clicked: boolean; generating: boolean; rows: number } | undefined;
-      console.log('[jd-dc] 找下载 attempt', i, out);
+      const out = inj[0]?.result as { clicked: boolean; generating: boolean; rows: number; sample?: string } | undefined;
+      console.log('[jd-dc] 找下载 attempt', i, 'clicked=', out?.clicked, 'rows=', out?.rows, 'generating=', out?.generating);
+      // 找不到下载按钮时，把真实 DOM 打进日志（会随失败诊断上报服务器）——据此写死选择器。
+      if (out && !out.clicked && out.sample && (i === 0 || i === 10 || i === 39)) {
+        console.log('[jd-dc] DOM sample attempt', i, ':', out.sample);
+      }
       if (out?.clicked) { clicked = true; break; }
     } catch (e) {
       console.warn('[jd-dc] executeScript err:', (e as Error).message);
