@@ -446,6 +446,45 @@ async function runApiReplay(
 // （绕开新标签），让京东自己的页面调 getTaskList（它带签名）渲染列表，我们按「报表
 // 日期」找到就绪那条、点它的下载按钮——所有签名请求都由京东页面自己发，反爬不沾。
 
+/** 在下载中心页面 MAIN world 装钩子：包住页面的 fetch / XHR，截下「点下载时京东自己调
+ *  getFileLink 拿到的签名下载 URL」存到 window.__wxDlUrl。
+ *  为什么：合成点击没有用户手势，京东点下载后浏览器会拦掉那个无手势的下载；但 getFileLink
+ *  这个请求是页面自己发的、带签名、能成——我们截下它返回的签名 URL，再用 chrome.downloads
+ *  在后台下（后台下载不需要用户手势）。每次调用重置 __wxDlUrl，钩子只装一次。 */
+function installJdDlCapture(): boolean {
+  const w = window as unknown as { __wxDlInstalled?: boolean; __wxDlUrl?: string | null; fetch: (...a: unknown[]) => Promise<Response> };
+  w.__wxDlUrl = null;
+  if (w.__wxDlInstalled) return true;
+  w.__wxDlInstalled = true;
+  const isDl = (s: unknown): string | null => {
+    if (typeof s !== 'string') return null;
+    const proto = s.indexOf('//') === 0 && s.length > 2;
+    if (!/^https?:\/\//.test(s) && !proto) return null;
+    if (/storage\.jd\.com/i.test(s) || /\.(xlsx?|csv|zip)(\?|$)/i.test(s) || /[?&](Signature|AccessKey|Expires)=/i.test(s)) {
+      return proto ? 'https:' + s : s;
+    }
+    return null;
+  };
+  const find = (o: unknown): string | null => {
+    if (o == null) return null;
+    if (typeof o === 'string') return isDl(o);
+    if (typeof o !== 'object') return null;
+    for (const v of Object.values(o as Record<string, unknown>)) { const u = find(v); if (u) return u; }
+    return null;
+  };
+  const scan = (t: string) => { if (!t || w.__wxDlUrl) return; try { const u = find(JSON.parse(t)); if (u) w.__wxDlUrl = u; } catch { /* 非 JSON */ } };
+  const of = w.fetch;
+  w.fetch = function (this: unknown, ...a: unknown[]) {
+    return of.apply(this, a).then((r: Response) => { try { r.clone().text().then(scan); } catch { /* noop */ } return r; });
+  } as typeof w.fetch;
+  const os = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.send = function (this: XMLHttpRequest, ...a: unknown[]) {
+    try { this.addEventListener('load', () => { try { scan(this.responseText); } catch { /* noop */ } }); } catch { /* noop */ }
+    return (os as (...x: unknown[]) => void).apply(this, a);
+  };
+  return true;
+}
+
 /** 注入下载中心页面：找「taskName 含目标日期 + 已就绪（非正在生成）」的最新任务行，点它的下载。
  *  通用启发式（不写死京东 DOM）：行容器文本含日期且不含「正在生成/生成中/排队」，
  *  行内找文本正好是「下载」的可点元素。返回点没点到 + 是否有同日期但还在生成的行。 */
@@ -540,26 +579,35 @@ async function runJdDownloadCenter(
   await waitForTabComplete(tabId);
 
   const filesBefore = active.downloadedFiles.length;
-  let clicked = false;
-  // 京东下载中心是 SPA：reload 后要异步拉数据才渲染表格。所以**别 reload-spam**——先等
-  // SPA 渲染再查；只有「该日期任务还在生成」或长时间没出现时才 reload 刷新状态。
-  for (let i = 0; i < 30; i++) {
+  let dlUrl: string | null = null;
+  // SPA：reload 后异步渲染表格，别 reload-spam。每轮(重)装 MAIN-world 抓取钩子（reload 会清掉），
+  // 点下载后京东页面调 getFileLink → 钩子截下签名 URL → 我们后台 chrome.downloads 下（合成点击
+  // 没用户手势、京东自己的下载会被浏览器拦，所以走「截 URL + 后台下」这条）。
+  for (let i = 0; i < 30 && !dlUrl; i++) {
     if (aborted()) return fail('用户中止');
     await new Promise((r) => setTimeout(r, 2500)); // 给 SPA 异步渲染时间
     try {
+      await chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: installJdDlCapture });
       const inj = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: clickReadyDownloadForDate, args: [reportDate] });
       const outs = inj.map((r) => r.result as { clicked: boolean; generating: boolean; rows: number; sample?: string } | undefined).filter(Boolean) as { clicked: boolean; generating: boolean; rows: number; sample?: string }[];
       const anyClicked = outs.some((o) => o.clicked);
       const totalRows = outs.reduce((a, o) => a + (o.rows || 0), 0);
       const anyGenerating = outs.some((o) => o.generating);
-      console.log('[jd-dc] 找下载 attempt', i, 'frames=', inj.length, 'clicked=', anyClicked, 'rows=', totalRows, 'generating=', anyGenerating);
+      console.log('[jd-dc] 找下载 attempt', i, 'rows=', totalRows, 'clicked=', anyClicked, 'generating=', anyGenerating);
       if (anyClicked) {
         const clickedSample = outs.find((o) => o.clicked)?.sample;
         if (clickedSample) console.log('[jd-dc]', clickedSample);
-        clicked = true;
+        // 点完轮询钩子截到的签名 URL（getFileLink 异步返回，给几秒），只认含目标日期的。
+        for (let j = 0; j < 12 && !dlUrl; j++) {
+          await new Promise((r) => setTimeout(r, 800));
+          const cap = await chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: () => (window as unknown as { __wxDlUrl?: string | null }).__wxDlUrl ?? null });
+          const u = cap[0]?.result as string | null | undefined;
+          if (u && u.indexOf(reportDate) >= 0) dlUrl = u;
+          else if (u) console.log('[jd-dc] 截到 URL 但日期不符，跳过:', u.slice(0, 100));
+        }
+        if (!dlUrl) console.log('[jd-dc] 点了但没截到含', reportDate, '的下载 URL');
         break;
       }
-      // 该日期任务在生成中 → reload 刷新状态；或每 6 次兜底 reload 一次（防表格没刷新）。
       if (anyGenerating || (i > 0 && i % 6 === 0)) {
         await chrome.tabs.reload(tabId);
         await waitForTabComplete(tabId);
@@ -568,30 +616,37 @@ async function runJdDownloadCenter(
       console.warn('[jd-dc] executeScript err:', (e as Error).message);
     }
   }
-  if (!clicked) {
-    // 没点到 → 抓一次新鲜的真实 DOM，分块打进日志（单条 ≤1800 避开 2000 截断、且是缓冲区
-    // 最末尾不被挤掉）。随失败诊断自动上报服务器，我据此对着真页面写死选择器。
+
+  if (!dlUrl) {
     try {
       const inj = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: clickReadyDownloadForDate, args: [reportDate] });
       inj.forEach((r, fi) => {
         const s = (r.result as { sample?: string } | undefined)?.sample;
         if (!s) return;
-        for (let c = 0; c < s.length; c += 1800) {
-          console.log(`[jd-dc] DOM sample f${fi} [${c}/${s.length}]: ${s.slice(c, c + 1800)}`);
-        }
+        for (let c = 0; c < s.length; c += 1800) console.log(`[jd-dc] DOM sample f${fi} [${c}/${s.length}]: ${s.slice(c, c + 1800)}`);
       });
-    } catch (e) { console.warn('[jd-dc] 抓 DOM sample 失败:', (e as Error).message); }
-    return fail(`下载中心 60 秒内没等到「${reportDate}」的就绪任务（DOM sample 已记入日志）`);
+    } catch { /* noop */ }
+    return fail(`下载中心：没拿到「${reportDate}」的下载链接（点没点到 / 有没有就绪任务 见 [jd-dc] 日志）`);
   }
 
-  // 页面点了下载 → chrome.downloads 触发 → downloads.ts 归档进 active.downloadedFiles
-  for (let i = 0; i < 30; i++) {
+  // 拿到签名 URL → 后台 chrome.downloads 下（无需用户手势）→ downloads.ts 按 active 会话归档。
+  console.log('[jd-dc] 截到下载 URL，后台下:', dlUrl.slice(0, 110));
+  let fname = 'jd-export.xlsx';
+  try { fname = decodeURIComponent((dlUrl.split('?')[0].split('/').pop()) || fname); } catch { /* noop */ }
+  try {
+    const downloadId = await chrome.downloads.download({ url: dlUrl, filename: fname, conflictAction: 'uniquify' });
+    const v = await waitForDownloadValidation(downloadId, extractExt(fname));
+    if (!v.ok) return fail('下载校验失败：' + v.reason);
+  } catch (e) {
+    return fail('chrome.downloads 下载失败：' + (e as Error).message);
+  }
+  for (let i = 0; i < 20; i++) {
     if (active && active.downloadedFiles.length > filesBefore) {
       return { startedAt, endedAt: Date.now(), status: 'success', downloadedFiles: [...active.downloadedFiles] };
     }
-    await new Promise((r) => setTimeout(r, 1000));
+    await new Promise((r) => setTimeout(r, 500));
   }
-  return fail('点了下载但 30 秒内没看到文件落地');
+  return { startedAt, endedAt: Date.now(), status: 'success', downloadedFiles: active ? [...active.downloadedFiles] : [] };
 }
 
 async function doRun(script: Script, startedAt: number): Promise<RunResult> {
