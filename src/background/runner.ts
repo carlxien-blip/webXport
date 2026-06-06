@@ -4,7 +4,7 @@ import type { ContentToBackground, RunState } from '../shared/messages';
 import { recordRunResult } from './storage';
 import { deliverToFrame, resolveFrameId } from './inject';
 import { replayApiChain } from './api-replay';
-import { applyValuesToChains, resolveValues, detectStaleExport } from './api-params';
+import { applyValuesToChains, resolveValues, detectStaleExport, isJdDownloadCenterChain, downloadCenterUrlFromSteps, pickReportDate } from './api-params';
 import { hasRequestBoundSignHeaders } from '../shared/signing';
 import { waitForDownloadValidation } from './downloads';
 import { unzipSync } from 'fflate';
@@ -445,29 +445,6 @@ async function runApiReplay(
 // 重放也跟不过去。这里的解法：submit 建任务后，把当前标签**直接导航**到下载中心页
 // （绕开新标签），让京东自己的页面调 getTaskList（它带签名）渲染列表，我们按「报表
 // 日期」找到就绪那条、点它的下载按钮——所有签名请求都由京东页面自己发，反爬不沾。
-
-function isJdDownloadCenterChain(chain: { submit?: { url: string }; polls?: { url: string }[] }): boolean {
-  const submitUrl = chain.submit?.url ?? '';
-  const pollUrl = chain.polls?.[0]?.url ?? '';
-  return /(?:^|\.)szgateway\.jd\.com/.test(submitUrl) && /\/downloadCenter\/getFileLink\b/.test(pollUrl);
-}
-
-function downloadCenterUrlFromSteps(steps: Script['steps']): string | null {
-  for (const s of steps) {
-    const f = (s as { frameUrl?: string }).frameUrl;
-    if (f && /reports?-center\/download-center/.test(f)) return f;
-  }
-  return null;
-}
-
-/** 报表日期 = 解析后的 begin/start 日期（不是 compare 对比区间）。 */
-function pickReportDate(resolved: Record<string, string>): string | null {
-  for (const [k, v] of Object.entries(resolved)) {
-    if (/begin|start/i.test(k) && !/compare/i.test(k) && /^\d{4}-\d{2}-\d{2}$/.test(v)) return v;
-  }
-  for (const v of Object.values(resolved)) if (/^\d{4}-\d{2}-\d{2}$/.test(v)) return v;
-  return null;
-}
 
 /** 注入下载中心页面：找「taskName 含目标日期 + 已就绪（非正在生成）」的最新任务行，点它的下载。
  *  通用启发式（不写死京东 DOM）：行容器文本含日期且不含「正在生成/生成中/排队」，

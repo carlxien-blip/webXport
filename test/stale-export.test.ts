@@ -44,3 +44,29 @@ describe('detectStaleExport', () => {
     expect(detectStaleExport(reqYesterday, 'report.xlsx')).toBeNull();
   });
 });
+
+import { isJdDownloadCenterChain } from '../src/background/api-params';
+
+describe('isJdDownloadCenterChain（之前 bug：URL 里 host 前是 / 不是 .，锚点永不匹配）', () => {
+  it('真实 jd-spu 链路（submit szgateway + poll getFileLink）→ true', () => {
+    expect(isJdDownloadCenterChain({
+      submit: { url: 'https://szgateway.jd.com/api/lowcode/download/productDetail/table/offlineProductTable.ajax' },
+      polls: [{ url: 'https://szgateway.jd.com/api/common/downloadCenter/getFileLink.ajax?taskId=2444174730864615424' }],
+    })).toBe(true);
+  });
+  it('非京东链路 → false', () => {
+    expect(isJdDownloadCenterChain({
+      submit: { url: 'https://sycm.taobao.com/x.json' },
+      polls: [{ url: 'https://sycm.taobao.com/download.json' }],
+    })).toBe(false);
+  });
+  it('京东但没 getFileLink poll（比如同步导出）→ false（不误伤 jd-shop）', () => {
+    expect(isJdDownloadCenterChain({
+      submit: { url: 'https://szgateway.jd.com/api/x/directExport.ajax' },
+      polls: [],
+    })).toBe(false);
+  });
+  it('submit 不是 URL → false 不崩', () => {
+    expect(isJdDownloadCenterChain({ submit: { url: '' }, polls: [] })).toBe(false);
+  });
+});

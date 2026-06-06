@@ -715,3 +715,33 @@ export function detectStaleExport(
   if (found.some((d) => requested.includes(d))) return null;
   return { requested, found };
 }
+
+// ─── 京东商智下载中心异步导出：识别 + 取下载中心 URL + 取报表日期（纯函数，可单测） ───
+
+/** 京东商智下载中心模式：submit 在 szgateway.jd.com + poll 是 /downloadCenter/getFileLink。
+ *  注意 host 要解析出来判（URL 里 host 前是 `/` 不是 `.`，别用 (?:^|\.) 锚点——那是 bug）。 */
+export function isJdDownloadCenterChain(chain: { submit?: { url: string }; polls?: { url: string }[] }): boolean {
+  let host = '';
+  try { host = new URL(chain.submit?.url ?? '').host; } catch { /* 不是合法 URL */ }
+  const pollUrl = chain.polls?.[0]?.url ?? '';
+  return /(?:^|\.)szgateway\.jd\.com$/i.test(host) && /\/downloadCenter\/getFileLink\b/.test(pollUrl);
+}
+
+/** 从录制步骤里找下载中心页面 URL（点击重放在那一页录过的 frameUrl）。
+ *  参数收宽到 unknown[]：Step 是联合类型，WaitStep 没 frameUrl，内部安全取。 */
+export function downloadCenterUrlFromSteps(steps: readonly unknown[]): string | null {
+  for (const s of steps) {
+    const f = (s as { frameUrl?: string }).frameUrl;
+    if (f && /reports?-center\/download-center/.test(f)) return f;
+  }
+  return null;
+}
+
+/** 报表日期 = 解析后的 begin/start 日期（不是 compare 对比区间）。 */
+export function pickReportDate(resolved: Record<string, string>): string | null {
+  for (const [k, v] of Object.entries(resolved)) {
+    if (/begin|start/i.test(k) && !/compare/i.test(k) && /^\d{4}-\d{2}-\d{2}$/.test(v)) return v;
+  }
+  for (const v of Object.values(resolved)) if (/^\d{4}-\d{2}-\d{2}$/.test(v)) return v;
+  return null;
+}
