@@ -700,10 +700,14 @@ export function extractDatesNormalized(s: string): string[] {
   return out;
 }
 
-/** 检测 API replay 是否拉到了「旧数据」：下载文件名/URL 里的日期跟请求的日期完全不沾。
+/** 检测 API replay 是否拉到了「旧数据」：下载文件名/URL 里出现了比请求**更旧**的日期。
  *  京东这类 submit 不回 taskId、重放抓到旧任务的场景——文件名带 _2026-06-02_2026-06-02_，
- *  但请求的是 2026-06-05。返回非 null = 判定 stale，调用方当失败处理 + 回退 click。
- *  保守：只在「请求有日期 且 名/URL 有日期 且 两边交集为空」时报，避免误伤区间/无日期场景。 */
+ *  但请求的是 2026-06-05（02 比 05 旧）→ 判 stale，调用方当失败处理 + 回退 click / 京东兜底。
+ *
+ *  关键：只认「更旧」，不认「不一样」。有些平台（天猫 sycm 自定义取数）文件名用的是
+ *  **生成时间戳**（永远是今天 20260607），数据日期藏在文件内「统计日期」列里。这种文件名
+ *  日期比请求**更新**，不是旧数据——按「不一样就拦」会把正确导出误杀。所以只在「拿到了
+ *  比请求最早日期更旧的日期」时才报。 */
 export function detectStaleExport(
   resolvedValues: Record<string, string>,
   urlOrName: string
@@ -713,7 +717,10 @@ export function detectStaleExport(
   const found = [...new Set(extractDatesNormalized(urlOrName))];
   if (found.length === 0) return null;
   if (found.some((d) => requested.includes(d))) return null;
-  return { requested, found };
+  // 日期已归一化成 YYYY-MM-DD，字典序 = 时间序。只有「拿到的日期比请求的最早日期更旧」才算 stale。
+  const earliestRequested = [...requested].sort()[0];
+  if (found.some((d) => d < earliestRequested)) return { requested, found };
+  return null;
 }
 
 // ─── 京东商智下载中心异步导出：识别 + 取下载中心 URL + 取报表日期（纯函数，可单测） ───

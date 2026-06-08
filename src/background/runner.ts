@@ -6,6 +6,7 @@ import { deliverToFrame, resolveFrameId } from './inject';
 import { replayApiChain } from './api-replay';
 import { applyValuesToChains, resolveValues, detectStaleExport, isJdDownloadCenterChain, downloadCenterUrlFromSteps, pickReportDate } from './api-params';
 import { hasRequestBoundSignHeaders } from '../shared/signing';
+import { isSycmAutoUpdateLocked } from '../shared/date-mode';
 import { waitForDownloadValidation } from './downloads';
 import { unzipSync } from 'fflate';
 
@@ -159,6 +160,26 @@ export async function runScript(
 
   try {
     let result: RunResult;
+
+    // 天猫自动更新模式拦截——必须在 API / click 任何重放之前，否则 API 拦了会 fallback 到
+    // click，click 把 UI 又跑一遍（自动更新→昨天）绕过拦截、给出名字对数据错的假成功文件。
+    // 这种报表平台永远导「昨天」、无视传入日期：默认（拉昨天）放行；传了非默认日期直接报错让重录。
+    // 用「默认解析 vs 实际解析」对比，避免自己算 yesterday 踩时区坑。
+    if (isSycmAutoUpdateLocked(script)) {
+      const apiParams = script.apiParams ?? [];
+      const reqDate = pickReportDate(resolveValues(apiParams, userParams));
+      const defDate = pickReportDate(resolveValues(apiParams, {}));
+      if (reqDate && defDate && reqDate !== defDate) {
+        console.warn('[webxport] sycm 自动更新模式，拒绝非默认日期请求', reqDate, '≠ 默认', defDate);
+        return {
+          startedAt,
+          endedAt: Date.now(),
+          status: 'failed',
+          error: `天猫这条脚本是用「昨天」按钮录的（自动更新模式）——平台只会导「昨天」的数据、无视你指定的 ${reqDate}。要按指定日期导出，请在生意参谋里改用「固定日期」重新录一条。`,
+          downloadedFiles: [],
+        };
+      }
+    }
 
     // If every chain's final URL is a blob: (typical of 微信小店-style platforms
     // where xlsx is assembled client-side from JSON), the recorded URL is a

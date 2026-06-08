@@ -43,6 +43,16 @@ describe('detectStaleExport', () => {
   it('文件名不含日期 → 无法判（返回 null，不误伤）', () => {
     expect(detectStaleExport(reqYesterday, 'report.xlsx')).toBeNull();
   });
+  it('天猫 sycm：文件名是今天的生成时间戳（比请求更新，非旧数据）→ 不误杀', () => {
+    // 请求 06-04，但 sycm 文件名永远是生成日 20260607，真实数据日期在文件内「统计日期」列。
+    // 20260607 比 06-04 新，不是旧数据，不能判 stale。
+    const req = { begin_date: '2026-06-04', end_date: '2026-06-04' };
+    expect(detectStaleExport(req, '全部数据_20260607_af71448555dc923b46f798f82496c451.xlsx')).toBeNull();
+  });
+  it('请求今天、却抓到更旧的任务 → 仍判 stale（更旧才拦的边界）', () => {
+    const req = { begin_date: '2026-06-07', end_date: '2026-06-07' };
+    expect(detectStaleExport(req, 'x_2026-06-05_2026-06-05_y.xlsx')).not.toBeNull();
+  });
 });
 
 import { isJdDownloadCenterChain } from '../src/background/api-params';

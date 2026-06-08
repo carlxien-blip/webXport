@@ -18,9 +18,32 @@ export type DateMode = 'flexible' | 'fixed' | 'unknown';
 /** 默认看最近多少次 run 决定 mode——5 次缓冲掉单次偶发失败/成功 */
 const LOOKBACK = 5;
 
+/** 天猫生意参谋「自定义取数」用「昨天」按钮录的报表，createReport body 带 isAutoUpdate:"1"
+ *  （或 autoUpdateCycle）——平台锁死成自动更新、永远导昨天、无视传入的 startDate。
+ *  这种即便 API replay 成功也**不是**「可调日期」：传任意日期会拿到昨天的数据、却被按
+ *  请求日期命名 → 名字对数据错的假成功。识别出来 → 当 fixed 处理 + 运行时拦非昨天请求。 */
+export function isSycmAutoUpdateLocked(script: Script): boolean {
+  for (const ch of script.apiChains ?? []) {
+    const url = ch.submit?.url ?? '';
+    if (!/sycm\.taobao\.com\/.*\/createReport/.test(url)) continue;
+    const body = ch.submit?.bodyText;
+    if (!body) continue;
+    try {
+      const b = JSON.parse(body) as Record<string, unknown>;
+      if (b.isAutoUpdate === '1' || b.isAutoUpdate === 1 || 'autoUpdateCycle' in b) return true;
+    } catch {
+      // body 不是 JSON——跳过
+    }
+  }
+  return false;
+}
+
 export function computeDateMode(script: Script): DateMode {
   // 没 apiParams = 脚本根本没识别出日期字段，固定日期
   if (!script.apiParams || script.apiParams.length === 0) return 'fixed';
+
+  // 天猫自动更新模式：API 跑成功也不认日期，强制 fixed（否则会标成「可调日期」骗 AI）
+  if (isSycmAutoUpdateLocked(script)) return 'fixed';
 
   const runs = script.runs ?? [];
   if (runs.length === 0) return 'unknown';

@@ -129,6 +129,9 @@ interface RawScript {
   updatedAt: number;
   runs: RawRun[];
   apiParams?: RawApiParam[];
+  /** 扩展端 stripDebugFields 只剥 _debugPosts，apiChains 实际会一起发过来——
+   *  用来识别天猫自动更新模式（见 computeDateModeForMcp）。只取要用的 submit 字段。 */
+  apiChains?: { submit?: { url?: string; bodyText?: string } }[];
   /** v0.2.x: Profile 归属。多 Profile 用户用来区分同名脚本。 */
   ownerProfileId?: string;
   ownerProfileLabel?: string;
@@ -157,8 +160,26 @@ interface RawRun {
  *  有没有用。逻辑：最近 5 次内有 mode='api' 的 success → flexible；否则 fixed。
  *  没 apiParams = 没识别出日期 → fixed。没跑过 = unknown。
  *  跟扩展端 src/shared/date-mode.ts 是镜像实现（mcp-server 独立包，不能 import）。 */
+/** 天猫生意参谋「昨天」按钮录的报表 createReport body 带 isAutoUpdate:"1"/autoUpdateCycle，
+ *  平台永远导昨天、无视传入日期。即便 API replay 成功也不是「可调日期」，强制 fixed。
+ *  跟扩展端 src/shared/date-mode.ts isSycmAutoUpdateLocked 是镜像实现。 */
+function isSycmAutoUpdateLocked(s: RawScript): boolean {
+  for (const ch of s.apiChains ?? []) {
+    const url = ch.submit?.url ?? '';
+    if (!/sycm\.taobao\.com\/.*\/createReport/.test(url)) continue;
+    const body = ch.submit?.bodyText;
+    if (!body) continue;
+    try {
+      const b = JSON.parse(body) as Record<string, unknown>;
+      if (b.isAutoUpdate === '1' || b.isAutoUpdate === 1 || 'autoUpdateCycle' in b) return true;
+    } catch { /* 非 JSON */ }
+  }
+  return false;
+}
+
 function computeDateModeForMcp(s: RawScript): 'flexible' | 'fixed' | 'unknown' {
   if (!s.apiParams || s.apiParams.length === 0) return 'fixed';
+  if (isSycmAutoUpdateLocked(s)) return 'fixed';
   const runs = s.runs ?? [];
   if (runs.length === 0) return 'unknown';
   const recentSuccesses = runs.slice(0, 5).filter(r => r.status === 'success');
