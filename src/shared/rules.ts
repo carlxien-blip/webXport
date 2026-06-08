@@ -66,7 +66,7 @@ export interface RuleSet {
 }
 
 export const DEFAULT_RULES: RuleSet = {
-  version: '2026-05-18.1',
+  version: '2026-06-08.1',
   chainWindowMs: 600_000,
   yearMin: 2020,
   yearMax: 2030,
@@ -76,6 +76,8 @@ export const DEFAULT_RULES: RuleSet = {
       { p: '\\/(submit|start|create|export|generate|trigger|commit|enqueue)(?:[A-Z]|[^A-Za-z]|$)', f: '' },
       { p: '\\/(Submit|Start|Create|Export|Generate|Trigger|Commit|Enqueue)(?:[A-Z]|[^A-Za-z]|$)', f: '' },
       { p: '\\/task\\/(submit|start|create|commit|Submit|Start|Create|Commit)?$', f: '' },
+      // 京准通(jzt.jd.com)效果报表：生成报表那步叫 downloadData，不含通用 submit 关键词。
+      { p: '\\/downloadData(?:\\?|$)', f: '' },
     ],
     pollUrl: [
       { p: 'task[_-]?id=' },
@@ -90,6 +92,8 @@ export const DEFAULT_RULES: RuleSet = {
       // /task/list, /task/query, /exports/list, /job/status 这类"查询已有任务"端点。
       // 必须前缀是 task/job/export/report/download/file，避免误伤普通业务 list（订单 list 等）。
       { p: '\\/(task|job|exports?|reports?|downloads?|files?)\\/(list|query|search|poll|status)(?:\\?|$|\\/)' },
+      // 京准通(jzt.jd.com)下载中心列表：/asyn/download/reportInfo/list（POST，返回已生成报表列表+下载URL）。
+      { p: '\\/reportInfo\\/list(?:\\?|$)' },
     ],
     finalUrlHints: [
       { p: '\\.(xlsx?|csv|pdf|zip|docx?)(\\?|$)' },

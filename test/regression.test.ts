@@ -95,6 +95,63 @@ describe('detectChain', () => {
     expect(chain!.submit?.url).toContain('statQuery'); // matched via fallback (no submit keyword)
   });
 
+  it('京准通 jzt style: downloadData submit + reportInfo/list POST poll + storage 合成 final → high', () => {
+    const t0 = 4_000_000;
+    const submit = req({
+      url: 'https://jzt-api.jd.com/dataCenter/customreport/msa/report/downloadData?requestFrom=0&businessFrom=1',
+      method: 'POST',
+      startedAt: t0,
+      bodyText: '{"startTime":"2026-06-07","endTime":"2026-06-07","startTimeStr":"2026-06-07","endTimeStr":"2026-06-07"}',
+    });
+    // 真实流里 downloadData 前后还有 reportInfo/check（不该被当成 submit）
+    const check = req({
+      url: 'https://jzt-api.jd.com/api/download/common/asyn/download/reportInfo/check?businessFrom=1',
+      method: 'POST',
+      startedAt: t0 + 1000,
+    });
+    const listPoll = req({
+      url: 'https://atoms-api.jd.com/api/download/common/asyn/download/reportInfo/list',
+      method: 'POST',
+      startedAt: t0 + 2000,
+    });
+    const dl = {
+      id: 1,
+      filename: '京准通-报表中心-搜索词效果报表_20260607_20260607.csv',
+      url: 'https://storage.jd.com/report-engine-cloud-clouds/20260608/xxx_20260607_20260607_y.csv?Expires=1&AccessKey=a&Signature=s',
+      at: t0 + 3000,
+    };
+    const chain = detectChain(dl, [submit, check, listPoll]);
+    expect(chain).not.toBeNull();
+    expect(chain!.submit?.url).toContain('downloadData');
+    expect(chain!.polls.some(p => p.url.includes('reportInfo/list'))).toBe(true);
+    expect(chain!.confidence).toBe('high');
+  });
+
+  it('京准通 jzt: detectParams 从 downloadData 体认出 startTime/endTime 日期参数', () => {
+    const t0 = 5_000_000;
+    const submit = req({
+      url: 'https://jzt-api.jd.com/dataCenter/customreport/msa/report/downloadData?businessFrom=1',
+      method: 'POST',
+      startedAt: t0,
+      bodyText: JSON.stringify({
+        startTime: '2026-06-01', endTime: '2026-06-07',
+        startTimeStr: '2026-06-01', endTimeStr: '2026-06-07', id: 21592243,
+      }),
+    });
+    const listPoll = req({
+      url: 'https://atoms-api.jd.com/api/download/common/asyn/download/reportInfo/list',
+      method: 'POST', startedAt: t0 + 2000,
+    });
+    const dl = {
+      id: 1, filename: 'x_20260601_20260607.csv',
+      url: 'https://storage.jd.com/a/x_20260601_20260607_y.csv?Signature=s', at: t0 + 3000,
+    };
+    const chain = detectChain(dl, [submit, listPoll])!;
+    const paths = detectParams([chain]).flatMap(p => p.paths);
+    expect(paths).toContain('/startTime');
+    expect(paths).toContain('/endTime');
+  });
+
   it('lenient poll matches across alimama subdomains (one. ↔ bpcommon.)', () => {
     const t0 = 3_000_000;
     const submit = req({
