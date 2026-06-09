@@ -783,14 +783,17 @@ async function runJztReport(
   // 后台 fetch 探测就绪（<all_urls> 权限，无 CORS）——探测不落文件、不堆垃圾；确认是 CSV 才 download 一次。
   const reportDate = pickReportDate(resolvedValues) ?? 'report';
   const fname = `京准通_${reportDate}.csv`;
-  const filesBefore = active.downloadedFiles.length;
+  const filesBefore = active?.downloadedFiles.length ?? 0;
   let lastInfo = '';
   for (let attempt = 0; attempt < 24; attempt++) {
+    if (!active || active.scriptId !== script.id) return fail('用户中止');
     try {
-      const probe = await fetch(urlCsv);
+      // Range 只取头部——别为读 120 字符把整张报表(可能几 MB)全量拉进内存。
+      const probe = await fetch(urlCsv, { headers: { Range: 'bytes=0-255' } });
       const ct = (probe.headers.get('content-type') || '').toLowerCase();
-      const head = (await probe.text()).slice(0, 120);
-      const looksCsv = probe.ok && !ct.includes('json') && (head.charCodeAt(0) === 0xfeff || head.includes(',') || head.includes('日期'));
+      const head = (await probe.text()).trimStart().slice(0, 120); // trimStart 顺带去掉 BOM
+      // 收紧：CSV 表头不以 {/[ 开头且首行含逗号；未就绪返回的是 JSON 错误体（{...}）→ 排除。
+      const looksCsv = probe.ok && !ct.includes('json') && !head.startsWith('{') && !head.startsWith('[') && head.includes(',');
       if (looksCsv) {
         const dlId = await chrome.downloads.download({ url: urlCsv, filename: fname, conflictAction: 'uniquify' });
         const v = await waitForDownloadValidation(dlId, 'csv');
