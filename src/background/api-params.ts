@@ -734,6 +734,17 @@ export function isJdDownloadCenterChain(chain: { submit?: { url: string }; polls
   return /(?:^|\.)szgateway\.jd\.com$/i.test(host) && /\/downloadCenter\/getFileLink\b/.test(pollUrl);
 }
 
+/** 京准通(jzt.jd.com)效果报表异步导出：submit 在 jzt-api.jd.com 的 /downloadData，
+ *  poll 是 atoms-api/jzt-api 的 /reportInfo/list（列表）。识别出来走 jzt 专用流（复用已开 tab、
+ *  绕开 SPA reload 超时）。和 isJdDownloadCenterChain 是平行的平台分支。 */
+export function isJztReportChain(chain: { submit?: { url: string }; polls?: { url: string }[] }): boolean {
+  let host = '', path = '';
+  try { const u = new URL(chain.submit?.url ?? ''); host = u.host; path = u.pathname; } catch { /* 非法 URL */ }
+  const isJztSubmit = /(?:^|\.)jzt-api\.jd\.com$/i.test(host) && /\/downloadData$/.test(path);
+  const hasListPoll = (chain.polls ?? []).some(p => /\/reportInfo\/list\b/.test(p.url ?? ''));
+  return isJztSubmit && hasListPoll;
+}
+
 /** 从录制步骤里找下载中心页面 URL（点击重放在那一页录过的 frameUrl）。
  *  参数收宽到 unknown[]：Step 是联合类型，WaitStep 没 frameUrl，内部安全取。 */
 export function downloadCenterUrlFromSteps(steps: readonly unknown[]): string | null {

@@ -80,3 +80,26 @@ describe('isJdDownloadCenterChain（之前 bug：URL 里 host 前是 / 不是 .�
     expect(isJdDownloadCenterChain({ submit: { url: '' }, polls: [] })).toBe(false);
   });
 });
+
+import { isJztReportChain } from '../src/background/api-params';
+
+describe('isJztReportChain（京准通：jzt-api downloadData + reportInfo/list poll）', () => {
+  it('真实京准通链 → true', () => {
+    expect(isJztReportChain({
+      submit: { url: 'https://jzt-api.jd.com/dataCenter/customreport/msa/report/downloadData?requestFrom=0&businessFrom=1' },
+      polls: [{ url: 'https://atoms-api.jd.com/api/download/common/asyn/download/reportInfo/list' }],
+    })).toBe(true);
+  });
+  it('京东商智(jdsz)链 → false（不和 jdsz 串台）', () => {
+    expect(isJztReportChain({
+      submit: { url: 'https://szgateway.jd.com/api/lowcode/download/productDetail/table/offlineProduct' },
+      polls: [{ url: 'https://szgateway.jd.com/api/common/downloadCenter/getFileLink.ajax?taskId=1' }],
+    })).toBe(false);
+  });
+  it('jzt 但没 reportInfo/list poll → false', () => {
+    expect(isJztReportChain({
+      submit: { url: 'https://jzt-api.jd.com/dataCenter/customreport/msa/report/downloadData' },
+      polls: [],
+    })).toBe(false);
+  });
+});

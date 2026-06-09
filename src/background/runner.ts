@@ -4,7 +4,7 @@ import type { ContentToBackground, RunState } from '../shared/messages';
 import { recordRunResult } from './storage';
 import { deliverToFrame, resolveFrameId } from './inject';
 import { replayApiChain } from './api-replay';
-import { applyValuesToChains, resolveValues, detectStaleExport, isJdDownloadCenterChain, downloadCenterUrlFromSteps, pickReportDate } from './api-params';
+import { applyValuesToChains, resolveValues, detectStaleExport, isJdDownloadCenterChain, isJztReportChain, downloadCenterUrlFromSteps, pickReportDate } from './api-params';
 import { hasRequestBoundSignHeaders } from '../shared/signing';
 import { isSycmAutoUpdateLocked } from '../shared/date-mode';
 import { waitForDownloadValidation } from './downloads';
@@ -193,6 +193,19 @@ export async function runScript(
     // click replay（免免反爬战，慢但稳）。setting 开 + chain 有 = 跑 API。
     // 默认 setting=true 兼容 0.2 行为，popup 文案引导新用户关掉。
     const apiReplayEnabled = (await readSettings()).apiReplayEnabled;
+
+    // 京准通(jzt)异步导出专用流——必须在 runApiReplay 之前：标准 API replay 的 openOrFocusTab
+    // 会 reload jzt 那个 hash-route SPA，30s 不触发 complete → 还没 submit 就超时。
+    // 专用流复用已打开的 tab、不 reload。
+    const jztIdx = script.apiChains?.findIndex(isJztReportChain) ?? -1;
+    if (jztIdx >= 0 && apiReplayEnabled) {
+      result = await runJztReport(script, jztIdx, startedAt, userParams);
+      const tagged = { ...result, mode: 'api' as const };
+      await recordRunResult(script.id, tagged);
+      if (result.status === 'success') reportSuccessfulRun(script.targetUrl).catch(() => {});
+      return tagged;
+    }
+
     if (script.apiChains && script.apiChains.length > 0 && !allBlobFinals && apiReplayEnabled) {
       result = await runApiReplay(script, startedAt, userParams);
       console.log('[webxport] API replay done:', result.status, result.error ?? '', 'files:', result.downloadedFiles.length);
@@ -668,6 +681,152 @@ async function runJdDownloadCenter(
     await new Promise((r) => setTimeout(r, 500));
   }
   return { startedAt, endedAt: Date.now(), status: 'success', downloadedFiles: active ? [...active.downloadedFiles] : [] };
+}
+
+/** 京准通(jzt)异步导出专用流（第一版：复用已开 tab 跑标准 submit→poll→download，先观察机制）。
+ *  和 jdsz 同源但 jzt SPA reload 会超时，所以复用已加载的 tab、不 reload。 */
+async function runJztReport(
+  script: Script,
+  chainIdx: number,
+  startedAt: number,
+  userParams: Record<string, string>
+): Promise<RunResult> {
+  const apiParams = script.apiParams ?? [];
+  const resolvedValues = resolveValues(apiParams, userParams);
+  // 用**原始**录制链，不走 applyValuesToChains——日期字段我们下面照 UI 显式设，
+  // 避免参数路径覆盖不全 + 别把 lastEditTime/id 这些瞎替换了。
+  const origChain = script.apiChains![chainIdx];
+  const fail = (error: string): RunResult => ({
+    startedAt, endedAt: Date.now(), status: 'failed', error,
+    downloadedFiles: active ? [...active.downloadedFiles] : [],
+  });
+
+  // 复用已打开的 jzt tab（已登录+已加载），不 reload——SPA reload 30s 不 complete。
+  const existing = await chrome.tabs.query({ url: matchPattern(script.targetUrl) });
+  let tabId: number;
+  if (existing[0]?.id !== undefined) {
+    tabId = existing[0].id;
+    console.log('[jzt] 复用已打开 tab', tabId, '(不 reload)');
+  } else {
+    const t = await chrome.tabs.create({ url: script.targetUrl, active: false });
+    if (t.id === undefined) return fail('无法创建 jzt tab');
+    tabId = t.id;
+    await waitForTabReadyTolerant(tabId);
+    console.log('[jzt] 新建 tab', tabId);
+  }
+
+  active = {
+    scriptId: script.id, script, tabId, startedAt, downloadedFiles: [],
+    lastDoneStepIndex: -1, drainEndsAt: null, drainTimer: null, resolve: () => {},
+    mode: 'api', apiFilenameOverrides: [], resolvedParamValues: resolvedValues,
+  };
+
+  const submit = origChain.submit;
+  if (!submit?.bodyText) return fail('jzt: 录制链缺 submit body');
+
+  // 照 UI 改日期那套：拿原始 body，只改 5 个日期字段（startTime/endTime/startTimeStr/endTimeStr
+  // + fileName 里的紧凑日期），id/lastEditTime 等一律不动。对比 UI 抓包确认：换日期就是同一个 id、
+  // 只动这几个字段，服务器就按请求日期生成。begin/end 支持区间。
+  const beginDate = resolvedValues['begin_date'] ?? pickReportDate(resolvedValues);
+  const endDate = resolvedValues['end_date'] ?? beginDate;
+  if (!beginDate || !endDate) return fail('jzt: 解析不出请求日期');
+  let bodyText: string;
+  try {
+    const b = JSON.parse(submit.bodyText) as Record<string, unknown>;
+    b.startTime = beginDate; b.startTimeStr = beginDate;
+    b.endTime = endDate; b.endTimeStr = endDate;
+    if (typeof b.fileName === 'string') {
+      b.fileName = b.fileName.replace(/\d{8}_\d{8}/, `${beginDate.replace(/-/g, '')}_${endDate.replace(/-/g, '')}`);
+    }
+    bodyText = JSON.stringify(b);
+    console.log('[jzt] 日期字段已设', beginDate, '~', endDate, '| fileName=', b.fileName);
+  } catch {
+    return fail('jzt: submit body 非 JSON，无法设日期');
+  }
+
+  // 自己在页面里发 downloadData，拿完整响应——response.data.urlCsv 直接是签名 CSV 下载链。
+  // 不走 replayApiChain 的通用提取（它会抓到 urlJson）。headers 用录制时的（cookie 走 credentials）。
+  const headers: Record<string, string> = {};
+  for (const h of submit.requestHeaders ?? []) {
+    const n = h.name.toLowerCase();
+    if (['host', 'cookie', 'content-length', 'connection', 'accept-encoding'].includes(n)) continue;
+    if (n.startsWith('sec-') || n.startsWith(':') || h.value === undefined) continue;
+    headers[h.name] = h.value;
+  }
+  if (!Object.keys(headers).some((k) => k.toLowerCase() === 'content-type')) headers['Content-Type'] = 'application/json';
+
+  console.log('[jzt] 发 downloadData，date=', pickReportDate(resolvedValues));
+  const exec = await chrome.scripting.executeScript({
+    target: { tabId }, world: 'MAIN',
+    func: async (url: string, body: string, hdrs: Record<string, string>) => {
+      try {
+        const r = await fetch(url, { method: 'POST', headers: hdrs, body, credentials: 'include' });
+        return { status: r.status, text: await r.text() };
+      } catch (e) { return { status: 0, text: '', error: String(e) }; }
+    },
+    args: [submit.url, bodyText, headers],
+  });
+  const sr = exec[0]?.result as { status: number; text: string; error?: string } | undefined;
+  console.log('[jzt] downloadData status', sr?.status, 'resp[0..400]:', (sr?.text || sr?.error || '(空)').slice(0, 400));
+  if (!sr || sr.status !== 200) return fail('jzt: downloadData HTTP ' + (sr?.status ?? '?') + ' ' + (sr?.error ?? ''));
+
+  let urlCsv: string | undefined;
+  try {
+    const j = JSON.parse(sr.text) as { data?: Record<string, unknown> };
+    const d = j.data ?? {};
+    urlCsv = (d.urlCsv ?? d.csvUrl ?? d.url ?? d.downloadUrl) as string | undefined;
+  } catch { /* 非 JSON */ }
+  if (!urlCsv || !/^https?:/.test(urlCsv)) return fail('jzt: 响应里没拿到 urlCsv，resp=' + (sr.text || '').slice(0, 200));
+  console.log('[jzt] urlCsv=', urlCsv.slice(0, 120));
+
+  // 报表异步生成：urlCsv 是预签名链，但文件可能还没生成好（立刻取拿到 JSON 错误 → SERVER_BAD_CONTENT）。
+  // 后台 fetch 探测就绪（<all_urls> 权限，无 CORS）——探测不落文件、不堆垃圾；确认是 CSV 才 download 一次。
+  const reportDate = pickReportDate(resolvedValues) ?? 'report';
+  const fname = `京准通_${reportDate}.csv`;
+  const filesBefore = active.downloadedFiles.length;
+  let lastInfo = '';
+  for (let attempt = 0; attempt < 24; attempt++) {
+    try {
+      const probe = await fetch(urlCsv);
+      const ct = (probe.headers.get('content-type') || '').toLowerCase();
+      const head = (await probe.text()).slice(0, 120);
+      const looksCsv = probe.ok && !ct.includes('json') && (head.charCodeAt(0) === 0xfeff || head.includes(',') || head.includes('日期'));
+      if (looksCsv) {
+        const dlId = await chrome.downloads.download({ url: urlCsv, filename: fname, conflictAction: 'uniquify' });
+        const v = await waitForDownloadValidation(dlId, 'csv');
+        if (v.ok) {
+          for (let i = 0; i < 20; i++) {
+            if (active && active.downloadedFiles.length > filesBefore) break;
+            await new Promise((r) => setTimeout(r, 500));
+          }
+          return { startedAt, endedAt: Date.now(), status: 'success', downloadedFiles: active ? [...active.downloadedFiles] : [] };
+        }
+        lastInfo = '下载校验失败:' + v.reason;
+      } else {
+        lastInfo = `ct=${ct} head=${head.replace(/\s+/g, ' ').slice(0, 70)}`;
+      }
+    } catch (e) { lastInfo = 'probe 错误:' + (e as Error).message; }
+    if (attempt === 0 || attempt % 4 === 3) console.log('[jzt] 探测就绪 attempt', attempt, '：', lastInfo, '→ 等 3s');
+    await new Promise((r) => setTimeout(r, 3000));
+  }
+  return fail('jzt 报表生成超时(72s)未就绪：' + lastInfo);
+}
+
+/** 等 tab 可用，但**不硬失败**：'complete' 或宽限超时都 resolve。jzt 这类重 SPA 的 load
+ *  事件可能因挂着的子资源永不触发，硬等 complete 会误判超时。 */
+async function waitForTabReadyTolerant(tabId: number, graceMs = 8000): Promise<void> {
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    if (tab.status === 'complete') return;
+  } catch { return; }
+  await new Promise<void>((resolve) => {
+    const cleanup = () => { chrome.tabs.onUpdated.removeListener(onUpdated); clearTimeout(timer); };
+    const onUpdated = (id: number, info: chrome.tabs.TabChangeInfo) => {
+      if (id === tabId && info.status === 'complete') { cleanup(); resolve(); }
+    };
+    const timer = setTimeout(() => { cleanup(); resolve(); }, graceMs);
+    chrome.tabs.onUpdated.addListener(onUpdated);
+  });
 }
 
 async function doRun(script: Script, startedAt: number): Promise<RunResult> {
