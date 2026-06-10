@@ -229,31 +229,39 @@ export type UsageEvent = 'record_start' | 'script_saved' | 'export_success' | 'e
  *  受同一个 reportFailures 旋钮控制：用户关掉 telemetry 就啥也不传。
  *  未登录直接跳过（服务器会 401，省一次往返）。 */
 export async function pingUsageEvent(event: UsageEvent, targetUrl?: string): Promise<void> {
-  const settings = await readSettings();
-  if (!settings.reportFailures) return;
+  // 整段包 try/catch：fetch 本身有 .catch，但它前面的 readSettings()/getAuth()
+  // 也是 await（chrome.storage.local.get）——扩展更新/上下文失效时会 reject。
+  // 不包住的话，调用方的 `void pingUsageEvent(...)` 就成了未捕获 rejection。
+  // 埋点永不抛、永不阻塞用户。
+  try {
+    const settings = await readSettings();
+    if (!settings.reportFailures) return;
 
-  const auth = await getAuth();
-  if (!auth?.token) return;
+    const auth = await getAuth();
+    if (!auth?.token) return;
 
-  let domain: string | undefined;
-  if (targetUrl) {
-    try {
-      domain = new URL(targetUrl).hostname.toLowerCase() || undefined;
-    } catch {
-      // 拿不到 host 就只报事件，不带域名——record_start 常这样
+    let domain: string | undefined;
+    if (targetUrl) {
+      try {
+        domain = new URL(targetUrl).hostname.toLowerCase() || undefined;
+      } catch {
+        // 拿不到 host 就只报事件，不带域名——record_start 常这样
+      }
     }
-  }
 
-  fetch(`${API_BASE}/api/usage/event`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${auth.token}`,
-    },
-    body: JSON.stringify({ event, domain }),
-  }).catch(() => {
-    // Silent — telemetry never blocks the user
-  });
+    fetch(`${API_BASE}/api/usage/event`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${auth.token}`,
+      },
+      body: JSON.stringify({ event, domain }),
+    }).catch(() => {
+      // Silent — telemetry never blocks the user
+    });
+  } catch {
+    // storage 读取等前置步骤失败也吞掉——埋点不该让任何调用方崩
+  }
 }
 
 async function readSuccessResolveThrottle(): Promise<Record<string, number>> {
