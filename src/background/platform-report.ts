@@ -218,6 +218,44 @@ export async function reportSuccessRunForResolution(targetUrl: string): Promise<
   });
 }
 
+// ─────────────────────────────────────────────────────────────────────
+// 激活漏斗埋点
+// ─────────────────────────────────────────────────────────────────────
+
+export type UsageEvent = 'record_start' | 'script_saved' | 'export_success' | 'export_fail';
+
+/** 激活漏斗 ping：用户走到关键一步打一条。Best-effort；never throws。
+ *  只传 事件 + 域名(host) + 时间，靠 Bearer 归到用户——不含脚本内容 / 数据本身。
+ *  受同一个 reportFailures 旋钮控制：用户关掉 telemetry 就啥也不传。
+ *  未登录直接跳过（服务器会 401，省一次往返）。 */
+export async function pingUsageEvent(event: UsageEvent, targetUrl?: string): Promise<void> {
+  const settings = await readSettings();
+  if (!settings.reportFailures) return;
+
+  const auth = await getAuth();
+  if (!auth?.token) return;
+
+  let domain: string | undefined;
+  if (targetUrl) {
+    try {
+      domain = new URL(targetUrl).hostname.toLowerCase() || undefined;
+    } catch {
+      // 拿不到 host 就只报事件，不带域名——record_start 常这样
+    }
+  }
+
+  fetch(`${API_BASE}/api/usage/event`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${auth.token}`,
+    },
+    body: JSON.stringify({ event, domain }),
+  }).catch(() => {
+    // Silent — telemetry never blocks the user
+  });
+}
+
 async function readSuccessResolveThrottle(): Promise<Record<string, number>> {
   const out = await chrome.storage.local.get(SUCCESS_RESOLVE_KEY);
   return (out[SUCCESS_RESOLVE_KEY] as Record<string, number> | undefined) ?? {};

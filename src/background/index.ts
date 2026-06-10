@@ -26,7 +26,7 @@ import { installAuthListener, getAuth, logout, onAuthChange } from './auth';
 import { initUpdateChecker, getUpdateState, runCheck } from './update-check';
 import { pullAndMerge, flushQueue } from './cloud-sync';
 import { getDirtyState, bootstrapDirtyIfNeeded } from './sync-queue';
-import { readSettings, setReportPlatforms, setReportFailures, setApiReplayEnabled } from './platform-report';
+import { readSettings, setReportPlatforms, setReportFailures, setApiReplayEnabled, pingUsageEvent } from './platform-report';
 import { getProfile, setProfileLabel } from './profile';
 import { startCapture, stopCapture, attachResponseBody, addChildTab, isRecordingRoot, getRootTabForChild } from './api-capture';
 import { detectParams } from './api-params';
@@ -272,6 +272,7 @@ async function beginRecording(tabId: number, name: string): Promise<BackgroundTo
     return { type: 'error', error: `无法连接到目标 tab：${(e as Error).message}` };
   }
   void broadcastStateRefresh(tabId);
+  void pingUsageEvent('record_start', url); // 激活漏斗 ①：登录后有没有动手
   return { type: 'ok' };
 }
 
@@ -329,6 +330,7 @@ async function endRecording(): Promise<BackgroundToPopup> {
   // Persist FIRST. If upsertScript fails, draft stays — user can retry
   // (or in worst case, refresh-spawned bar means they hit 完成 again).
   await upsertScript(script);
+  void pingUsageEvent('script_saved', script.targetUrl); // 激活漏斗 ②：录到一半会不会放弃
   // Only after script is durably stored do we clear the draft. clearDraft
   // BEFORE broadcastStateRefresh — same race protection as before.
   await clearDraft();

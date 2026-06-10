@@ -1,5 +1,5 @@
 import type { Script, RunResult, CapturedRequest } from '../shared/types';
-import { reportSuccessfulRun, reportFailedRun, reportSuccessRunForResolution, readSettings } from './platform-report';
+import { reportSuccessfulRun, reportFailedRun, reportSuccessRunForResolution, readSettings, pingUsageEvent } from './platform-report';
 import type { ContentToBackground, RunState } from '../shared/messages';
 import { recordRunResult } from './storage';
 import { deliverToFrame, resolveFrameId } from './inject';
@@ -143,6 +143,17 @@ export function noteDownload(filename: string): void {
 }
 
 export async function runScript(
+  script: Script,
+  userParams: Record<string, string> = {}
+): Promise<RunResult> {
+  const result = await runScriptInner(script, userParams);
+  // 激活漏斗 ③④：成功=啊哈时刻，failed=录了存了却跑不通。aborted（用户主动取消）不算漏点，不打。
+  if (result.status === 'success') void pingUsageEvent('export_success', script.targetUrl);
+  else if (result.status === 'failed') void pingUsageEvent('export_fail', script.targetUrl);
+  return result;
+}
+
+async function runScriptInner(
   script: Script,
   userParams: Record<string, string> = {}
 ): Promise<RunResult> {
