@@ -651,6 +651,14 @@ function OnboardingCard({
             "开始录制" → 走一遍日常操作 → 停止。AI 之后能用一句话调任意日期。
           </div>
           <div className="text-blue-700 text-[11px]">建议 30 秒内能录完。停在"下载按钮被点击"那一步。</div>
+          <a
+            href={`${URLS.site}/how-to-record`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="self-start mt-0.5 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-blue-600 text-white text-[11px] font-medium hover:bg-blue-700"
+          >
+            ▶ 没录过？看 60 秒演示
+          </a>
         </>
       )}
 
