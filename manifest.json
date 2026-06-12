@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "webXport",
-  "version": "0.3.27",
+  "version": "0.3.28",
   "description": "录制 + 定时下载登录态后台数据报表；通过 MCP 协议暴露给 Claude Code / Cursor 等 AI agent",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAp64N/+dQX2ygxm4ajAdUJMx/lwslGR2XI/z8WxzUgwVZJ9k3aor0uBv8c9yToth5X8onER4GyUmw+Xcoikr7emaSFeVnqWD1deWZX4xpu93Sr5r6ECZ62LzItF8kqB0Gh30wolME0LMkPkrxZXxG/0WsEX1C/5TZuRWa8cyuhXnVFboJ7FN0omP0/ocyGeFNw2VFwpoUQ3uCCawUDCJLiGUEsqRDDsLJq0svD9PiTmOpeI7OAbIpDMghMguRB0wcLwjPXdV4Ce6OrmsvfXDUA3RObLql29Nlt492/A3rrq7KNwha/fzio4uURgHTXgBcEchtfalMqzn7Wfea06wyLwIDAQAB",
   "externally_connectable": {

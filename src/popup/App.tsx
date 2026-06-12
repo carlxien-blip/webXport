@@ -4,6 +4,7 @@ import { diagnoseScript } from './diagnose';
 import { detectMissedFires, formatExpectedTime, explainReason, type MissedFire } from '../shared/schedule-health';
 import { computeHealth, suggestFix, type ScriptHealth } from '../shared/script-health';
 import { computeDateMode, dateModeLabel } from '../shared/date-mode';
+import { resolveExpression } from '../background/api-params';
 import type { McpStateWire } from '../shared/messages';
 import type { RunState, LicenseStatusWire, SettingsWire, AuthWire, UpdateStateWire, SyncStateWire, ProfileWire } from '../shared/messages';
 import {
@@ -705,7 +706,7 @@ function OnboardingCard({
           <div className="text-emerald-700 font-medium">✓ 你的 Chrome 现在是 AI 的工具箱了</div>
           <div className="text-blue-800 leading-relaxed text-[11px]">
             随便跟 AI 说"用 webxport 拉昨天的小红书数据"——它会自己调你录的脚本。
-            7 天免费试用之后 ¥49.9 一次买断终身使用（早鸟限前 200 人）。问题反馈：webxport.cn
+            遇到问题加微信反馈：webxport.cn
           </div>
           <button
             onClick={dismiss}
@@ -1041,9 +1042,11 @@ function RecordingBar({
         </button>
       </div>
       {(rec.stepCount ?? 0) <= 1 && (
-        <div className="text-xxs text-amber-800 bg-amber-100 rounded px-2 py-1">
-          💡 选时间时<strong>点"近 7 天 / 昨天 / 最近 1 天"这类按钮</strong>，别点日历的具体日期格——
-          重放时按钮会重新算最新日期，具体日期会被永久锁死。
+        <div className="text-xxs text-amber-800 bg-amber-100 rounded px-2 py-1 leading-relaxed">
+          💡 选日期看你要什么：<br />
+          · <strong>每天自动拉昨天</strong> → 点页面上的「昨天 / 近7天」按钮（最稳）<br />
+          · <strong>要让 AI 任意指定历史日期</strong> → 用<strong>日历手选</strong>日期范围<br />
+          两者都<strong>别只点一个日历格子</strong>——那样日期会被永久锁死。
         </div>
       )}
     </div>
@@ -1560,11 +1563,15 @@ function DetailView({
   const script = scripts.find((s) => s.id === scriptId);
   const [time, setTime] = useState(script?.schedule.timeOfDay ?? '');
   const [folder, setFolder] = useState(script?.archive.folderName ?? '');
+  const [paramDefaults, setParamDefaults] = useState<Record<string, string>>(
+    () => Object.fromEntries((script?.apiParams ?? []).map((p) => [p.name, p.default]))
+  );
 
   useEffect(() => {
     if (script) {
       setTime(script.schedule.timeOfDay);
       setFolder(script.archive.folderName);
+      setParamDefaults(Object.fromEntries((script.apiParams ?? []).map((p) => [p.name, p.default])));
     }
   }, [scriptId]);
 
@@ -1576,7 +1583,9 @@ function DetailView({
     );
   }
 
-  const dirty = time !== script.schedule.timeOfDay || folder !== script.archive.folderName;
+  const paramsDirty = (script.apiParams ?? []).some((p) => (paramDefaults[p.name] ?? p.default) !== p.default);
+  const dirty = time !== script.schedule.timeOfDay || folder !== script.archive.folderName || paramsDirty;
+  const dateMode = computeDateMode(script);
 
   return (
     <>
@@ -1630,7 +1639,12 @@ function DetailView({
       <div className="flex gap-2">
         <button
           disabled={!dirty}
-          onClick={() => onSave({ ...script, schedule: { timeOfDay: time }, archive: { folderName: folder } })}
+          onClick={() => onSave({
+            ...script,
+            schedule: { timeOfDay: time },
+            archive: { folderName: folder },
+            apiParams: script.apiParams?.map((p) => ({ ...p, default: paramDefaults[p.name] ?? p.default })),
+          })}
           className="flex-1 px-3 py-1 rounded bg-blue-600 text-white text-sm disabled:bg-neutral-300"
         >
           保存
@@ -1668,18 +1682,51 @@ function DetailView({
         </ol>
       </details>
 
-      {script.apiParams && script.apiParams.length > 0 && (
+      {/* 任意日期 / 疑似可调：显示日期编辑器（设滚动默认值） */}
+      {(dateMode === 'flexible' || dateMode === 'unknown') && script.apiParams && script.apiParams.length > 0 && (
         <details open className="text-xs text-neutral-500">
           <summary className="cursor-pointer">
             可调参数（{script.apiParams.length}）
-            <span className="ml-2 text-emerald-600">AI 可传入</span>
+            <span className={`ml-2 ${dateMode === 'flexible' ? 'text-emerald-600' : 'text-amber-600'}`}>
+              {dateMode === 'flexible' ? 'AI 可传入' : '疑似可调'}
+            </span>
           </summary>
+          {dateMode === 'unknown' && (
+            <div className="mt-1 text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-1 leading-relaxed">
+              还没确认能不能让 AI 任意调日期——<strong>先点「立即运行」跑一次</strong>，跑成功就坐实可调。
+            </div>
+          )}
+          <div className="mt-1 mb-2 text-[11px] text-neutral-400 leading-relaxed">
+            默认值是<strong>相对日期</strong>（每天自动滚动），不是录制时那一天。改完点上面「保存」。
+          </div>
           <div className="mt-2 flex flex-col gap-1">
             {script.apiParams.map((p, i) => (
-              <ApiParamRow key={i} param={p} />
+              <ApiParamRow
+                key={i}
+                param={p}
+                value={paramDefaults[p.name] ?? p.default}
+                onChange={(v) => setParamDefaults((d) => ({ ...d, [p.name]: v }))}
+              />
             ))}
           </div>
         </details>
+      )}
+
+      {/* 每天自动：相对按钮录的，日期自动滚动，无需编辑 */}
+      {dateMode === 'rolling' && (
+        <div className="text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded px-2 py-1.5 leading-relaxed">
+          📅 <strong>每天自动</strong>：这条录的是「昨天 / 近N天」按钮，每天跑会自动拉那个范围，<strong>不用在这设日期</strong>。
+          AI 调用也不用传日期——这条只给「昨天 / 近N天」；要让 AI 任意指定历史日期，得用日历手选重录。
+        </div>
+      )}
+
+      {/* 固定/死锁：录死了绝对日期，给重录指引（按意图分流） */}
+      {dateMode === 'fixed' && (
+        <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1.5 leading-relaxed">
+          📅 <strong>固定日期</strong>：这条录死了某一天，每天只会导<strong>录制那天</strong>的数据、换不了。要换日期请<strong>重录</strong>——
+          <br />· 只要每天拉昨天 → 重录时<strong>点页面上的「昨天 / 近7天」按钮</strong>
+          <br />· 要让 AI 任意指定日期 → 重录时<strong>用日历手选</strong>日期范围
+        </div>
       )}
 
       {script.apiChains && script.apiChains.length > 0 && (
@@ -1930,17 +1977,83 @@ function pickInterestingHeaders(headers: CapturedRequest['requestHeaders']): str
   return out;
 }
 
-function ApiParamRow({ param }: { param: ApiParam }) {
+type DateMode = 'yesterday' | 'today' | 'ndago' | 'fixed';
+
+function exprMode(expr: string): DateMode {
+  if (expr === 'today') return 'today';
+  if (expr === 'yesterday') return 'yesterday';
+  if (/^\d+d_ago$/.test(expr)) return 'ndago';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(expr)) return 'fixed';
+  return 'yesterday';
+}
+
+function ndagoCount(expr: string): number {
+  const m = expr.match(/^(\d+)d_ago$/);
+  return m ? parseInt(m[1], 10) : 2;
+}
+
+function fmtDate(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+/** 切换模式时给一个合理的新默认表达式。 */
+function defaultForMode(mode: DateMode, prev: string): string {
+  switch (mode) {
+    case 'yesterday': return 'yesterday';
+    case 'today': return 'today';
+    case 'ndago': return `${ndagoCount(prev) || 2}d_ago`;
+    case 'fixed': return /^\d{4}-\d{2}-\d{2}$/.test(prev) ? prev : fmtDate(new Date());
+  }
+}
+
+function ApiParamRow({ param, value, onChange }: { param: ApiParam; value: string; onChange: (v: string) => void }) {
+  const mode = exprMode(value);
+  const preview = fmtDate(resolveExpression(value));
   return (
-    <div className="border rounded px-2 py-1 flex items-center justify-between gap-2 text-xxs">
-      <div className="flex flex-col">
-        <span className="font-mono font-medium text-neutral-800">{param.name}</span>
-        <span className="text-neutral-400">
-          录制时 <span className="font-mono">{humanizeDateSample(param.sample, param.type)}</span>
-        </span>
+    <div className="border rounded px-2 py-1 flex flex-col gap-1 text-xxs">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-col">
+          <span className="font-mono font-medium text-neutral-800">{param.name}</span>
+          <span className="text-neutral-400">
+            录制时 <span className="font-mono">{humanizeDateSample(param.sample, param.type)}</span>
+          </span>
+        </div>
+        <div className="flex items-center gap-1">
+          <select
+            value={mode}
+            onChange={(e) => onChange(defaultForMode(e.target.value as DateMode, value))}
+            className="border rounded px-1 py-0.5 bg-white"
+          >
+            <option value="yesterday">昨天</option>
+            <option value="today">今天</option>
+            <option value="ndago">N 天前</option>
+            <option value="fixed">指定日期</option>
+          </select>
+          {mode === 'ndago' && (
+            <input
+              type="number"
+              min={1}
+              value={ndagoCount(value)}
+              onChange={(e) => onChange(`${Math.max(1, parseInt(e.target.value, 10) || 1)}d_ago`)}
+              className="w-12 border rounded px-1 py-0.5"
+            />
+          )}
+          {mode === 'fixed' && (
+            <input
+              type="date"
+              value={/^\d{4}-\d{2}-\d{2}$/.test(value) ? value : preview}
+              onChange={(e) => e.target.value && onChange(e.target.value)}
+              className="border rounded px-1 py-0.5"
+            />
+          )}
+        </div>
       </div>
-      <div className="font-mono text-neutral-600 whitespace-nowrap">
-        默认 {param.default}
+      <div className="text-emerald-700">
+        → 今天跑 = <span className="font-mono">{preview}</span>
+        {mode !== 'fixed' && <span className="text-neutral-400">（每天自动滚动）</span>}
       </div>
     </div>
   );
@@ -2039,8 +2152,8 @@ function LoginWall({ onLogin }: { onLogin: () => void }) {
       <div>
         <h2 className="text-base font-semibold text-neutral-900">请先登录 webXport</h2>
         <p className="text-xs text-neutral-500 mt-1.5 leading-relaxed">
-          登录后自动开通<strong className="text-neutral-700"> 7 天免费试用</strong>
-          <br />全功能可用，到期 ¥49.9 终身买断（早鸟限前 200 人）
+          邮箱登录后立刻能用——脚本绑定到你的账号上，
+          <br />换电脑 / 换 Chrome 也能继续跑。
         </p>
       </div>
       <button

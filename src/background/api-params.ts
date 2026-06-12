@@ -383,7 +383,7 @@ export function resolveValues(
   return out;
 }
 
-function resolveExpression(expr: string): Date {
+export function resolveExpression(expr: string): Date {
   const now = new Date();
   if (expr === 'today') return startOfDay(now);
   if (expr === 'yesterday') return addDays(startOfDay(now), -1);
