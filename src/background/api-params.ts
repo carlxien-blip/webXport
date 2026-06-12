@@ -745,6 +745,17 @@ export function isJztReportChain(chain: { submit?: { url: string }; polls?: { ur
   return isJztSubmit && hasListPoll;
 }
 
+/** 天猫生意参谋「自定义取数」：submit 在 sycm.taobao.com 的 /lyone/fetchData/createReport。
+ *  这条链的下载文件名是**生成时间戳**（录制当天），数据日期只在 xlsx 内「统计日期」列——
+ *  文件名/URL 里没有数据日期，所以 detectStaleExport 对它必然误报（录制时冻结的旧时间戳
+ *  永远比未来请求日期旧 → 被当 stale 误杀正确导出）。识别出来 → 跳过 stale 检测。
+ *  自动更新锁死（isAutoUpdate=1）的滥用已在 runScript 上游被 isSycmAutoUpdateLocked 拦。 */
+export function isSycmFetchDataChain(chain: { submit?: { url: string } }): boolean {
+  let host = '', path = '';
+  try { const u = new URL(chain.submit?.url ?? ''); host = u.host; path = u.pathname; } catch { /* 非法 URL */ }
+  return /(?:^|\.)sycm\.taobao\.com$/i.test(host) && /\/lyone\/fetchData\/createReport/.test(path);
+}
+
 /** 从录制步骤里找下载中心页面 URL（点击重放在那一页录过的 frameUrl）。
  *  参数收宽到 unknown[]：Step 是联合类型，WaitStep 没 frameUrl，内部安全取。 */
 export function downloadCenterUrlFromSteps(steps: readonly unknown[]): string | null {

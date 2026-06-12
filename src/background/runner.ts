@@ -4,7 +4,7 @@ import type { ContentToBackground, RunState } from '../shared/messages';
 import { recordRunResult } from './storage';
 import { deliverToFrame, resolveFrameId } from './inject';
 import { replayApiChain } from './api-replay';
-import { applyValuesToChains, resolveValues, detectStaleExport, isJdDownloadCenterChain, isJztReportChain, downloadCenterUrlFromSteps, pickReportDate } from './api-params';
+import { applyValuesToChains, resolveValues, detectStaleExport, isJdDownloadCenterChain, isJztReportChain, isSycmFetchDataChain, downloadCenterUrlFromSteps, pickReportDate } from './api-params';
 import { hasRequestBoundSignHeaders } from '../shared/signing';
 import { isSycmAutoUpdateLocked } from '../shared/date-mode';
 import { waitForDownloadValidation } from './downloads';
@@ -437,7 +437,8 @@ async function runApiReplay(
     // 静默坑兜底：API replay 抓到「旧任务」时文件名/URL 里的日期跟请求的不沾
     // （京东 submit 不回 taskId、重放 poll 旧 taskId 的场景）。判定 stale → 当本 chain
     // 失败，触发上层 fallback 到 click replay，并把失败上报服务器——不再静默存旧数据。
-    const stale = detectStaleExport(resolvedValues, filename + ' ' + (urlForDownload ?? ''));
+    // 天猫 sycm：文件名是生成时间戳、数据日期只在文件内 → stale 检测必然误报，跳过。
+    const stale = isSycmFetchDataChain(chain) ? null : detectStaleExport(resolvedValues, filename + ' ' + (urlForDownload ?? ''));
     if (stale) {
       console.warn('[api-replay] chain', i + 1, 'STALE: 文件日期', stale.found.join('/'), '≠ 请求', stale.requested.join('/'));
       errors.push(`chain ${i + 1} 拉到旧数据：文件日期 ${stale.found.join('/')} ≠ 请求 ${stale.requested.join('/')}（平台异步导出/反爬，API 路抓到了旧任务）`);

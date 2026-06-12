@@ -81,6 +81,32 @@ describe('isJdDownloadCenterChain（之前 bug：URL 里 host 前是 / 不是 .�
   });
 });
 
+import { isSycmFetchDataChain } from '../src/background/api-params';
+
+describe('isSycmFetchDataChain（天猫 sycm 自定义取数，stale 检测必须豁免）', () => {
+  it('真实 sycm createReport 链 → true', () => {
+    expect(isSycmFetchDataChain({
+      submit: { url: 'https://sycm.taobao.com/lyone/fetchData/createReport.json' },
+    })).toBe(true);
+  });
+  it('京东链 → false', () => {
+    expect(isSycmFetchDataChain({
+      submit: { url: 'https://jzt-api.jd.com/dataCenter/customreport/msa/report/downloadData' },
+    })).toBe(false);
+  });
+  it('submit 不是 URL → false 不崩', () => {
+    expect(isSycmFetchDataChain({ submit: { url: '' } })).toBe(false);
+  });
+  // 真实 bug（0.3.24 用户）：录制冻结的文件名 20260610 比请求 06-11 更旧，
+  // 加上新签名 URL 的今天 20260612 → detectStaleExport 误判 stale，把正确导出杀掉。
+  // 修复后 runner 对 sycm 链整体跳过 detectStaleExport，这里锁住「不豁免就会误报」的前提。
+  it('印证误报前提：sycm 文件名+URL 喂进 detectStaleExport 会被误判 stale（所以必须按链豁免）', () => {
+    const req = { begin_date: '2026-06-11', end_date: '2026-06-11' };
+    const frozenNameAndFreshUrl = '天猫店铺数据-6月9日_20260610_x.xlsx https://oss/...20260612...xlsx';
+    expect(detectStaleExport(req, frozenNameAndFreshUrl)).not.toBeNull();
+  });
+});
+
 import { isJztReportChain } from '../src/background/api-params';
 
 describe('isJztReportChain（京准通：jzt-api downloadData + reportInfo/list poll）', () => {
