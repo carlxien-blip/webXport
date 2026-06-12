@@ -1074,6 +1074,9 @@ function HomeView({
   // 「全部 / 当前店铺」过滤。只对起了店名的多店用户生效；没起名的单店用户
   // 永远看全部（otherCount === 0，切换按钮自动隐藏）。
   const [scope, setScope] = useState<'mine' | 'all'>('mine');
+  // 店铺名是这台 Chrome 的固定属性、设一次就够——起过名的默认折叠成一行小字，
+  // 不每次录都摆个大输入框；想改点「改」再展开。
+  const [editStore, setEditStore] = useState(false);
 
   const named = !!profile?.id;
   const otherCount = named
@@ -1088,12 +1091,20 @@ function HomeView({
     <>
       <div className="flex flex-col gap-1.5 border rounded-lg p-2.5 bg-neutral-50">
         <div className="text-xs font-medium text-neutral-700">＋ 录制新脚本</div>
-        <input
-          value={store}
-          onChange={(e) => setStore(e.target.value)}
-          placeholder="店铺名（随便起，如「我的店」）"
-          className="border rounded px-2 py-1 text-sm bg-white"
-        />
+        {(!named || editStore) ? (
+          <input
+            value={store}
+            onChange={(e) => setStore(e.target.value)}
+            placeholder="店铺名（随便起，如「我的店」）"
+            className="border rounded px-2 py-1 text-sm bg-white"
+            autoFocus={editStore}
+          />
+        ) : (
+          <div className="text-[11px] text-neutral-500 flex items-center gap-1.5">
+            录到店铺 <span className="font-medium text-neutral-700">{store}</span>
+            <button onClick={() => setEditStore(true)} className="text-blue-600 hover:underline">改</button>
+          </div>
+        )}
         <div className="flex gap-2">
           <input
             value={name}
@@ -1992,6 +2003,18 @@ function ndagoCount(expr: string): number {
   return m ? parseInt(m[1], 10) : 2;
 }
 
+/** 给可调参数的英文名配个中文显示名（英文名仍是 AI 调用时用的真名，保留小字）。 */
+function humanizeParamName(name: string): string {
+  const map: Record<string, string> = {
+    begin_date: '开始日期', start_date: '开始日期',
+    end_date: '结束日期', date: '日期',
+  };
+  if (map[name]) return map[name];
+  const dn = name.match(/^date_(\d+)$/);
+  if (dn) return `日期 ${dn[1]}`;
+  return name;
+}
+
 function fmtDate(d: Date): string {
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
@@ -2016,7 +2039,10 @@ function ApiParamRow({ param, value, onChange }: { param: ApiParam; value: strin
     <div className="border rounded px-2 py-1 flex flex-col gap-1 text-xxs">
       <div className="flex items-center justify-between gap-2">
         <div className="flex flex-col">
-          <span className="font-mono font-medium text-neutral-800">{param.name}</span>
+          <span className="font-medium text-neutral-800">
+            {humanizeParamName(param.name)}
+            <span className="ml-1 font-mono text-[10px] font-normal text-neutral-400">{param.name}</span>
+          </span>
           <span className="text-neutral-400">
             录制时 <span className="font-mono">{humanizeDateSample(param.sample, param.type)}</span>
           </span>
