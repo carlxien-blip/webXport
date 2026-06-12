@@ -68,6 +68,10 @@ describe('computeDateMode：四态阶梯', () => {
     const s = script({ steps: [clickStep('昨天')] as any });
     expect(computeDateMode(s)).toBe('rolling');
   });
+  it('api 成功但无日期字段 → fixed，不误标 flexible（无参数可传给 AI）', () => {
+    const s = script({ runs: apiSuccess }); // 没 apiParams
+    expect(computeDateMode(s)).toBe('fixed');
+  });
   it('有日期字段、还没跑过 → unknown（先跑一次确认能不能任意调）', () => {
     const s = script({ apiParams });
     expect(computeDateMode(s)).toBe('unknown');

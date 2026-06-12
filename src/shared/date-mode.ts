@@ -69,8 +69,9 @@ export function computeDateMode(script: Script): DateMode {
   const successRuns = recent.filter(r => r.status === 'success');
   const lastSuccess = successRuns[0];
 
-  // ① 任意日期：API 注入证明生效（最强，优先）
-  if (lastSuccess?.mode === 'api') return 'flexible';
+  // ① 任意日期：API 注入证明生效（最强，优先）。必须真有日期字段才算可调——
+  //    无字段的报表即便 api 成功也没参数能传给 AI，标 flexible 是误导。
+  if (lastSuccess?.mode === 'api' && script.apiParams?.length) return 'flexible';
 
   // ② 每天自动：录了「昨天/近N天」相对按钮，click 重放每天自动滚动（静态即可断定，click 必滚）
   if (hasRelativeDateButton(script)) return 'rolling';

@@ -1977,9 +1977,9 @@ function pickInterestingHeaders(headers: CapturedRequest['requestHeaders']): str
   return out;
 }
 
-type DateMode = 'yesterday' | 'today' | 'ndago' | 'fixed';
+type DateExprMode = 'yesterday' | 'today' | 'ndago' | 'fixed';
 
-function exprMode(expr: string): DateMode {
+function exprMode(expr: string): DateExprMode {
   if (expr === 'today') return 'today';
   if (expr === 'yesterday') return 'yesterday';
   if (/^\d+d_ago$/.test(expr)) return 'ndago';
@@ -2000,7 +2000,7 @@ function fmtDate(d: Date): string {
 }
 
 /** 切换模式时给一个合理的新默认表达式。 */
-function defaultForMode(mode: DateMode, prev: string): string {
+function defaultForMode(mode: DateExprMode, prev: string): string {
   switch (mode) {
     case 'yesterday': return 'yesterday';
     case 'today': return 'today';
@@ -2024,7 +2024,7 @@ function ApiParamRow({ param, value, onChange }: { param: ApiParam; value: strin
         <div className="flex items-center gap-1">
           <select
             value={mode}
-            onChange={(e) => onChange(defaultForMode(e.target.value as DateMode, value))}
+            onChange={(e) => onChange(defaultForMode(e.target.value as DateExprMode, value))}
             className="border rounded px-1 py-0.5 bg-white"
           >
             <option value="yesterday">昨天</option>
