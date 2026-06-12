@@ -1659,23 +1659,6 @@ function DetailView({
         </div>
       </div>
 
-      <div className="flex gap-2">
-        <button
-          disabled={!dirty}
-          onClick={() => onSave(editedScript)}
-          className="flex-1 px-3 py-1 rounded bg-blue-600 text-white text-sm disabled:bg-neutral-300"
-        >
-          保存
-        </button>
-        <button
-          // 跑之前先把未保存的改动存了——否则跑的是存储里的旧默认（改了日期没点保存就跑 = 用旧日期）。
-          onClick={async () => { if (dirty) await onSave(editedScript); await onRun(script.id); }}
-          className="flex-1 px-3 py-1 rounded bg-emerald-600 text-white text-sm hover:bg-emerald-700"
-        >
-          立即运行
-        </button>
-      </div>
-
       <details className="text-xs text-neutral-500">
         <summary className="cursor-pointer">步骤详情（{script.steps.length}）</summary>
         <ol className="mt-2 flex flex-col gap-1 list-decimal list-inside">
@@ -1689,7 +1672,7 @@ function DetailView({
         </ol>
       </details>
 
-      <details className="text-xs text-neutral-500" open>
+      <details className="text-xs text-neutral-500">
         <summary className="cursor-pointer">
           录制步骤（{script.steps.length}）
           <span className="ml-2 text-neutral-400">点开看每一步</span>
@@ -1716,7 +1699,7 @@ function DetailView({
             </div>
           )}
           <div className="mt-1 mb-2 text-[11px] text-neutral-400 leading-relaxed">
-            默认值是<strong>相对日期</strong>（每天自动滚动），不是录制时那一天。改完点上面「保存」。
+            默认值是<strong>相对日期</strong>（每天自动滚动），不是录制时那一天。改完点下面「保存」。
           </div>
           <div className="mt-2 flex flex-col gap-1">
             {script.apiParams.map((p, i) => (
@@ -1747,6 +1730,23 @@ function DetailView({
           <br />· 要让 AI 任意指定日期 → 重录时<strong>用日历手选</strong>日期范围
         </div>
       )}
+
+      <div className="flex gap-2">
+        <button
+          disabled={!dirty}
+          onClick={() => onSave(editedScript)}
+          className="flex-1 px-3 py-1.5 rounded bg-blue-600 text-white text-sm disabled:bg-neutral-300"
+        >
+          保存{dirty ? ' ●' : ''}
+        </button>
+        <button
+          // 跑之前先把未保存的改动存了——否则跑的是存储里的旧默认（改了日期没点保存就跑 = 用旧日期）。
+          onClick={async () => { if (dirty) await onSave(editedScript); await onRun(script.id); }}
+          className="flex-1 px-3 py-1.5 rounded bg-emerald-600 text-white text-sm hover:bg-emerald-700"
+        >
+          立即运行
+        </button>
+      </div>
 
       {script.apiChains && script.apiChains.length > 0 && (
         <details className="text-xs text-neutral-500">
