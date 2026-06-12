@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { isSycmAutoUpdateLocked, computeDateMode } from '../src/shared/date-mode';
+import { isSycmAutoUpdateLocked, computeDateMode, hasRelativeDateButton } from '../src/shared/date-mode';
 import type { Script } from '../src/shared/types';
 
 function script(partial: Partial<Script>): Script {
@@ -31,24 +31,53 @@ describe('isSycmAutoUpdateLocked', () => {
   });
 });
 
-describe('computeDateMode：自动更新模式即便有 apiParams 也判 fixed', () => {
+const clickStep = (text: string) =>
+  ({ kind: 'click', selector: { css: '', xpath: '', textContent: text, tagName: 'button', attributes: {} }, recordedAt: 0 });
+
+describe('hasRelativeDateButton', () => {
+  it('点「昨天」按钮 → true', () => {
+    expect(hasRelativeDateButton(script({ steps: [clickStep('昨天')] as any }))).toBe(true);
+  });
+  it('点「近7天 / 近30天」→ true', () => {
+    expect(hasRelativeDateButton(script({ steps: [clickStep('近7天')] as any }))).toBe(true);
+    expect(hasRelativeDateButton(script({ steps: [clickStep('最近30天')] as any }))).toBe(true);
+  });
+  it('日历格子数字「3」→ false（绝对日期）', () => {
+    expect(hasRelativeDateButton(script({ steps: [clickStep('3')] as any }))).toBe(false);
+  });
+  it('长 tooltip 里恰好含「昨天」不误判（长度卡 10）', () => {
+    expect(hasRelativeDateButton(script({ steps: [clickStep('点这里选择从昨天开始的自定义区间范围')] as any }))).toBe(false);
+  });
+});
+
+describe('computeDateMode：四态阶梯', () => {
   const url = 'https://sycm.taobao.com/lyone/fetchData/createReport.json';
   const apiParams = [{ name: 'begin_date', type: 'date', paths: ['/startDate'], default: 'yesterday', sample: '2026-06-06' }] as any;
+  const apiSuccess = [{ startedAt: 1, endedAt: 2, status: 'success', mode: 'api', downloadedFiles: [] }] as any;
+  const clickSuccess = [{ startedAt: 1, endedAt: 2, status: 'success', mode: 'click_fallback', downloadedFiles: [] }] as any;
 
-  it('自动更新 + 有 api 成功 run → 仍 fixed（不被误判 flexible）', () => {
-    const s = script({
-      apiParams,
-      apiChains: [sycmSubmit(url, { isAutoUpdate: '1', autoUpdateCycle: 1 })] as any,
-      runs: [{ startedAt: 1, endedAt: 2, status: 'success', mode: 'api', downloadedFiles: [] }] as any,
-    });
+  it('天猫自动更新 + api 成功 → rolling（每天昨天，不是 flexible 也不是 fixed）', () => {
+    const s = script({ apiParams, apiChains: [sycmSubmit(url, { isAutoUpdate: '1', autoUpdateCycle: 1 })] as any, runs: apiSuccess });
+    expect(computeDateMode(s)).toBe('rolling');
+  });
+  it('固定日期录 + api 成功 → flexible（任意日期）', () => {
+    const s = script({ apiParams, apiChains: [sycmSubmit(url, { isAutoUpdate: '0' })] as any, runs: apiSuccess });
+    expect(computeDateMode(s)).toBe('flexible');
+  });
+  it('录了相对按钮、没 api 成功 → rolling（静态即可断定，不用跑）', () => {
+    const s = script({ steps: [clickStep('昨天')] as any });
+    expect(computeDateMode(s)).toBe('rolling');
+  });
+  it('有日期字段、还没跑过 → unknown（先跑一次确认能不能任意调）', () => {
+    const s = script({ apiParams });
+    expect(computeDateMode(s)).toBe('unknown');
+  });
+  it('有日期字段、跑成功却走 click（API 路证伪）、又无相对按钮 → fixed 死锁', () => {
+    const s = script({ apiParams, runs: clickSuccess });
     expect(computeDateMode(s)).toBe('fixed');
   });
-  it('固定日期 + api 成功 run → flexible', () => {
-    const s = script({
-      apiParams,
-      apiChains: [sycmSubmit(url, { isAutoUpdate: '0' })] as any,
-      runs: [{ startedAt: 1, endedAt: 2, status: 'success', mode: 'api', downloadedFiles: [] }] as any,
-    });
-    expect(computeDateMode(s)).toBe('flexible');
+  it('没日期字段、没相对按钮 → fixed 死锁', () => {
+    const s = script({ steps: [clickStep('3')] as any });
+    expect(computeDateMode(s)).toBe('fixed');
   });
 });
