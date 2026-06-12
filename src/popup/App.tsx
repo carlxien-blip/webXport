@@ -366,10 +366,15 @@ export function App() {
           scripts={scripts}
           dirtyIds={new Set(sync?.dirtyScriptIds ?? [])}
           profile={profile}
-          onStartRecording={async (name) => {
+          onStartRecording={async (name, store) => {
             try {
               const tabId = await getActiveTabId();
               if (tabId == null) throw new Error('找不到当前 tab');
+              // 店名变了才设——setProfileLabel 会把本店原有脚本重盖归属，
+              // 没变就别瞎触发 restamp。这样录的脚本归到这家店。
+              if (store && store !== (profile?.label ?? '')) {
+                await setProfileLabel(store);
+              }
               await beginRecording(tabId, name);
               window.close();
             } catch (e) {
@@ -1064,11 +1069,15 @@ function HomeView({
   scripts: Script[];
   dirtyIds: Set<string>;
   profile: ProfileWire | null;
-  onStartRecording: (name: string) => void;
+  onStartRecording: (name: string, store: string) => void;
   onOpen: (id: string) => void;
   onImportScripts: (incoming: Script[]) => Promise<void>;
 }) {
   const [name, setName] = useState('');
+  // 店铺名 = 这个 Chrome 归属的店。预填当前店名（起过的人直接确认即可），
+  // 第一次录的人填一次，以后自动带出。换设备重装会被云端自动恢复（见 background）。
+  const [store, setStore] = useState(profile?.label ?? '');
+  useEffect(() => { setStore(profile?.label ?? ''); }, [profile?.label]);
   // 「全部 / 当前店铺」过滤。只对起了店名的多店用户生效；没起名的单店用户
   // 永远看全部（otherCount === 0，切换按钮自动隐藏）。
   const [scope, setScope] = useState<'mine' | 'all'>('mine');
@@ -1084,23 +1093,31 @@ function HomeView({
 
   return (
     <>
-      <div className="flex gap-2">
+      <div className="flex flex-col gap-2">
         <input
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          placeholder="新脚本名称（如：千帆笔记）"
-          className="flex-1 border rounded px-2 py-1 text-sm"
+          value={store}
+          onChange={(e) => setStore(e.target.value)}
+          placeholder="店铺名（单店随便起个，如「我的店」；多店每店一个名）"
+          className="border rounded px-2 py-1 text-sm"
         />
-        <button
-          disabled={!name.trim()}
-          onClick={() => {
-            onStartRecording(name.trim());
-            setName('');
-          }}
-          className="px-3 py-1 rounded bg-blue-600 text-white text-sm disabled:bg-neutral-300"
-        >
-          开始录制
-        </button>
+        <div className="flex gap-2">
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="新脚本名称（如：千帆笔记）"
+            className="flex-1 border rounded px-2 py-1 text-sm"
+          />
+          <button
+            disabled={!name.trim() || !store.trim()}
+            onClick={() => {
+              onStartRecording(name.trim(), store.trim());
+              setName('');
+            }}
+            className="px-3 py-1 rounded bg-blue-600 text-white text-sm disabled:bg-neutral-300"
+          >
+            开始录制
+          </button>
+        </div>
       </div>
 
       <div className="flex flex-col gap-1">
@@ -1556,8 +1573,8 @@ function DetailView({
   scripts: Script[];
   reportingOn: boolean;
   onBack: () => void;
-  onSave: (s: Script) => void;
-  onRun: (id: string) => void;
+  onSave: (s: Script) => void | Promise<void>;
+  onRun: (id: string) => void | Promise<void>;
   onDelete: (id: string) => void;
 }) {
   const script = scripts.find((s) => s.id === scriptId);
@@ -1586,6 +1603,12 @@ function DetailView({
   const paramsDirty = (script.apiParams ?? []).some((p) => (paramDefaults[p.name] ?? p.default) !== p.default);
   const dirty = time !== script.schedule.timeOfDay || folder !== script.archive.folderName || paramsDirty;
   const dateMode = computeDateMode(script);
+  const editedScript: Script = {
+    ...script,
+    schedule: { timeOfDay: time },
+    archive: { folderName: folder },
+    apiParams: script.apiParams?.map((p) => ({ ...p, default: paramDefaults[p.name] ?? p.default })),
+  };
 
   return (
     <>
@@ -1639,18 +1662,14 @@ function DetailView({
       <div className="flex gap-2">
         <button
           disabled={!dirty}
-          onClick={() => onSave({
-            ...script,
-            schedule: { timeOfDay: time },
-            archive: { folderName: folder },
-            apiParams: script.apiParams?.map((p) => ({ ...p, default: paramDefaults[p.name] ?? p.default })),
-          })}
+          onClick={() => onSave(editedScript)}
           className="flex-1 px-3 py-1 rounded bg-blue-600 text-white text-sm disabled:bg-neutral-300"
         >
           保存
         </button>
         <button
-          onClick={() => onRun(script.id)}
+          // 跑之前先把未保存的改动存了——否则跑的是存储里的旧默认（改了日期没点保存就跑 = 用旧日期）。
+          onClick={async () => { if (dirty) await onSave(editedScript); await onRun(script.id); }}
           className="flex-1 px-3 py-1 rounded bg-emerald-600 text-white text-sm hover:bg-emerald-700"
         >
           立即运行
