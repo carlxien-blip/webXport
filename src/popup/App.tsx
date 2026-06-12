@@ -1660,19 +1660,6 @@ function DetailView({
       </div>
 
       <details className="text-xs text-neutral-500">
-        <summary className="cursor-pointer">步骤详情（{script.steps.length}）</summary>
-        <ol className="mt-2 flex flex-col gap-1 list-decimal list-inside">
-          {script.steps.map((s, i) => (
-            <li key={i}>
-              <code className="text-neutral-700">{s.kind}</code>
-              {s.kind === 'click' && ` · ${s.selector.textContent ?? s.selector.css.slice(0, 40)}`}
-              {s.kind === 'input' && ` · ${s.selector.css.slice(0, 40)} = "${s.value.slice(0, 20)}"`}
-            </li>
-          ))}
-        </ol>
-      </details>
-
-      <details className="text-xs text-neutral-500">
         <summary className="cursor-pointer">
           录制步骤（{script.steps.length}）
           <span className="ml-2 text-neutral-400">点开看每一步</span>
