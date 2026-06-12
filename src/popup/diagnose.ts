@@ -34,18 +34,17 @@ export function diagnoseScript(script: Script): Diagnosis {
 
   let level: DiagnosisLevel = 'success';
 
-  // Param detection result
+  // Param detection result. 注意：检测到日期字段 ≠ 确认能调——很多平台抓到了字段、
+  // 重放却被反爬/异步导出拦下、回退到 click。所以这里只说"检测到、先跑一次确认"，
+  // 真正定性交给 computeDateMode（跑成功才亮绿灯）+ 详情页的日期模式区块。
   if (!script.apiParams?.length) {
     bullets.push(
-      '⚠️ 这个平台没法让 AI 改日期。每天跑的都是录制时选的那个时间范围'
-    );
-    bullets.push(
-      '建议：重录时改点"昨天 / 近 7 天"这种快捷按钮，每天就能稳定拉到对应天数的数据'
+      '⚠️ 没检测到日期字段。要每天换日期，重录时点页面「昨天 / 近7天」按钮（每天自动滚动），或用日历手选（让 AI 任意调）'
     );
     if (level === 'success') level = 'warning';
   } else {
     const names = script.apiParams.map(p => p.name).join('、');
-    bullets.push(`AI 可传入参数：${names}`);
+    bullets.push(`检测到日期字段：${names}——能不能让 AI 任意调，跑一次确认`);
   }
 
   // "Polls but no submit" with task_id / /task/ pattern in poll URLs = we
