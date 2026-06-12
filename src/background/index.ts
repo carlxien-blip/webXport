@@ -427,25 +427,6 @@ async function readSyncWire() {
 /** Best-effort cloud pull + push of dirty queue. Called on SW startup;
  *  failures (no auth, license expired, network down) are silent — but the
  *  dirty queue keeps anything that didn't push, so next run can retry. */
-/** 换设备 / 重装后店名会丢（profile.label 存在 storage、清空就没了）。但云端同步回来的
- *  脚本还挂着旧店名。若当前这个 Chrome 未命名、且同步回来的脚本只有「一个」店名 —— 说明
- *  这是单店用户换了设备 —— 自动把店名恢复回去，用户不用重新输（消掉「店名=身份钥匙」的换设备坑）。
- *  多店（≥2 个店名）不自动恢复：用户在这台 Chrome 登的是哪家店只有他自己知道，让他自己设。
- *  用 profile.ts 的 setProfileLabel（不 restamp）—— 脚本归属本来就对，只是把本机身份对回去。 */
-async function maybeRestoreProfileName(): Promise<void> {
-  const profile = await getProfile();
-  if (profile.id !== '') return; // 已命名 → 尊重用户的选择，不动
-  const scripts = await listScripts();
-  const labels = new Set(
-    scripts.map((s) => s.ownerProfileLabel).filter((l): l is string => !!l)
-  );
-  if (labels.size === 1) {
-    const only = [...labels][0];
-    await setProfileLabel(only);
-    console.log(`[cloud-sync] 从云端自动恢复店名: ${only}`);
-  }
-}
-
 async function cloudPullSafely(): Promise<void> {
   try {
     // One-time bootstrap: if user is upgrading from a build without sync
@@ -473,7 +454,14 @@ async function cloudPullSafely(): Promise<void> {
     // 它们全过滤掉。migrateOwnersV2 对已清理过的脚本是 no-op，重复跑无副作用。
     const cleaned = await migrateOwnersV2();
     if (cleaned > 0) console.log(`[cloud-sync] profile-v2 migration: cleaned ${cleaned} stale owner stamps`);
-    await maybeRestoreProfileName();
+    if (await maybeRestoreProfileName()) {
+      // 恢复了店名 → 补一次广播。pull 后那次广播在恢复之前发的，否则已打开的 popup 要等下次刷新才显示店名
+      chrome.tabs.query({}).then((tabs) => {
+        for (const t of tabs) {
+          if (t.id) broadcastStateRefresh(t.id).catch(() => {});
+        }
+      });
+    }
     // After pull, also push anything we owe to the server. If pull was no-op
     // (no auth/license), flushQueue is also no-op.
     const flushed = await flushQueue((id) => getScript(id));
@@ -483,4 +471,23 @@ async function cloudPullSafely(): Promise<void> {
   } catch (e) {
     console.warn('[cloud-sync] pull/flush failed (ignored):', e);
   }
+}
+
+/** 换设备 / 重装后店名会丢（profile.label 存在 storage、清空就没了）。但云端同步回来的
+ *  脚本还挂着旧店名。若当前这个 Chrome 未命名、且同步回来的脚本只有「一个」店名 —— 说明
+ *  这是单店用户换了设备 —— 自动把店名恢复回去，用户不用重新输（消掉「店名=身份钥匙」的换设备坑）。
+ *  多店（≥2 个店名）不自动恢复：用户在这台 Chrome 登的是哪家店只有他自己知道，让他自己设。
+ *  用 profile.ts 的 setProfileLabel（不 restamp）—— 脚本归属本来就对，只是把本机身份对回去。
+ *  返回是否真的恢复了（调用方据此决定要不要补一次 UI 广播）。 */
+async function maybeRestoreProfileName(): Promise<boolean> {
+  const profile = await getProfile();
+  if (profile.id !== '') return false; // 已命名 → 尊重用户的选择，不动
+  const scripts = await listScripts();
+  const labels = new Set(
+    scripts.map((s) => s.ownerProfileLabel).filter((l): l is string => !!l)
+  );
+  if (labels.size !== 1) return false;
+  await setProfileLabel([...labels][0]);
+  console.log(`[cloud-sync] 从云端自动恢复店名: ${[...labels][0]}`);
+  return true;
 }
