@@ -57,7 +57,6 @@ export function App() {
   const [rec, setRec] = useState<RecordingState>({ recording: false });
   const [run, setRun] = useState<RunState>({ running: false });
   const [lastRunFlash, setLastRunFlash] = useState<{ scriptName: string; status: 'success' | 'failed' | 'aborted'; error?: string; files: number; at: number } | null>(null);
-  const [swStartedAt, setSwStartedAt] = useState<number | null>(null);
   const [missedFires, setMissedFires] = useState<MissedFire[]>([]);
   // 持久化在 chrome.storage.local，popup 关掉再开「全部忽略」过的项不再弹。
   // 老条目自然过期：missedFires 窗口只看过去 3 天，3 天前 dismiss 过的 key
@@ -147,7 +146,6 @@ export function App() {
       // 调度健康度 + MCP 状态——只依赖 scripts，warm tier 一起算
       const sess = await chrome.storage.session.get('swStartedAt');
       const swStart = (sess.swStartedAt as number | undefined) ?? null;
-      setSwStartedAt(swStart);
       setMissedFires(detectMissedFires(s, swStart));
       try { setMcpState(await getMcpState()); } catch {}
     } catch (e) {
@@ -342,11 +340,6 @@ export function App() {
         onDismissAll={() => setDismissedMissed(new Set(missedFires.map(missedKey)))}
         onOpenScript={(scriptId) => setView({ kind: 'detail', scriptId })}
       />
-      {/* DEV: log swStartedAt for debugging health detection */}
-      {swStartedAt !== null && missedFires.length > 5 && (
-        <div className="text-xxs text-neutral-400">SW 启动 {new Date(swStartedAt).toLocaleString()}</div>
-      )}
-
       {rec.recording && (
         <RecordingBar
           rec={rec}
@@ -1093,19 +1086,20 @@ function HomeView({
 
   return (
     <>
-      <div className="flex flex-col gap-2">
+      <div className="flex flex-col gap-1.5 border rounded-lg p-2.5 bg-neutral-50">
+        <div className="text-xs font-medium text-neutral-700">＋ 录制新脚本</div>
         <input
           value={store}
           onChange={(e) => setStore(e.target.value)}
-          placeholder="店铺名（单店随便起个，如「我的店」；多店每店一个名）"
-          className="border rounded px-2 py-1 text-sm"
+          placeholder="店铺名（随便起，如「我的店」）"
+          className="border rounded px-2 py-1 text-sm bg-white"
         />
         <div className="flex gap-2">
           <input
             value={name}
             onChange={(e) => setName(e.target.value)}
-            placeholder="新脚本名称（如：千帆笔记）"
-            className="flex-1 border rounded px-2 py-1 text-sm"
+            placeholder="脚本名（如：千帆笔记）"
+            className="flex-1 border rounded px-2 py-1 text-sm bg-white"
           />
           <button
             disabled={!name.trim() || !store.trim()}
@@ -1113,7 +1107,7 @@ function HomeView({
               onStartRecording(name.trim(), store.trim());
               setName('');
             }}
-            className="px-3 py-1 rounded bg-blue-600 text-white text-sm disabled:bg-neutral-300"
+            className="px-3 py-1 rounded bg-blue-600 text-white text-sm disabled:bg-neutral-300 whitespace-nowrap"
           >
             开始录制
           </button>
