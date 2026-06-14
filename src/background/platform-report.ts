@@ -6,7 +6,7 @@
 // 失败上报：脚本 API replay 失败时，把脱敏后的 chain + 最近日志发回 webxport.cn，
 // Carl 第二天看后台决定要不要加规则。详见 reportFailedRun()。
 
-import type { ApiChain, RunResult, Script } from '../shared/types';
+import type { ApiChain, CapturedRequest, RunResult, Script } from '../shared/types';
 import { getRecentLogs } from './log-buffer';
 import { getAuth } from './auth';
 
@@ -139,7 +139,7 @@ export async function reportFailedRun(
     extensionVersion: EXTENSION_VERSION,
     domain,
     error: result.error.slice(0, 1000),
-    chains: (script.apiChains ?? []).map(sanitizeChain),
+    chains: (script.apiChains ?? []).map(dumpChain),
     logs: getRecentLogs(80).map(e => ({
       level: e.level,
       ts: new Date(e.ts).toISOString(),
@@ -273,58 +273,61 @@ async function writeSuccessResolveThrottle(t: Record<string, number>): Promise<v
   await chrome.storage.local.set({ [SUCCESS_RESOLVE_KEY]: t });
 }
 
-interface SanitizedReq {
-  host: string;
-  path: string;
+// v0.3.35: 失败诊断改为上报【完整原始 body】（请求 + 响应 + 完整 URL），
+// 不再只传 key。目的：Carl 能直接看到 submit→poll→final 的真实请求结构（凭证字段名、
+// 任务 token 流转），不用找用户要账号、不用让用户开开发者工具，就能远程适配新平台。
+// 代价：上报体里会含用户的真实 shopId / 日期 / 筛选值等业务数据。这是有意为之的权衡，
+// 已在隐私政策与商店申报里如实声明（reportFailures 旋钮关闭即彻底不传）。
+const URL_CAP = 2000;
+const REQ_BODY_CAP = 4000;
+const RESP_BODY_CAP = 8000;
+
+interface ReqDump {
+  url: string;
   method: string;
   contentType?: string;
-  /** Top-level body keys only — never values */
-  bodyKeys?: string[];
-  /** Query param keys only — never values */
-  queryKeys?: string[];
+  status?: number;
+  /** 原始请求体（截断到 REQ_BODY_CAP）。AI 改参数/凭证注入靠它定位字段。 */
+  reqBody?: string;
+  /** 原始响应体（截断到 RESP_BODY_CAP）。二进制下载体会被 omit。 */
+  respBody?: string;
+  respTruncated?: boolean;
 }
 
-interface SanitizedChain {
+interface DumpedChain {
   confidence: 'high' | 'medium' | 'low';
-  submit?: SanitizedReq;
-  polls: SanitizedReq[];
-  final: SanitizedReq;
+  submit?: ReqDump;
+  polls: ReqDump[];
+  final: ReqDump;
   reasons: string[];
 }
 
-function sanitizeChain(c: ApiChain): SanitizedChain {
+function dumpChain(c: ApiChain): DumpedChain {
   return {
     confidence: c.confidence,
-    submit: c.submit ? sanitizeReq(c.submit) : undefined,
-    polls: c.polls.map(sanitizeReq),
-    final: sanitizeReq(c.final),
+    submit: c.submit ? dumpReq(c.submit) : undefined,
+    polls: c.polls.map(dumpReq),
+    final: dumpReq(c.final),
     reasons: c.reasons,
   };
 }
 
-function sanitizeReq(r: { url: string; method: string; bodyText?: string; responseContentType?: string }): SanitizedReq {
-  let host = '', path = '', queryKeys: string[] | undefined;
-  try {
-    const u = new URL(r.url);
-    host = u.host;
-    path = u.pathname;
-    const keys = Array.from(u.searchParams.keys());
-    if (keys.length > 0) queryKeys = keys;
-  } catch {
-    // unparseable — leave host/path empty
+function dumpReq(r: CapturedRequest): ReqDump {
+  const dump: ReqDump = {
+    url: (r.url || '').slice(0, URL_CAP),
+    method: r.method,
+    contentType: r.responseContentType,
+    status: r.responseStatus,
+  };
+  if (r.bodyText) dump.reqBody = r.bodyText.slice(0, REQ_BODY_CAP);
+  else if (r.bodyFormData) dump.reqBody = JSON.stringify(r.bodyFormData).slice(0, REQ_BODY_CAP);
+  if (r.responseBodyOmitted) {
+    dump.respBody = `[omitted: ${r.responseBodyOmitted}]`;
+  } else if (r.responseBodyText) {
+    dump.respBody = r.responseBodyText.slice(0, RESP_BODY_CAP);
+    if (r.responseBodyTruncated || r.responseBodyText.length > RESP_BODY_CAP) dump.respTruncated = true;
   }
-  let bodyKeys: string[] | undefined;
-  if (r.bodyText) {
-    try {
-      const body = JSON.parse(r.bodyText);
-      if (body && typeof body === 'object' && !Array.isArray(body)) {
-        bodyKeys = Object.keys(body);
-      }
-    } catch {
-      // non-JSON body — skip
-    }
-  }
-  return { host, path, method: r.method, contentType: r.responseContentType, bodyKeys, queryKeys };
+  return dump;
 }
 
 async function readThrottle(): Promise<Record<string, number>> {
