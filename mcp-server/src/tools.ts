@@ -300,6 +300,9 @@ export async function handleTool(name: string, args: Record<string, unknown>): P
       );
       const merged: ReturnType<typeof summarizeScript>[] = [];
       const seen = new Set<string>();
+      // 被店铺名隔离挡掉的脚本——只在最终一条都没露出来时拿来给 AI 提示，
+      // 避免"popup 里看得见、AI 却收到空列表，误判成没录脚本 / 让用户重导入"。
+      const filteredByProfile = new Map<string, { name: string; owner: string }>();
       for (const [connId, outcome] of ordered) {
         if (!outcome.ok) continue;
         const conn = conns.get(connId);
@@ -307,11 +310,35 @@ export async function handleTool(name: string, args: Record<string, unknown>): P
         const named = conn.profileId !== '';
         const scripts = outcome.result as RawScript[];
         for (const s of scripts) {
-          if (named && s.ownerProfileId !== conn.profileId) continue;
+          if (named && s.ownerProfileId !== conn.profileId) {
+            filteredByProfile.set(s.id, {
+              name: s.name,
+              owner: s.ownerProfileLabel ?? s.ownerProfileId ?? '(未命名)',
+            });
+            continue;
+          }
           if (seen.has(s.id)) continue;
           seen.add(s.id);
           merged.push(summarizeScript(s));
         }
+      }
+      if (merged.length > 0) return merged;
+      // 一条都没露出来，但本地其实有脚本被店铺名隔离挡掉 → 告诉 AI 真相。
+      if (filteredByProfile.size > 0) {
+        const hidden = [...filteredByProfile.values()];
+        const names = hidden.map((f) => `「${f.name}」(归属店名：${f.owner})`).join('、');
+        const activeProfiles = [...conns.values()]
+          .filter((c) => c.profileId)
+          .map((c) => c.profileLabel)
+          .join(' / ');
+        return {
+          scripts: [],
+          notice:
+            `本地有 ${hidden.length} 条脚本，但因「店铺名隔离」对当前 Chrome 不可见：${names}。` +
+            `当前 Chrome 的店铺名是「${activeProfiles}」，只有归属店名与之完全一致的脚本才会暴露给 AI。` +
+            `这不是"没录脚本"——不要让用户重新导入。让用户在 webXport popup 顶部点「取消」清掉店铺名` +
+            `（一个 Chrome 切多店的用法就该不设店铺名），或把店铺名改成与脚本归属一致即可。`,
+        };
       }
       return merged;
     }
