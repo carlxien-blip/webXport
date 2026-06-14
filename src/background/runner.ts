@@ -290,6 +290,9 @@ async function runScriptInner(
       downloadedFiles: active ? [...active.downloadedFiles] : [],
     };
     await recordRunResult(script.id, result);
+    // 之前这条路径（reload 超时 / tab 连不上等「重放还没开始就抛错」）只存本地、
+    // 不上报——Carl 在服务器上完全看不到。补上报，堵住诊断盲区。
+    reportFailedRun(script, result).catch(() => { /* never throw from telemetry */ });
     return result;
   } finally {
     if (active?.drainTimer !== null && active?.drainTimer !== undefined) {
@@ -344,11 +347,13 @@ async function runApiReplay(
     }
   }
 
-  const tab = await openOrFocusTab(script.targetUrl);
+  // tolerant=true：重 SPA（BigSeller 等）reload 可能永不触发 complete。API replay 只
+  // 需要 tab 已登录+cookies 就位，不需要 DOM 完全稳定，所以宽容等待即可，别硬等 complete。
+  const tab = await openOrFocusTab(script.targetUrl, true);
   if (tab.id === undefined) throw new Error('no tab id');
   const tabId = tab.id;
   console.log('[api-replay] tab=', tabId, 'chains=', chainsToReplay.length);
-  await waitForTabComplete(tabId);
+  await waitForTabReadyTolerant(tabId);
 
   // For signed platforms (小红书 ad family etc.), recompute x-s/x-t for any
   // captured request that originally had those headers — covers both:
@@ -1083,12 +1088,12 @@ function extractExt(name: string): string {
   return i > 0 ? name.slice(i).toLowerCase() : '';
 }
 
-async function openOrFocusTab(url: string): Promise<chrome.tabs.Tab> {
+async function openOrFocusTab(url: string, tolerant = false): Promise<chrome.tabs.Tab> {
   const tabs = await chrome.tabs.query({ url: matchPattern(url) });
   if (tabs[0] && tabs[0].id !== undefined) {
     const tabId = tabs[0].id;
     if (tabs[0].url === url) {
-      await reloadAndWait(tabId);
+      await reloadAndWait(tabId, TAB_LOAD_TIMEOUT_MS, tolerant);
     } else {
       await chrome.tabs.update(tabId, { url });
     }
@@ -1099,7 +1104,7 @@ async function openOrFocusTab(url: string): Promise<chrome.tabs.Tab> {
 
 /** chrome.tabs.reload() resolves immediately, before the tab actually navigates.
  *  Listen for a full loading→complete cycle so callers know the page is fresh. */
-async function reloadAndWait(tabId: number, timeoutMs = TAB_LOAD_TIMEOUT_MS): Promise<void> {
+async function reloadAndWait(tabId: number, timeoutMs = TAB_LOAD_TIMEOUT_MS, tolerant = false): Promise<void> {
   return new Promise((resolve, reject) => {
     let sawLoading = false;
     const onUpdated = (id: number, info: chrome.tabs.TabChangeInfo) => {
@@ -1122,7 +1127,15 @@ async function reloadAndWait(tabId: number, timeoutMs = TAB_LOAD_TIMEOUT_MS): Pr
     };
     const timer = setTimeout(() => {
       cleanup();
-      reject(new Error(`reload 等待超时（${timeoutMs}ms）`));
+      // tolerant：BigSeller 这类重 SPA 的页面常因挂着的子资源/长连接永不触发 complete，
+      // 硬等会误判超时、还没开始重放就死。reload 已触发、页面在重载，宽容继续——
+      // cookies 在导航时就已就位，后续 submit 的 fetch 照样能跑。
+      if (tolerant) {
+        console.warn(`[webxport] reload 未在 ${timeoutMs}ms 内 complete，宽容继续（重 SPA）`);
+        resolve();
+      } else {
+        reject(new Error(`reload 等待超时（${timeoutMs}ms）`));
+      }
     }, timeoutMs);
     chrome.tabs.onUpdated.addListener(onUpdated);
     chrome.tabs.onRemoved.addListener(onRemoved);

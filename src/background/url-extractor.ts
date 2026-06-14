@@ -238,3 +238,90 @@ export function reportDateFromBody(bodyText: string | undefined): string | null 
   const m = bodyText.match(/\d{4}-\d{2}-\d{2}/);
   return m ? m[0] : null;
 }
+
+/** 值联动兜底：unknown-token 异步导出（如 BigSeller getProgress.json）。
+ *  当 findTaskId / shape-match / Case-B 全失败时用。
+ *
+ *  原理：录制时的 poll URL/body 里存着旧凭证（如 `progress:sale:after:<旧uuid>`），
+ *  重放时新 submit 响应里有个「同前缀、仅尾部不同」的新凭证。按【值】把旧的整串
+ *  换成新的——不依赖字段名、不依赖凭证格式、能穿透数组包装。
+ *
+ *  局限：只认「变化部分在尾部」的凭证（prefix:uuid 这类）；纯整串变化的凭证需要
+ *  录制时的 submit 响应做精确联动，不在此处理。
+ *
+ *  候选旧凭证只从 poll body/URL 的【值】里取（不扫 key、不扫原文），并排除
+ *  URL / 日期时间这类「会和别的值撞前缀但不是凭证」的串——避免误换字段名或日期。
+ *
+ *  @param recordedPollBody 录制的 poll 请求体（JSON 文本，可空）
+ *  @param recordedPollUrl  录制的 poll URL（取 query 值）
+ *  @param freshResponse    重放时新 submit 的响应（已 parse）
+ *  @param recordedPollForm 录制的 poll 表单体（bodyFormData，可空）——BigSeller 这类
+ *                          表单编码的 poll，凭证在这里而不在 bodyText
+ *  @returns 需要替换的 {旧串→新串} 列表（可能为空）
+ *
+ *  ⚠️ 这段逻辑被字面复制进 src/background/api-replay.ts 的 inTabReplay。改一边必须同步另一边。 */
+export function relinkOpaqueTokens(
+  recordedPollBody: string | undefined,
+  recordedPollUrl: string,
+  freshResponse: unknown,
+  recordedPollForm?: Record<string, string[]>,
+): Array<{ from: string; to: string }> {
+  function collectStrings(o: unknown, out: string[]): void {
+    if (typeof o === 'string') { out.push(o); return; }
+    if (!o || typeof o !== 'object') return;
+    for (const v of Object.values(o as Record<string, unknown>)) collectStrings(v, out);
+  }
+  function commonPrefixLen(a: string, b: string): number {
+    const n = Math.min(a.length, b.length);
+    let i = 0;
+    while (i < n && a[i] === b[i]) i++;
+    return i;
+  }
+  const idLike = (s: string) => /^[0-9A-Za-z_-]*$/.test(s);
+  // 像凭证的候选：≥16 字、不含空格、不是 URL、不是日期/时间（YYYY-MM-DD 开头）
+  const tokenish = (v: string) =>
+    v.length >= 16 && !v.includes(' ') && !v.startsWith('http') && !/^\d{4}-\d{2}-\d{2}/.test(v);
+
+  const oldVals: string[] = [];
+  if (recordedPollBody) {
+    try { collectStrings(JSON.parse(recordedPollBody), oldVals); } catch { /* 非 JSON body */ }
+  }
+  if (recordedPollForm) {
+    for (const vs of Object.values(recordedPollForm)) for (const v of vs) oldVals.push(v);
+  }
+  try {
+    for (const v of new URL(recordedPollUrl).searchParams.values()) oldVals.push(v);
+  } catch { /* 不可解析的 URL */ }
+  const oldCandidates = oldVals.filter(tokenish);
+
+  const freshStrings: string[] = [];
+  collectStrings(freshResponse, freshStrings);
+
+  const pairs: Array<{ from: string; to: string }> = [];
+  const seen = new Set<string>();
+  for (const oldVal of oldCandidates) {
+    if (seen.has(oldVal)) continue;
+    let best: { to: string; cp: number } | null = null;
+    for (const newVal of freshStrings) {
+      if (newVal === oldVal) { best = null; break; } // 已一致，无需换
+      const cp = commonPrefixLen(oldVal, newVal);
+      if (cp >= 12 && cp < oldVal.length
+          && newVal.slice(cp).length > 0            // newVal 不能只是 oldVal 的纯前缀
+          && idLike(oldVal.slice(cp)) && idLike(newVal.slice(cp))
+          && (!best || cp > best.cp)) {
+        best = { to: newVal, cp };
+      }
+    }
+    if (best) { pairs.push({ from: oldVal, to: best.to }); seen.add(oldVal); }
+  }
+  return pairs;
+}
+
+/** 把 bodyFormData（Record<key, string[]>）编码成 application/x-www-form-urlencoded 串。
+ *  BigSeller 这类表单编码的 poll：录制时 body 在 bodyFormData，重放发请求前要编回去。
+ *  ⚠️ 字面复制进 src/background/api-replay.ts 的 inTabReplay（encodeForm）。改一边同步另一边。 */
+export function encodeFormBody(form: Record<string, string[]>): string {
+  const sp = new URLSearchParams();
+  for (const [k, vs] of Object.entries(form)) for (const v of vs) sp.append(k, v);
+  return sp.toString();
+}

@@ -6,7 +6,7 @@
 //   修法：识别 `//host/path` 形态，自动补 `https:`。
 
 import { describe, it, expect } from 'vitest';
-import { extractDownloadableUrl, resolveUrl, isListyResponse, findUrlForTask, recordedLongId, findTaskIdByShape, pickTaskIdByDate, jdTaskListUrl, reportDateFromBody } from '../src/background/url-extractor';
+import { extractDownloadableUrl, resolveUrl, isListyResponse, findUrlForTask, recordedLongId, findTaskIdByShape, pickTaskIdByDate, jdTaskListUrl, reportDateFromBody, relinkOpaqueTokens, encodeFormBody } from '../src/background/url-extractor';
 import { DEFAULT_RULES } from '../src/shared/rules';
 
 const KEYS = DEFAULT_RULES.downloadableUrlKeys;
@@ -354,5 +354,101 @@ describe('reportDateFromBody（从 submit body 取报表日期）', () => {
   it('空 body → null', () => {
     expect(reportDateFromBody(undefined)).toBe(null);
     expect(reportDateFromBody('{}')).toBe(null);
+  });
+});
+
+describe('relinkOpaqueTokens（BigSeller 这类 unknown-token 异步导出，真实数据）', () => {
+  // 真实场景：BigSeller www.bigseller.pro shopee 售后订单导出（2026-06-13 报错）
+  //   submit export.json 返回   data: "progress:sale:after:<新uuid>"
+  //   poll getProgress.json body {"progressKey":["progress:sale:after:<旧uuid>"]}
+  // 凭证在 data 字段、是带前缀的字符串、poll 里包在数组里——三处都让旧检测认不出。
+  const OLD = 'progress:sale:after:9fb80395-c9b1-4485-b03b-2e5ce2750028';
+  const NEW = 'progress:sale:after:1a2b3c4d-0000-1111-2222-333344445555';
+  const recordedPollBody = JSON.stringify({ progressKey: [OLD] });
+  const freshSubmitResp = { code: 0, errorType: 0, msg: 'Successfully', data: NEW };
+
+  it('从新 submit 响应认出同前缀新凭证，替换录制 poll body 里的旧凭证', () => {
+    const pairs = relinkOpaqueTokens(recordedPollBody, '', freshSubmitResp);
+    expect(pairs).toEqual([{ from: OLD, to: NEW }]);
+    // 替换后 body 结构（数组包装）保持不变，只换了凭证值
+    let replaced = recordedPollBody;
+    for (const { from, to } of pairs) replaced = replaced.split(from).join(to);
+    expect(JSON.parse(replaced)).toEqual({ progressKey: [NEW] });
+  });
+
+  it('凭证已经一致（旧=新）→ 不产生替换', () => {
+    const body = JSON.stringify({ progressKey: [NEW] });
+    expect(relinkOpaqueTokens(body, '', { code: 0, data: NEW })).toEqual([]);
+  });
+
+  it('submit 返回的是下载 URL（非异步 token 的正常平台）→ 不误伤', () => {
+    // body 里的值是 URL（http 开头）→ 直接排除，不会被联动
+    const body = JSON.stringify({ url: 'https://cdn.example.com/export/old-file.xlsx' });
+    const resp = { code: 0, data: { url: 'https://cdn.example.com/export/new-file.xlsx' } };
+    expect(relinkOpaqueTokens(body, '', resp)).toEqual([]);
+  });
+
+  it('前缀太短（如纯日期 2026-06-）不触发', () => {
+    const body = JSON.stringify({ d: '2026-06-01T00:00:00' });
+    const resp = { data: '2026-06-02T00:00:00' };
+    // 共同前缀 '2026-06-0' = 9 < 12 → 不替换（且日期值本身已被排除）
+    expect(relinkOpaqueTokens(body, '', resp)).toEqual([]);
+  });
+
+  it('录制 body 里的长字段名 / 日期值不会被当候选误换（只取值、排除日期）', () => {
+    // applySaleTypeTimeStart 是 22 字的字段名；值里还有日期时间。都不该参与联动。
+    const body = JSON.stringify({
+      applySaleTypeTimeStart: '2026-06-01 00:00:00',
+      arriveWarehouseTimeStart: '2026-06-12T23:59:59',
+      progressKey: [OLD],
+    });
+    // 响应里即便回显了相似前缀的串，也只有真凭证会被换
+    const resp = { code: 0, msg: 'Successfully', applySaleTypeTimeStampX: 'zzz', data: NEW };
+    expect(relinkOpaqueTokens(body, '', resp)).toEqual([{ from: OLD, to: NEW }]);
+  });
+
+  it('凭证在 URL query 里也能联动', () => {
+    const url = `https://x.com/poll?taskToken=${OLD}&page=1`;
+    expect(relinkOpaqueTokens(undefined, url, { data: NEW })).toEqual([{ from: OLD, to: NEW }]);
+  });
+
+  it('凭证在表单体（bodyFormData）里也能联动——BigSeller 真实形态', () => {
+    // getProgress 是表单编码：progressKey 在 bodyFormData，bodyText 为空
+    const form = { progressKey: [OLD] };
+    expect(relinkOpaqueTokens(undefined, '', freshSubmitResp, form)).toEqual([{ from: OLD, to: NEW }]);
+  });
+
+  it('表单联动 + 编码：换好凭证后编回 urlencoded（BigSeller 端到端）', () => {
+    const form: Record<string, string[]> = { progressKey: [OLD] };
+    const pairs = relinkOpaqueTokens(undefined, '', freshSubmitResp, form);
+    for (const { from, to } of pairs) {
+      for (const k of Object.keys(form)) form[k] = form[k].map(v => v.split(from).join(to));
+    }
+    const body = encodeFormBody(form);
+    expect(body).toBe(`progressKey=${encodeURIComponent(NEW)}`);
+    // 解回去确认凭证是新的、键名没变
+    const parsed = new URLSearchParams(body);
+    expect(parsed.get('progressKey')).toBe(NEW);
+  });
+
+  it('newVal 只是 oldVal 的纯前缀 → 不替换', () => {
+    const body = JSON.stringify({ k: OLD });
+    expect(relinkOpaqueTokens(body, '', { data: 'progress:sale:after:' })).toEqual([]);
+  });
+
+  it('poll 里没有 token-like 串 → 空', () => {
+    expect(relinkOpaqueTokens('{"pageNo":1,"pageSize":50}', '', { data: NEW })).toEqual([]);
+  });
+});
+
+describe('encodeFormBody', () => {
+  it('单键单值 → key=urlencoded(value)', () => {
+    expect(encodeFormBody({ progressKey: ['a:b:c'] })).toBe('progressKey=a%3Ab%3Ac');
+  });
+  it('多值重复键、多键保序', () => {
+    expect(encodeFormBody({ ids: ['1', '2'], page: ['3'] })).toBe('ids=1&ids=2&page=3');
+  });
+  it('空表单 → 空串', () => {
+    expect(encodeFormBody({})).toBe('');
   });
 });

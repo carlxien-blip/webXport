@@ -726,7 +726,20 @@ function inTabReplay(
         // POST poll（拼多多 task/getUrl 模式）：用提交时 body 当模板，把里面的 jobId
         // 字段替换成 submit 返回的新 jobId。recorded body 是
         // `{"jobId":839461591}`，replay 时要写成 `{"jobId":<NEW_JOBID>}`。
+        // poll body：优先 bodyText（JSON 等）；没有就用表单 bodyFormData 重建。
+        // BigSeller 的 getProgress 是表单编码——progressKey 在 bodyFormData 里、bodyText 为空。
+        // 旧代码只认 bodyText → 裸发空 body → 服务器 "missing params"。
         let pollBodyText: string | undefined = pollReq.bodyText;
+        let pollForm: Record<string, string[]> | undefined;
+        if (!pollBodyText && pollReq.bodyFormData) {
+          pollForm = {};
+          for (const [k, vs] of Object.entries(pollReq.bodyFormData)) pollForm[k] = [...vs];
+        }
+        function encodeForm(fd: Record<string, string[]>): string {
+          const sp = new URLSearchParams();
+          for (const [k, vs] of Object.entries(fd)) for (const v of vs) sp.append(k, v);
+          return sp.toString();
+        }
         if (pollReq.method === 'POST' && taskId && pollBodyText) {
           try {
             const parsed = JSON.parse(pollBodyText);
@@ -739,6 +752,89 @@ function inTabReplay(
             // Body 不是 JSON——保持原样
           }
         }
+
+        // ── 值联动兜底（unknown-token 异步导出，如 BigSeller）───────────────
+        // 触发条件：上面所有 taskId 检测都失败（taskId 仍为 null）。
+        // 原理：录制时的 poll URL/body 里存着旧凭证（如
+        // `progress:sale:after:<旧uuid>`），重放时新 submit 响应里有个「同前缀、
+        // 仅尾部不同」的新凭证。按【值】把旧的整串替换成新的——不依赖字段名、
+        // 不依赖凭证格式、能穿透数组包装（BigSeller 的 progressKey 是数组）。
+        // 现有机制（findTaskId 按白名单字段名 / 19 位数字形态）都认不出这种凭证。
+        // 局限：只认「变化部分在尾部」的凭证（prefix:uuid 这类）；纯整串变化的
+        // 凭证需要录制时的 submit 响应做精确联动，暂不处理。
+        if (!taskId && submitData) {
+          function collectStrings(o: unknown, out: string[]): void {
+            if (typeof o === 'string') { out.push(o); return; }
+            if (!o || typeof o !== 'object') return;
+            for (const v of Object.values(o as Record<string, unknown>)) collectStrings(v, out);
+          }
+          function commonPrefixLen(a: string, b: string): number {
+            const n = Math.min(a.length, b.length);
+            let i = 0;
+            while (i < n && a[i] === b[i]) i++;
+            return i;
+          }
+          const idLike = (s: string) => /^[0-9A-Za-z_-]*$/.test(s);
+          // 像凭证的候选：≥16 字、不含空格、不是 URL、不是日期/时间（YYYY-MM-DD 开头）
+          const tokenish = (v: string) =>
+            v.length >= 16 && !v.includes(' ') && !v.startsWith('http') && !/^\d{4}-\d{2}-\d{2}/.test(v);
+          const freshStrings: string[] = [];
+          collectStrings(submitData, freshStrings);
+          // 候选旧凭证只从 poll body/URL 的【值】里取——不扫 key、不扫原文，避免误换字段名
+          const oldVals: string[] = [];
+          if (pollReq.bodyText) {
+            try { collectStrings(JSON.parse(pollReq.bodyText), oldVals); } catch { /* 非 JSON body */ }
+          }
+          if (pollForm) {
+            for (const vs of Object.values(pollForm)) for (const v of vs) oldVals.push(v);
+          }
+          try {
+            for (const v of new URL(pollUrlTemplate).searchParams.values()) oldVals.push(v);
+          } catch { /* 不可解析的 URL */ }
+          const oldCandidates = oldVals.filter(tokenish);
+          const pairs: Array<{ from: string; to: string }> = [];
+          const seen = new Set<string>();
+          for (const oldVal of oldCandidates) {
+            if (seen.has(oldVal)) continue;
+            let best: { to: string; cp: number } | null = null;
+            for (const newVal of freshStrings) {
+              if (newVal === oldVal) { best = null; break; } // 已一致，无需换
+              const cp = commonPrefixLen(oldVal, newVal);
+              // 前缀够长（≥12）、尾部确实不同、两边尾部都是 id 字符、newVal 不是纯前缀
+              if (cp >= 12 && cp < oldVal.length
+                  && newVal.slice(cp).length > 0
+                  && idLike(oldVal.slice(cp)) && idLike(newVal.slice(cp))
+                  && (!best || cp > best.cp)) {
+                best = { to: newVal, cp };
+              }
+            }
+            if (best) { pairs.push({ from: oldVal, to: best.to }); seen.add(oldVal); }
+          }
+          if (pairs.length) {
+            for (const { from, to } of pairs) {
+              // URL：用 searchParams 重建（URL 串里的值是 %xx 编码的，不能裸字符串替换）
+              try {
+                const u = new URL(pollUrl);
+                let changed = false;
+                for (const [k, v] of [...u.searchParams.entries()]) {
+                  if (v.includes(from)) { u.searchParams.set(k, v.split(from).join(to)); changed = true; }
+                }
+                if (changed) pollUrl = u.toString();
+              } catch { /* 非 URL */ }
+              // JSON body：值未编码，直接字符串替换
+              if (pollBodyText) pollBodyText = pollBodyText.split(from).join(to);
+              // 表单 body：在解码值上替换，稍后统一编码（避免 %3A 编码让前缀匹配失效）
+              if (pollForm) {
+                for (const k of Object.keys(pollForm)) pollForm[k] = pollForm[k].map(v => v.split(from).join(to));
+              }
+            }
+            debug.push('relinked ' + pairs.length + ' opaque token(s) by prefix-match: '
+              + pairs.map(p => p.from.slice(0, 24) + '…→' + p.to.slice(0, 24) + '…').join(', '));
+          }
+        }
+
+        // 表单 poll：把（relink 后的）表单结构编码成最终发送串
+        if (pollForm && !pollBodyText) pollBodyText = encodeForm(pollForm);
 
         // Fire all non-loop captured polls once as "side-effect triggers".
         // Some platforms (生意参谋) require explicit GET .../download.json?id=N to
@@ -791,6 +887,10 @@ function inTabReplay(
         const pollIntervalMs = 1500;
         const maxConsecutive4xx = 5;
         const pollHeaders = buildHeaders(pollReq);
+        // 诊断：dump 真正发出去的 poll 请求（凭证替换后）。这是新平台异步导出
+        // 适配最关键的信号——能看出任务 token 该塞进哪个字段。
+        debug.push('poll req: ' + pollReq.method + ' ' + pollUrl.slice(0, 120)
+          + (pollReq.method === 'POST' ? ' body: ' + (pollBodyText || '(none)').slice(0, 2000) : ''));
         let lastPollSnippet = '';
         let consecutive4xx = 0;
         for (let i = 0; i < maxAttempts; i++) {
@@ -806,7 +906,13 @@ function inTabReplay(
               headers: pollHeaders,
             };
             if (pollReq.method === 'POST' && pollBodyText) {
-              if (!pollHeaders['Content-Type'] && !pollHeaders['content-type']) {
+              if (pollForm) {
+                // 我们一定把表单编码成 urlencoded，CT 必须强制对齐——录制头里若带着
+                // multipart（boundary）CT，配 urlencoded body 会被服务器拒。先删后设。
+                delete pollHeaders['Content-Type'];
+                delete pollHeaders['content-type'];
+                pollHeaders['Content-Type'] = 'application/x-www-form-urlencoded';
+              } else if (!pollHeaders['Content-Type'] && !pollHeaders['content-type']) {
                 pollHeaders['Content-Type'] = 'application/json';
               }
               pollInit.body = pollBodyText;
