@@ -973,8 +973,9 @@ function SettingsBar({
             <span className="flex-1">
               <span className="font-medium text-neutral-800">脚本失败时上报诊断信息</span>
               <span className="block text-neutral-500 mt-0.5">
-                帮我们快速适配新平台。仅传脱敏的请求结构（域名、路径、字段名）+ 最近 80 行扩展日志；
-                <strong>不传请求 body 内容、不传数据、不传账号信息</strong>。
+                帮我们快速适配新平台。失败时会上传这次导出实际发出的请求与服务器响应（
+                <strong>可能含店铺 ID、日期范围等业务数据</strong>）+ 最近 80 行日志；
+                <strong>不传登录密码 / cookie</strong>。关掉后不再向服务器发送任何诊断与使用数据。
               </span>
             </span>
           </label>

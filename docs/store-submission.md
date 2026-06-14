@@ -94,8 +94,8 @@ Record an action once in your logged-in browser. Replay on schedule to download 
 
 设计原则：
 • 不在主链路调用任何 LLM——AI 永远是调用方，扩展只负责数据采集
-• 数据全部本地存储（chrome.storage.local + Downloads/）
-• 不收集邮箱 / 手机号 / 浏览历史 / 任何用户身份
+• 脚本与下载默认存本地；登录、付费云同步、失败诊断会与 webxport.cn 通信（详见隐私政策）
+• 登录仅用邮箱；不收集密码 / 手机号 / 浏览历史
 • 不可逆动作（删除 / 支付 / 退款 / 注销等关键字）自动拦截
 • Manifest V3，开源可审
 
@@ -118,8 +118,8 @@ AI-callable: Claude Code, Cursor, Codex and any MCP-capable agent can drive the 
 
 Design principles:
 • No LLM calls in the main loop — AI is the consumer, not part of the extension
-• All data stays local (chrome.storage.local + Downloads/)
-• No email / phone / browsing history collection
+• Scripts & downloads are local by default; login, paid cloud sync, and failure diagnostics talk to webxport.cn (see privacy policy)
+• Login uses email only; no password / phone / browsing-history collection
 • Destructive keywords (delete / pay / refund) are auto-blocked
 • Manifest V3, open source
 
@@ -134,7 +134,7 @@ Pricing: 14-day MCP trial. ¥30/mo or ¥288/yr (recording + scheduled download f
 
 ### `storage`
 
-存储用户录制的脚本、运行历史、license 激活状态。所有数据本地存储于 `chrome.storage.local`，不上传任何服务器。
+存储用户录制的脚本、运行历史、license 激活状态、登录令牌。默认存于 `chrome.storage.local`；脚本仅在用户开启付费云同步时才上传到服务器。
 
 ### `alarms`
 
