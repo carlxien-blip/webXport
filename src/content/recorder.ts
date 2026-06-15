@@ -152,6 +152,8 @@ function createRecordingBar(name: string, initialCount: number): RecordingBar {
         align-items: center;
         gap: 10px;
         user-select: none;
+        cursor: move;
+        touch-action: none;
       }
       .dot {
         width: 8px;
@@ -223,6 +225,41 @@ function createRecordingBar(name: string, initialCount: number): RecordingBar {
   });
 
   document.documentElement.appendChild(host);
+
+  // 浮窗可拖动——常挡住页面右下角的下载/导出按钮。拖动走 pointer 事件，录制器只听
+  // click/change 且过滤掉本浮窗（#BAR_HOST_ID），所以拖动永远不会被录进步骤。
+  const barEl = shadow.querySelector('.bar') as HTMLElement;
+  let dragging = false;
+  let offsetX = 0;
+  let offsetY = 0;
+  barEl.addEventListener('pointerdown', (e) => {
+    if ((e.target as Element).closest('button')) return; // 按钮不触发拖动
+    e.preventDefault();
+    const rect = host.getBoundingClientRect();
+    offsetX = e.clientX - rect.left;
+    offsetY = e.clientY - rect.top;
+    // 录制时默认 bottom/right 定位；开始拖动就切成 left/top 好自由摆放
+    host.style.left = `${rect.left}px`;
+    host.style.top = `${rect.top}px`;
+    host.style.right = 'auto';
+    host.style.bottom = 'auto';
+    dragging = true;
+    barEl.setPointerCapture(e.pointerId);
+  });
+  barEl.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    const x = Math.min(Math.max(0, e.clientX - offsetX), window.innerWidth - host.offsetWidth);
+    const y = Math.min(Math.max(0, e.clientY - offsetY), window.innerHeight - host.offsetHeight);
+    host.style.left = `${x}px`;
+    host.style.top = `${y}px`;
+  });
+  const endDrag = (e: PointerEvent) => {
+    if (!dragging) return;
+    dragging = false;
+    try { barEl.releasePointerCapture(e.pointerId); } catch { /* already released */ }
+  };
+  barEl.addEventListener('pointerup', endDrag);
+  barEl.addEventListener('pointercancel', endDrag);
 
   return {
     setStepCount(n: number) {
