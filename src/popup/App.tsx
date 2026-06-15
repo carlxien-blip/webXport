@@ -615,6 +615,9 @@ function OnboardingCard({
 }) {
   const KEY = 'webxport.onboarding.dismissed';
   const [dismissed, setDismissed] = useState<boolean | null>(null);
+  const [os, setOs] = useState<'win' | 'unix'>(
+    navigator.userAgent.includes('Windows') ? 'win' : 'unix'
+  );
 
   useEffect(() => {
     chrome.storage.local.get(KEY).then((out) => setDismissed(!!out[KEY]));
@@ -667,9 +670,26 @@ function OnboardingCard({
             <span className="font-semibold">第 2 步：把 webxport MCP 装进你的 AI 客户端</span>。
             在 Claude Code 的终端粘贴这条命令：
           </div>
-          <CopyableCommand cmd="claude mcp add -s user webxport npx -y @webxport/mcp" />
+          <div className="flex gap-1">
+            {(['win', 'unix'] as const).map((o) => (
+              <button
+                key={o}
+                onClick={() => setOs(o)}
+                className={`px-2 py-0.5 rounded text-[11px] font-medium ${
+                  os === o ? 'bg-blue-600 text-white' : 'bg-white border border-blue-200 text-blue-700'
+                }`}
+              >{o === 'win' ? 'Windows' : 'Mac / Linux'}</button>
+            ))}
+          </div>
+          <CopyableCommand
+            cmd={os === 'win'
+              ? 'claude mcp add -s user webxport -- cmd /c npx -y @webxport/mcp'
+              : 'claude mcp add -s user webxport npx -y @webxport/mcp'}
+          />
           <div className="text-blue-700 text-[11px]">
-            Cursor / Codex 用户：把 <code>{`{"command":"npx","args":["-y","@webxport/mcp"]}`}</code> 加到 mcp.json
+            Cursor / Codex 用户：把 <code>{os === 'win'
+              ? `{"command":"cmd","args":["/c","npx","-y","@webxport/mcp"]}`
+              : `{"command":"npx","args":["-y","@webxport/mcp"]}`}</code> 加到 mcp.json
             的 mcpServers.webxport 里
           </div>
         </>
@@ -987,12 +1007,12 @@ function SettingsBar({
               className="mt-0.5"
             />
             <span className="flex-1">
-              <span className="font-medium text-neutral-800">API 加速重放</span>
+              <span className="font-medium text-neutral-800">允许 API 加速重放（总闸）</span>
               <span className="block text-neutral-500 mt-0.5">
-                开启时已适配的平台跑得快 5-10 倍，但<strong>平台升级反爬时会失效</strong>。
-                关掉 = 所有脚本走稳定的"点击重放"路径，慢一点（10-30 秒）但平台升级不影响你。
+                默认开。开启时只在<strong>已验证的平台</strong>（小红书/天猫/抖音/京东/BigSeller）用 API 直连（秒级 + AI 可调任意日期）；新平台仍走稳定的点击重放。
+                单条脚本的导出方式可在脚本详情「高级：导出方式」里单独指定。
                 <br/>
-                <strong>新用户 / 自家店每天跑 1-2 次的场景 → 建议关掉</strong>，省心。
+                关掉 = <strong>所有脚本一律走点击重放</strong>，慢一点（10-30 秒）但不受平台反爬升级影响。
               </span>
             </span>
           </label>
@@ -1589,12 +1609,14 @@ function DetailView({
   const [paramDefaults, setParamDefaults] = useState<Record<string, string>>(
     () => Object.fromEntries((script?.apiParams ?? []).map((p) => [p.name, p.default]))
   );
+  const [replayMode, setReplayMode] = useState<'auto' | 'click' | 'api'>(script?.replayMode ?? 'auto');
 
   useEffect(() => {
     if (script) {
       setTime(script.schedule.timeOfDay);
       setFolder(script.archive.folderName);
       setParamDefaults(Object.fromEntries((script.apiParams ?? []).map((p) => [p.name, p.default])));
+      setReplayMode(script.replayMode ?? 'auto');
     }
   }, [scriptId]);
 
@@ -1607,13 +1629,18 @@ function DetailView({
   }
 
   const paramsDirty = (script.apiParams ?? []).some((p) => (paramDefaults[p.name] ?? p.default) !== p.default);
-  const dirty = time !== script.schedule.timeOfDay || folder !== script.archive.folderName || paramsDirty;
+  const dirty =
+    time !== script.schedule.timeOfDay ||
+    folder !== script.archive.folderName ||
+    paramsDirty ||
+    replayMode !== (script.replayMode ?? 'auto');
   const dateMode = computeDateMode(script);
   const editedScript: Script = {
     ...script,
     schedule: { timeOfDay: time },
     archive: { folderName: folder },
     apiParams: script.apiParams?.map((p) => ({ ...p, default: paramDefaults[p.name] ?? p.default })),
+    replayMode,
   };
 
   return (
@@ -1664,6 +1691,33 @@ function DetailView({
           下载到 Downloads/webxport/{folder || '(待填)'}/{folder || '(待填)'}_{'{日期}'}.xlsx
         </div>
       </div>
+
+      {script.apiChains && script.apiChains.length > 0 && (
+        <details className="text-xs text-neutral-500">
+          <summary className="cursor-pointer">高级：导出方式</summary>
+          <div className="mt-2 flex flex-col gap-2">
+            {([
+              { v: 'auto', t: '自动（推荐）', d: '已验证平台秒级导出、AI 可调任意日期；新平台稳妥重放你录的操作。' },
+              { v: 'click', t: '跟随当前登录的店 / 更稳', d: '一个 Chrome 切多家店、或自动模式老失败时用。重放你录的点击操作，导当前登录那家店、避开反爬——代价是 AI 不能指定任意日期。' },
+              { v: 'api', t: '试 API 直连（秒级 + 任意日期）', d: '新平台想要秒级 + AI 任意日期时手动试。不是所有平台都支持，失败会自动退回重放。' },
+            ] as const).map((o) => (
+              <label key={o.v} className="flex items-start gap-2 cursor-pointer">
+                <input
+                  type="radio"
+                  name="replayMode"
+                  checked={replayMode === o.v}
+                  onChange={() => setReplayMode(o.v)}
+                  className="mt-0.5"
+                />
+                <span className="flex-1">
+                  <span className="font-medium text-neutral-800">{o.t}</span>
+                  <span className="block text-neutral-500 mt-0.5">{o.d}</span>
+                </span>
+              </label>
+            ))}
+          </div>
+        </details>
+      )}
 
       <details className="text-xs text-neutral-500">
         <summary className="cursor-pointer">

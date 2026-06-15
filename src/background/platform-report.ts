@@ -13,6 +13,7 @@ import { getAuth } from './auth';
 import { API_BASE } from '../shared/api-base';
 const SETTINGS_KEY = 'webxport.settings';
 const REPORTED_DOMAINS_KEY = 'webxport.reportedDomains';
+const CANDIDATE_REPORTED_KEY = 'webxport.newPlatformCandidates';
 const FAILURE_THROTTLE_KEY = 'webxport.failureThrottle';
 const FAILURE_THROTTLE_MS = 60 * 60 * 1000; // 1 hour: don't spam same script+error
 const SUCCESS_RESOLVE_KEY = 'webxport.successResolveThrottle';
@@ -166,6 +167,70 @@ export async function reportFailedRun(
   });
 }
 
+/** 「新平台候选」诊断上报（ADR-006）。非白名单平台 run 完后**无论成败**都调一次，
+ *  喂作者适配新平台的 funnel——以前只有彻底失败才有样本，现在每个新平台用户都是
+ *  样本。按 domain::version 去重（换扩展版本后重采，可能采到更全的链）；受
+ *  reportFailures 旋钮管（同失败诊断一类 telemetry）。payload 比失败诊断多带
+ *  `_debugPosts`（chain 检测没命中时唯一的真实请求来源）+ 非 cookie 请求头。 */
+export async function reportNewPlatformCandidate(script: Script): Promise<void> {
+  const settings = await readSettings();
+  if (!settings.reportFailures) return;
+  // 没有任何可供适配的素材就别发空包
+  if (!script.apiChains?.length && !script._debugPosts?.length) return;
+
+  let domain: string;
+  try {
+    domain = new URL(script.targetUrl).hostname.toLowerCase();
+  } catch {
+    return;
+  }
+
+  const dedupKey = `${domain}::${EXTENSION_VERSION}`;
+  const out = await chrome.storage.local.get(CANDIDATE_REPORTED_KEY);
+  const reported = (out[CANDIDATE_REPORTED_KEY] as string[] | undefined) ?? [];
+  if (reported.includes(dedupKey)) return;
+  await chrome.storage.local.set({
+    [CANDIDATE_REPORTED_KEY]: [...reported, dedupKey].slice(-100),
+  });
+
+  const now = Date.now();
+  const payload = {
+    kind: 'new_platform_candidate' as const,
+    reportedAt: new Date(now).toISOString(),
+    extensionVersion: EXTENSION_VERSION,
+    domain,
+    targetUrl: (script.targetUrl || '').slice(0, URL_CAP),
+    chains: (script.apiChains ?? []).map(dumpChain),
+    debugPosts: (script._debugPosts ?? []).map((p) => ({
+      url: (p.url || '').slice(0, URL_CAP),
+      status: p.status,
+      reqBody: p.bodySnippet,
+      respBody: p.respSnippet ?? (p.respOmitted ? `[omitted: ${p.respOmitted}]` : undefined),
+    })),
+    logs: getRecentLogs(80).map((e) => ({
+      level: e.level,
+      ts: new Date(e.ts).toISOString(),
+      message: e.message,
+    })),
+  };
+
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  try {
+    const auth = await getAuth();
+    if (auth?.token) headers['Authorization'] = `Bearer ${auth.token}`;
+  } catch {
+    // ignore — anonymous report is the fallback
+  }
+
+  fetch(`${API_BASE}/api/diagnostics/report`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  }).catch(() => {
+    // Silent failure — diagnostics report should never block runs.
+  });
+}
+
 /** Fire after a successful run. Lets the server auto-resolve this user's
  *  老版本报错（同人同域名，extension_version < 本次成功版本）。Best-effort；
  *  未登录 / 关闭 reportFailures / 24h 内同 (domain,version) 已 ping → 跳过。
@@ -292,6 +357,8 @@ interface ReqDump {
   /** 原始响应体（截断到 RESP_BODY_CAP）。二进制下载体会被 omit。 */
   respBody?: string;
   respTruncated?: boolean;
+  /** 请求头（剔除 cookie / authorization 等登录凭证）。签名 / CSRF 类平台靠它看鉴权怎么做的。 */
+  reqHeaders?: Record<string, string>;
 }
 
 interface DumpedChain {
@@ -326,6 +393,18 @@ function dumpReq(r: CapturedRequest): ReqDump {
   } else if (r.responseBodyText) {
     dump.respBody = r.responseBodyText.slice(0, RESP_BODY_CAP);
     if (r.responseBodyTruncated || r.responseBodyText.length > RESP_BODY_CAP) dump.respTruncated = true;
+  }
+  if (r.requestHeaders?.length) {
+    const h: Record<string, string> = {};
+    for (const { name, value } of r.requestHeaders) {
+      if (!value) continue;
+      // 登录凭证红线，永不上传：cookie + authorization（Bearer token 能冒充用户）。
+      // 适配规则不需要 live token——重放时页面会用自己的会话重新签；签名 / CSRF
+      // 这类 x-* 头不是可复用凭证，保留给作者看鉴权怎么做的。
+      if (/^(cookie|authorization)$/i.test(name)) continue;
+      h[name] = value.slice(0, 512);
+    }
+    if (Object.keys(h).length) dump.reqHeaders = h;
   }
   return dump;
 }

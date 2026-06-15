@@ -164,6 +164,11 @@ export interface Script {
   apiChains?: ApiChain[];
   /** v0.2 Phase 2: detected date params, exposed to AI via MCP. */
   apiParams?: ApiParam[];
+  /** 重放路径选择（见 decisions.md ADR-006）。缺省 = 'auto'。
+   *   - 'auto'  —— 平台感知：已验证平台走 API、新平台走 click、有 API 成功史不降级
+   *   - 'click' —— 强制 click（多店 / 稳定：跟随当前登录店、避反爬；代价不能任意日期）
+   *   - 'api'   —— 强制试 API（新平台用户主动 opt-in 秒级 + 任意日期，不一定支持） */
+  replayMode?: 'auto' | 'click' | 'api';
   /** v0.2.x: 录制时所在 Chrome Profile 的 id（per-Profile 持久 UUID）。
    *  多店电商常见：店1 / 店2 各开一个 Profile，每个 Profile 登录不同店账号。
    *  云同步会把所有 Profile 的脚本拉到同账号的每个 Profile，靠这两个字段

@@ -1,5 +1,6 @@
 import type { Script, RunResult, CapturedRequest } from '../shared/types';
-import { reportSuccessfulRun, reportFailedRun, reportSuccessRunForResolution, readSettings, pingUsageEvent } from './platform-report';
+import { reportSuccessfulRun, reportFailedRun, reportSuccessRunForResolution, reportNewPlatformCandidate, readSettings, pingUsageEvent } from './platform-report';
+import { isApiVerifiedHost } from '../shared/api-verified-hosts';
 import type { ContentToBackground, RunState } from '../shared/messages';
 import { recordRunResult } from './storage';
 import { deliverToFrame, resolveFrameId } from './inject';
@@ -150,7 +151,24 @@ export async function runScript(
   // 激活漏斗 ③④：成功=啊哈时刻，failed=录了存了却跑不通。aborted（用户主动取消）不算漏点，不打。
   if (result.status === 'success') void pingUsageEvent('export_success', script.targetUrl);
   else if (result.status === 'failed') void pingUsageEvent('export_fail', script.targetUrl);
+  // 新平台适配 funnel（ADR-006）：非白名单平台无论成败都上报一份候选诊断，喂作者
+  // 适配新平台。函数内部按 domain 去重 + 受 reportFailures 旋钮管。
+  if (!isApiVerifiedHost(script.targetUrl)) void reportNewPlatformCandidate(script);
   return result;
+}
+
+/** 这次 run 要不要走 API replay（ADR-006 平台感知默认）。
+ *  全局总闸开 且（已验证平台 / 有 API 成功史 / 用户显式选 api）且 没强制 click。 */
+function shouldTryApi(script: Script, apiReplayEnabled: boolean): boolean {
+  if (!apiReplayEnabled) return false;
+  const mode = script.replayMode ?? 'auto';
+  if (mode === 'click') return false;
+  if (mode === 'api') return true;
+  // auto：保守白名单 + 不降级老脚本（跑成功过 API 的继续走 API）
+  return (
+    isApiVerifiedHost(script.targetUrl) ||
+    script.runs.some((r) => r.mode === 'api' && r.status === 'success')
+  );
 }
 
 async function runScriptInner(
@@ -200,16 +218,16 @@ async function runScriptInner(
       ? script.apiChains.every(c => c.final?.url?.startsWith('blob:'))
       : false;
 
-    // v0.3: API replay 走"setting + chain 都成立"的双条件。setting 关掉 = 全部走
-    // click replay（免免反爬战，慢但稳）。setting 开 + chain 有 = 跑 API。
-    // 默认 setting=true 兼容 0.2 行为，popup 文案引导新用户关掉。
-    const apiReplayEnabled = (await readSettings()).apiReplayEnabled;
+    // 是否走 API replay：平台感知默认（见 ADR-006 / shouldTryApi）——已验证平台或
+    // 有 API 成功史或用户显式选 api 才走 API，新平台默认 click（第一次就成、建信任）。
+    // 全局 apiReplayEnabled 是总闸：关掉 = 一律 click。
+    const tryApi = shouldTryApi(script, (await readSettings()).apiReplayEnabled);
 
     // 京准通(jzt)异步导出专用流——必须在 runApiReplay 之前：标准 API replay 的 openOrFocusTab
     // 会 reload jzt 那个 hash-route SPA，30s 不触发 complete → 还没 submit 就超时。
     // 专用流复用已打开的 tab、不 reload。
     const jztIdx = script.apiChains?.findIndex(isJztReportChain) ?? -1;
-    if (jztIdx >= 0 && apiReplayEnabled) {
+    if (jztIdx >= 0 && tryApi) {
       result = await runJztReport(script, jztIdx, startedAt, userParams);
       const tagged = { ...result, mode: 'api' as const };
       await recordRunResult(script.id, tagged);
@@ -217,7 +235,7 @@ async function runScriptInner(
       return tagged;
     }
 
-    if (script.apiChains && script.apiChains.length > 0 && !allBlobFinals && apiReplayEnabled) {
+    if (script.apiChains && script.apiChains.length > 0 && !allBlobFinals && tryApi) {
       result = await runApiReplay(script, startedAt, userParams);
       console.log('[webxport] API replay done:', result.status, result.error ?? '', 'files:', result.downloadedFiles.length);
       if (result.status === 'success') {
