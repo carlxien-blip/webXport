@@ -16,8 +16,12 @@ const SCAN_PERIOD_MIN = 1;
 const SCAN_DEBOUNCE_MS = 5_000;
 /** 心跳间隔。Chrome MV3 SW 闲置 30 秒就睡，睡了 WebSocket 也跟着断；WS 上有
  *  收/发消息会续 30s 生命。所以发包间隔必须 < 30s，留点 buffer 选 20s。
- *  Server 端会忽略 type=ping 的消息（onMessage 只认 rpc-reply），是 no-op。 */
+ *  新版 server 收到 ping 回 pong（老版忽略），扩展用 pong 判活。 */
 const HEARTBEAT_INTERVAL_MS = 20_000;
+/** 连续收不到 server 的 pong 超过这个时长 → 判定连接假死（半开 socket，例如电脑
+ *  睡眠 / server 被杀但没收到 FIN），主动断开触发重连。只在 server 回过 pong 时
+ *  启用——老版 server 不回 pong 则维持旧行为，零回归。 */
+const PONG_TIMEOUT_MS = 50_000;
 
 interface PoolEntry {
   ws: WebSocket;
@@ -26,6 +30,10 @@ interface PoolEntry {
   heartbeatTimer: ReturnType<typeof setInterval>;
   /** server-hello 报上来的 mcp-server 版本——popup 用来跟扩展版本对比检测错位 */
   serverVersion?: string;
+  /** 最近一次收到 server pong 的时间。pongSupported 为真时用于假死判定。 */
+  lastPongAt: number;
+  /** server 回过 pong 没。老版 server 不回 → 不启用假死断开，避免误杀健康连接。 */
+  pongSupported: boolean;
 }
 
 const pool: Map<number, PoolEntry> = new Map();
@@ -152,14 +160,25 @@ function tryConnect(port: number): Promise<boolean> {
           const msg = JSON.parse(data);
           if (msg && msg.type === 'webxport-server-hello') {
             confirmed = true;
-            // 起心跳保持 SW 活着 + WS 不被中间设备 NAT timeout 干掉
+            // 起心跳保持 SW 活着 + WS 不被中间设备 NAT timeout 干掉 + 判活
             const heartbeatTimer = setInterval(() => {
-              if (ws.readyState === WebSocket.OPEN) {
-                try { ws.send(JSON.stringify({ type: 'ping' })); } catch {}
+              const entry = pool.get(port);
+              if (!entry || ws.readyState !== WebSocket.OPEN) return;
+              // server 支持 pong 且太久没回 → 连接假死。主动断开 + 立刻重扫，
+              // 让它重连到（重启后的）server，用户不用再手动退 Chrome。
+              if (entry.pongSupported && Date.now() - entry.lastPongAt > PONG_TIMEOUT_MS) {
+                console.warn('[webxport mcp] port', port, 'stale (no pong) — closing to force reconnect');
+                try { ws.close(); } catch {}
+                clearInterval(entry.heartbeatTimer);
+                pool.delete(port);
+                lastScanAt = 0;
+                void scanOnce();
+                return;
               }
+              try { ws.send(JSON.stringify({ type: 'ping' })); } catch {}
             }, HEARTBEAT_INTERVAL_MS);
             const serverVersion = typeof msg.version === 'string' ? msg.version : undefined;
-            pool.set(port, { ws, port, heartbeatTimer, serverVersion });
+            pool.set(port, { ws, port, heartbeatTimer, serverVersion, lastPongAt: Date.now(), pongSupported: false });
             console.log('[webxport mcp] connected on port', port, 'server v' + (serverVersion ?? '?'));
             // 报上 Profile 身份——多 Profile MCP 架构需要服务端区分各路连接
             void sendClientHello(ws);
@@ -169,6 +188,18 @@ function tryConnect(port: number): Promise<boolean> {
         } catch {}
         settle(false);
         return;
+      }
+      // confirmed：可能是 server 的 pong（心跳回执）或 AI 发来的 RPC 请求
+      const entry = pool.get(port);
+      if (entry) {
+        try {
+          const m = JSON.parse(data);
+          if (m && m.type === 'pong') {
+            entry.lastPongAt = Date.now();
+            entry.pongSupported = true;
+            return;
+          }
+        } catch {}
       }
       void onRpcMessage(ws, data);
     });

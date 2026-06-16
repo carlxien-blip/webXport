@@ -180,6 +180,12 @@ class WSBridge {
     } catch {
       return;
     }
+    // 扩展心跳 ping → 回 pong，让扩展能判断连接是否假死（半开 socket 不会
+    // 触发 close 事件，扩展靠收不到 pong 才能察觉并重连）。
+    if ((msg as { type?: string }).type === 'ping') {
+      if (conn.ws.readyState === WebSocket.OPEN) conn.ws.send(JSON.stringify({ type: 'pong' }));
+      return;
+    }
     if (msg.type !== 'rpc-reply') return;
     const call = conn.pending.get(msg.id);
     if (!call) return;
