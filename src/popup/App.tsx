@@ -35,6 +35,7 @@ import {
 } from './api';
 import { URLS, ALLOWED_DOWNLOAD_URL } from '../shared/api-base';
 import { getOrCreateDeviceId } from '../background/device-id';
+import { buildAiPrompt } from './ai-prompt';
 
 /** 打开 webxport.cn/extension-login，把 ext_id 和 device_id 都带过去。
  *  device_id 是浏览器装机后第一次打开 popup 时生成的稳定随机串——后端用它精确
@@ -302,6 +303,7 @@ export function App() {
       />
       <ProfileBar
         profile={profile}
+        knownStores={[...new Set(scripts.map((s) => s.ownerProfileLabel).filter((l): l is string => !!l))]}
         onRename={async (label) => {
           const updated = await setProfileLabel(label);
           setProfile(updated);
@@ -532,14 +534,49 @@ function AccountBar({
  *  「现在录/跑的就是我以为的那家店」。 */
 function ProfileBar({
   profile,
+  knownStores,
   onRename,
 }: {
   profile: ProfileWire | null;
+  knownStores: string[];
   onRename: (label: string) => Promise<void>;
 }) {
   if (!profile) return null;
-  // 未起名 = 单店默认态：脚本无归属、所有 Chrome 可见。只有同平台运营多个店、
-  // 每店一个 Chrome 时才需要起店名做隔离。
+  // 未起名 + 账号里已有别家店的脚本 = 多店用户开了第二个 Chrome，旧店脚本同步过来了。
+  // 主动引导他一键声明「这台 Chrome 是哪家店」，别让旧店脚本糊一脸引发疑惑。
+  if (!profile.label && knownStores.length > 0) {
+    return (
+      <div className="rounded-lg border border-blue-200 bg-blue-50 p-2.5 text-xs -mt-1">
+        <div className="font-medium text-blue-900 mb-0.5">👋 这台 Chrome 管哪家店？</div>
+        <div className="text-blue-800/80 mb-2 leading-snug">
+          你账号里已有这些店的脚本。选对应的店 → 只显示这家；要管一家新店 → 新建，旧店脚本自动收起。
+        </div>
+        <div className="flex flex-wrap gap-1.5">
+          {knownStores.map((s) => (
+            <button
+              key={s}
+              onClick={() => onRename(s)}
+              className="px-2 py-1 rounded border border-blue-300 bg-white text-blue-700 hover:bg-blue-100"
+            >
+              就是「{s}」
+            </button>
+          ))}
+          <button
+            onClick={async () => {
+              const next = prompt('新店名（比如「B 店 小红书」）：', '');
+              if (next == null) return;
+              const trimmed = next.trim();
+              if (trimmed) await onRename(trimmed);
+            }}
+            className="px-2 py-1 rounded bg-blue-600 text-white hover:bg-blue-700"
+          >
+            ＋ 另一家新店
+          </button>
+        </div>
+      </div>
+    );
+  }
+  // 未起名、且账号里也没有任何已归属脚本 = 纯首次用户：保持极简，不打扰。
   if (!profile.label) {
     return (
       <div className="flex items-center justify-between text-xs text-neutral-400 -mt-1">
@@ -1092,21 +1129,24 @@ function HomeView({
   // 第一次录的人填一次，以后自动带出。换设备重装会被云端自动恢复（见 background）。
   const [store, setStore] = useState(profile?.label ?? '');
   useEffect(() => { setStore(profile?.label ?? ''); }, [profile?.label]);
-  // 「全部 / 当前店铺」过滤。只对起了店名的多店用户生效；没起名的单店用户
-  // 永远看全部（otherCount === 0，切换按钮自动隐藏）。
-  const [scope, setScope] = useState<'mine' | 'all'>('mine');
   // 店铺名是这台 Chrome 的固定属性、设一次就够——起过名的默认折叠成一行小字，
   // 不每次录都摆个大输入框；想改点「改」再展开。
   const [editStore, setEditStore] = useState(false);
 
+  // 按店分组：当前店（含无主脚本）默认展开；别家店各自折叠成一节，眼不见为净。
+  // 解决「换了新 Profile 还被旧店脚本糊一脸」的晕——眼睛看到的 = AI 看到的（当前店）。
+  const myId = profile?.id ?? '';
   const named = !!profile?.id;
-  const otherCount = named
-    ? scripts.filter((s) => s.ownerProfileId && s.ownerProfileId !== profile!.id).length
-    : 0;
-  const visible =
-    scope === 'all' || !named
-      ? scripts
-      : scripts.filter((s) => !s.ownerProfileId || s.ownerProfileId === profile!.id);
+  const mine = scripts.filter((s) => !s.ownerProfileId || s.ownerProfileId === myId);
+  const othersByStore = new Map<string, Script[]>();
+  for (const s of scripts) {
+    if (s.ownerProfileId && s.ownerProfileId !== myId) {
+      const k = s.ownerProfileLabel ?? s.ownerProfileId;
+      const arr = othersByStore.get(k) ?? [];
+      arr.push(s);
+      othersByStore.set(k, arr);
+    }
+  }
 
   return (
     <>
@@ -1147,28 +1187,21 @@ function HomeView({
       </div>
 
       <div className="flex flex-col gap-1">
-        <div className="flex items-center justify-between">
-          <div className="text-xs text-neutral-500">
-            已保存脚本（{visible.length}{scope === 'mine' && otherCount > 0 ? ` / 共 ${scripts.length}` : ''}）
+        <div className="flex items-center justify-between gap-2">
+          <div className="text-xs text-neutral-500 shrink-0">
+            已保存脚本（{mine.length}）
           </div>
-          {otherCount > 0 && (
-            <button
-              onClick={() => setScope(scope === 'mine' ? 'all' : 'mine')}
-              className="text-xs text-blue-600 hover:underline"
-            >
-              {scope === 'mine' ? `显示其他 Profile（${otherCount}）` : '只看当前 Profile'}
-            </button>
-          )}
+          <CopyAiPromptButton scripts={mine} />
         </div>
-        {visible.length === 0 && scripts.length === 0 && (
+        {mine.length === 0 && scripts.length === 0 && (
           <div className="text-sm text-neutral-400 py-4 text-center">还没有脚本，先去录一个</div>
         )}
-        {visible.length === 0 && scripts.length > 0 && (
-          <div className="text-sm text-neutral-400 py-4 text-center">
-            这个 Profile 下还没录脚本；点右上「显示其他 Profile」看别处录的
+        {mine.length === 0 && othersByStore.size > 0 && (
+          <div className="text-sm text-neutral-400 py-3 text-center">
+            当前店铺{profile?.label ? `「${profile.label}」` : ''}下还没脚本；别家店的在下面折叠着
           </div>
         )}
-        {visible.map((s) => (
+        {mine.map((s) => (
           <ScriptRow
             key={s.id}
             script={s}
@@ -1176,6 +1209,25 @@ function HomeView({
             currentProfileId={profile?.id ?? null}
             onOpen={() => onOpen(s.id)}
           />
+        ))}
+
+        {[...othersByStore.entries()].map(([storeName, list]) => (
+          <details key={storeName} className="mt-1 rounded border border-neutral-200 bg-neutral-50">
+            <summary className="cursor-pointer select-none text-xs text-neutral-500 px-2 py-1.5">
+              🏪 {storeName} —— 别的店，{list.length} 个脚本（已折叠）
+            </summary>
+            <div className="flex flex-col gap-1 p-1">
+              {list.map((s) => (
+                <ScriptRow
+                  key={s.id}
+                  script={s}
+                  dirty={dirtyIds.has(s.id)}
+                  currentProfileId={profile?.id ?? null}
+                  onOpen={() => onOpen(s.id)}
+                />
+              ))}
+            </div>
+          </details>
         ))}
       </div>
 
@@ -1448,7 +1500,27 @@ function LastRunBadge({ run }: { run: RunResult }) {
 function describeRun(run: RunResult): string {
   if (run.status === 'success') return `成功，${run.downloadedFiles.length} 个文件`;
   if (run.status === 'aborted') return '已中止';
-  return `失败 — ${run.error?.slice(0, 40) ?? ''}`;
+  return `失败 — ${humanizeError(run.error)}`;
+}
+
+/** 把内部技术错误翻译成不懂代码的人能看懂的一句话。原始错误仍保留在诊断上报里，
+ *  这里只改给用户看的展示——匹配不到就给个温和兜底，绝不把 `poll exhausted code 5810`
+ *  这种鬼话直接糊用户脸上。 */
+function humanizeError(raw: string | undefined): string {
+  const e = raw ?? '';
+  if (/5810|You must login|请先登录|-240309|登录信息已失效|登录已失效|must login/i.test(e))
+    return '登录已过期 —— 去这个平台后台重新登录一次再跑就好（不是脚本坏了）';
+  if (/Could not establish connection|Receiving end does not exist|无法连接到目标|连不上目标|找不到 URL 匹配的 frame|showing error page/i.test(e))
+    return '页面没连上 —— 刷新一下这个平台的页面再跑（常见于扩展刚更新后）';
+  if (/拉到旧数据/.test(e))
+    return '平台还在生成新文件，这次拿到的是旧数据 —— 平台导出慢/反爬，过会儿再跑一次';
+  if (/下载.*超时|下载等待超时|NETWORK_FAILED/i.test(e))
+    return '下载没完成 —— 平台生成文件太慢或网络中断，过会儿重试';
+  if (/\b403\b|SERVER_FORBIDDEN|不安全的请求/i.test(e))
+    return '被平台拦了（多半是登录态或权限）—— 重新登录后再跑';
+  if (/新平台候选/.test(e))
+    return '这个平台还没适配 —— 作者已收到，会评估支持';
+  return '导出没成功 —— 作者已自动收到诊断，会跟进';
 }
 
 /** Detailed failure card shown in the script detail view's history. Unlike
@@ -1458,8 +1530,8 @@ function FailureDetail({ run, reportingOn }: { run: RunResult; reportingOn: bool
   if (run.status !== 'failed' || !run.error) return null;
   return (
     <div className="mt-1 p-2 rounded bg-red-50 border border-red-200 text-xs">
-      <div className="font-mono text-red-700 whitespace-pre-wrap break-words leading-snug">
-        {run.error}
+      <div className="text-red-800 leading-snug font-medium">
+        {humanizeError(run.error)}
       </div>
       {typeof run.failedAtStep === 'number' && (
         <div className="text-neutral-500 mt-1">失败在第 {run.failedAtStep + 1} 步</div>
@@ -1469,6 +1541,12 @@ function FailureDetail({ run, reportingOn }: { run: RunResult; reportingOn: bool
           ? '✓ 诊断已自动发回作者，会跟进规则修复'
           : '⚠ 诊断上报关闭中，作者看不到这次失败（设置里可开启）'}
       </div>
+      <details className="mt-1">
+        <summary className="cursor-pointer text-neutral-400 select-none">技术细节</summary>
+        <div className="font-mono text-red-700/80 whitespace-pre-wrap break-words leading-snug mt-1">
+          {run.error}
+        </div>
+      </details>
     </div>
   );
 }
@@ -1847,6 +1925,39 @@ function hostnameOf(url: string): string {
   } catch {
     return url;
   }
+}
+
+/** 「复制 AI 调用说明」按钮——动态拼一段 Markdown，告诉用户的 AI agent 怎么用
+ *  webXport MCP 调他自己录的脚本。粘到 Claude Code / Cursor / 龙虾 都能直接用。 */
+function CopyAiPromptButton({ scripts }: { scripts: Script[] }) {
+  const [state, setState] = useState<'idle' | 'copied' | 'error'>('idle');
+  async function handleClick() {
+    try {
+      const text = buildAiPrompt(scripts);
+      await navigator.clipboard.writeText(text);
+      setState('copied');
+      setTimeout(() => setState('idle'), 2000);
+    } catch (e) {
+      console.error('[ai-prompt] clipboard failed:', e);
+      setState('error');
+      setTimeout(() => setState('idle'), 2000);
+    }
+  }
+  return (
+    <button
+      onClick={handleClick}
+      className={`text-xs hover:underline whitespace-nowrap ${
+        state === 'copied' ? 'text-emerald-600' :
+        state === 'error' ? 'text-red-600' :
+        'text-blue-600'
+      }`}
+      title="复制一段说明给你的 AI（Claude Code / Cursor / 龙虾 等），它就知道怎么调你录的脚本了"
+    >
+      {state === 'copied' ? '✓ 已复制 · 粘给 AI' :
+       state === 'error' ? '✗ 复制失败' :
+       '📋 给 AI 用的说明'}
+    </button>
+  );
 }
 
 function StepRow({ index, step }: { index: number; step: Step }) {
