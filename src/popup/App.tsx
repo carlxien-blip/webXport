@@ -1512,9 +1512,11 @@ function humanizeError(raw: string | undefined): string {
     return '登录已过期 —— 去这个平台后台重新登录一次再跑就好（不是脚本坏了）';
   if (/Could not establish connection|Receiving end does not exist|无法连接到目标|连不上目标|找不到 URL 匹配的 frame|showing error page/i.test(e))
     return '页面没连上 —— 刷新一下这个平台的页面再跑（常见于扩展刚更新后）';
-  if (/拉到旧数据/.test(e))
-    return '平台还在生成新文件，这次拿到的是旧数据 —— 平台导出慢/反爬，过会儿再跑一次';
-  if (/下载.*超时|下载等待超时|NETWORK_FAILED/i.test(e))
+  if (/超时未找到元素|找不到元素/.test(e))
+    return '页面上没找到要点的按钮 —— 多半是平台页面改版了，麻烦在这个平台上重新录一遍';
+  if (/日期不符|录制不完整|拉到旧数据/.test(e))
+    return '这次拿到的是旧数据 —— 这个平台的导出可能不支持按任意历史日期，建议改用「每天昨天」方式录制';
+  if (/下载等待超时|下载超时|NETWORK_FAILED|Chrome 中止下载/i.test(e))
     return '下载没完成 —— 平台生成文件太慢或网络中断，过会儿重试';
   if (/\b403\b|SERVER_FORBIDDEN|不安全的请求/i.test(e))
     return '被平台拦了（多半是登录态或权限）—— 重新登录后再跑';

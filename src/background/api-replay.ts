@@ -1008,24 +1008,6 @@ function inTabReplay(
 // values bound to whatever date / params we just substituted in.
 // ─────────────────────────────────────────────────────────────────────
 
-/** compass 下载接口 `.../xxx_download` → 同源的 `.../xxx`（去掉路径末尾 `_download`）。
- *  仅对 jinritemai.com 且路径以 `_download` 结尾的 URL 返回 prime 地址，其余返回 null
- *  （非 compass 的字节单步下载不受影响，保持原行为）。 */
-function deriveCompassPrimeUrl(url: string): string | null {
-  try {
-    const u = new URL(url);
-    if (!/(?:^|\.)jinritemai\.com$/i.test(u.host)) return null;
-    const segs = u.pathname.split('/');
-    const last = segs[segs.length - 1];
-    if (!last.endsWith('_download')) return null;
-    segs[segs.length - 1] = last.slice(0, -'_download'.length);
-    u.pathname = segs.join('/');
-    return u.toString();
-  } catch {
-    return null;
-  }
-}
-
 async function replayBytedanceMainWorldFetch(
   tabId: number,
   chain: ApiChain
@@ -1037,14 +1019,6 @@ async function replayBytedanceMainWorldFetch(
   const cleanUrl = u.toString();
   console.log('[api-replay] bdms clean URL (signing params stripped):', cleanUrl.slice(0, 200));
 
-  // compass 导出特例：下载接口（`..._download`）不按自己 URL 的日期重新备数，
-  // 只返回「页面当前已加载过的那个日期」的数据。手动导出时，页面会先按所选日期把
-  // 整批面板数据加载一遍（含非-download 的 video_list），把服务端会话设到目标日期，
-  // 几秒后点导出才下到正确日期。API 重放只孤零零发下载、跳过了「先加载」那步，所以拉旧数据。
-  // 修：下载前先按目标日期打一遍同源的非-download 接口（去掉路径末尾 `_download`）把会话设对。
-  const primeUrl = deriveCompassPrimeUrl(cleanUrl);
-  if (primeUrl) console.log('[api-replay] compass prime URL (load date before download):', primeUrl.slice(0, 160));
-
   // bdms loads early but single-spa / lazy-route apps can show 'complete' before
   // it wraps fetch. Retry up to ~5s; if it's still native, server will reject.
   for (let attempt = 0; attempt < 10; attempt++) {
@@ -1053,7 +1027,7 @@ async function replayBytedanceMainWorldFetch(
         target: { tabId },
         world: 'MAIN',
         func: bytedanceFetchInMain,
-        args: [cleanUrl, primeUrl],
+        args: [cleanUrl],
       });
       if (injection.length === 0) return { ok: false, error: 'executeScript returned 0 frames' };
       const result = injection[0].result as
@@ -1080,7 +1054,7 @@ async function replayBytedanceMainWorldFetch(
 }
 
 // Runs in MAIN world. Cannot use TS types or closure vars.
-function bytedanceFetchInMain(url: string, primeUrl: string | null): Promise<{ base64?: string; error?: string; bdmsLoaded?: boolean }> {
+function bytedanceFetchInMain(url: string): Promise<{ base64?: string; error?: string; bdmsLoaded?: boolean }> {
   return (async () => {
     // If fetch is still native, bdms hasn't installed its wrapper yet —
     // signal caller to retry. (Empirically bdms.init runs in the first few
@@ -1089,11 +1063,6 @@ function bytedanceFetchInMain(url: string, primeUrl: string | null): Promise<{ b
       return { bdmsLoaded: false };
     }
     try {
-      // compass: 先按目标日期打一遍非-download 接口，等它返回（= 服务端按该日期备好数据），
-      // 再下载。bdms 会给这条 prime 也重签。prime 的返回体不要、只为把会话日期设对。
-      if (primeUrl) {
-        try { await fetch(primeUrl, { credentials: 'include' }); } catch (e) { /* prime 失败不致命，继续下载 */ }
-      }
       const resp = await fetch(url, { credentials: 'include' });
       if (!resp.ok) return { error: 'HTTP ' + resp.status };
       const blob = await resp.blob();
