@@ -464,7 +464,20 @@ async function runApiReplay(
     const stale = isSycmFetchDataChain(chain) ? null : detectStaleExport(resolvedValues, filename + ' ' + (urlForDownload ?? ''));
     if (stale) {
       console.warn('[api-replay] chain', i + 1, 'STALE: 文件日期', stale.found.join('/'), '≠ 请求', stale.requested.join('/'));
-      errors.push(`chain ${i + 1} 拉到旧数据：文件日期 ${stale.found.join('/')} ≠ 请求 ${stale.requested.join('/')}（平台异步导出/反爬，API 路抓到了旧任务）`);
+      // 两种 stale 成因，分流上报：
+      //  A) 链里只有「下载」、没有 submit/poll（下载中心式异步导出录漏了「生成报表」
+      //     那一步）→ 几乎必然是录制不完整，用户自助重录就好。打 [录制不完整] 标签，
+      //     后台据此跟「真要修的」分开。
+      //  B) 有 submit/poll 却还抓到旧任务 → 真·平台异步导出/反爬（京东商智那类），
+      //     才是我们要去修的。
+      const incompleteRecording = !chain.submit && chain.polls.length === 0;
+      if (incompleteRecording) {
+        errors.push(
+          `chain ${i + 1} [录制不完整] 这个报表是「下载中心」式异步导出——录制时只录到了「下载」、漏了前面「生成报表」那一步，所以平台一直返回旧文件（文件日期 ${stale.found.join('/')} ≠ 请求 ${stale.requested.join('/')}）。请到页面点「导出 / 下载数据」按钮，把生成报表那一步也录进去，重新录一遍即可。`
+        );
+      } else {
+        errors.push(`chain ${i + 1} 拉到旧数据：文件日期 ${stale.found.join('/')} ≠ 请求 ${stale.requested.join('/')}（平台异步导出/反爬，API 路抓到了旧任务）`);
+      }
       continue;
     }
 
