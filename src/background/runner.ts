@@ -1,6 +1,6 @@
 import type { Script, RunResult, CapturedRequest } from '../shared/types';
 import { reportSuccessfulRun, reportFailedRun, reportSuccessRunForResolution, reportNewPlatformCandidate, readSettings, pingUsageEvent } from './platform-report';
-import { isApiVerifiedHost } from '../shared/api-verified-hosts';
+import { isApiVerifiedHost, willRunApi } from '../shared/api-verified-hosts';
 import type { ContentToBackground, RunState } from '../shared/messages';
 import { recordRunResult } from './storage';
 import { deliverToFrame, resolveFrameId } from './inject';
@@ -149,8 +149,10 @@ export async function runScript(
 ): Promise<RunResult> {
   const result = await runScriptInner(script, userParams);
   // 激活漏斗 ③④：成功=啊哈时刻，failed=录了存了却跑不通。aborted（用户主动取消）不算漏点，不打。
-  if (result.status === 'success') void pingUsageEvent('export_success', script.targetUrl);
-  else if (result.status === 'failed') void pingUsageEvent('export_fail', script.targetUrl);
+  // mode（api/click）随成功埋点上报——服务器据此自动算"哪些平台 API 真跑通过"（见
+  // replay-routing-plan ②：14 天内 ≥2 用户 API 成功 → 该平台默认 API）。
+  if (result.status === 'success') void pingUsageEvent('export_success', script.targetUrl, result.mode);
+  else if (result.status === 'failed') void pingUsageEvent('export_fail', script.targetUrl, result.mode);
   // 新平台适配 funnel（ADR-006）：非白名单平台无论成败都上报一份候选诊断，喂作者
   // 适配新平台。函数内部按 domain 去重 + 受 reportFailures 旋钮管。
   if (!isApiVerifiedHost(script.targetUrl)) void reportNewPlatformCandidate(script);
@@ -158,17 +160,10 @@ export async function runScript(
 }
 
 /** 这次 run 要不要走 API replay（ADR-006 平台感知默认）。
- *  全局总闸开 且（已验证平台 / 有 API 成功史 / 用户显式选 api）且 没强制 click。 */
+ *  逻辑搬到 shared/api-verified-hosts.ts `willRunApi`——background 和 popup 共用一个
+ *  来源，避免漂移（popup 用它门控日期编辑器：只在"会走 API"时显示参数/可调）。 */
 function shouldTryApi(script: Script, apiReplayEnabled: boolean): boolean {
-  if (!apiReplayEnabled) return false;
-  const mode = script.replayMode ?? 'auto';
-  if (mode === 'click') return false;
-  if (mode === 'api') return true;
-  // auto：保守白名单 + 不降级老脚本（跑成功过 API 的继续走 API）
-  return (
-    isApiVerifiedHost(script.targetUrl) ||
-    script.runs.some((r) => r.mode === 'api' && r.status === 'success')
-  );
+  return willRunApi(script, apiReplayEnabled);
 }
 
 async function runScriptInner(

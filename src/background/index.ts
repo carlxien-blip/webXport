@@ -26,7 +26,8 @@ import { installAuthListener, getAuth, logout, onAuthChange } from './auth';
 import { initUpdateChecker, getUpdateState, runCheck } from './update-check';
 import { pullAndMerge, flushQueue } from './cloud-sync';
 import { getDirtyState, bootstrapDirtyIfNeeded } from './sync-queue';
-import { readSettings, setReportPlatforms, setReportFailures, setApiReplayEnabled, pingUsageEvent } from './platform-report';
+import { readSettings, setReportPlatforms, setReportFailures, setApiReplayEnabled, pingUsageEvent, refreshApiRouting } from './platform-report';
+import { loadApiRoutingFromStorage } from '../shared/api-verified-hosts';
 import { getProfile, setProfileLabel } from './profile';
 import { startCapture, stopCapture, attachResponseBody, addChildTab, isRecordingRoot, getRootTabForChild } from './api-capture';
 import { detectParams } from './api-params';
@@ -52,6 +53,8 @@ onAuthChange((kind) => {
 });
 // Pull cloud scripts on SW startup. License gate inside; safe to call always.
 void cloudPullSafely();
+// 重放路由名单：先用 storage 缓存（瞬时可用），再拉服务器刷新（replay-routing-plan）。
+void loadApiRoutingFromStorage().then(() => refreshApiRouting());
 chrome.runtime.onInstalled.addListener(() => {
   void syncAllAlarms();
   ensureMcpConnected();

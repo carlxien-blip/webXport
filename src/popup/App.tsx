@@ -4,6 +4,7 @@ import { diagnoseScript } from './diagnose';
 import { detectMissedFires, formatExpectedTime, explainReason, type MissedFire } from '../shared/schedule-health';
 import { computeHealth, suggestFix, type ScriptHealth } from '../shared/script-health';
 import { computeDateMode, dateModeLabel } from '../shared/date-mode';
+import { willRunApi, loadApiRoutingFromStorage } from '../shared/api-verified-hosts';
 import { resolveExpression } from '../background/api-params';
 import type { McpStateWire } from '../shared/messages';
 import type { RunState, LicenseStatusWire, SettingsWire, AuthWire, UpdateStateWire, SyncStateWire, ProfileWire } from '../shared/messages';
@@ -175,6 +176,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    void loadApiRoutingFromStorage(); // 读缓存的"哪些平台默认走 API"名单，门控日期显示
     void refreshHot();
     void refreshWarm();
     // 每次打开 popup 都跳缓存拉一次最新 license——确保管理员手动开通后用户重开 popup
@@ -377,6 +379,17 @@ export function App() {
             }
           }}
           onOpen={(id) => setView({ kind: 'detail', scriptId: id })}
+          onSwitchStore={async (label) => {
+            // 进入某店 = 把这台 Chrome 认成那家店。仅在「未命名」时由选择页调用——
+            // 从未命名认领只会收无主脚本，不会动已归属的别店脚本，安全。
+            try {
+              const updated = await setProfileLabel(label);
+              setProfile(updated);
+              await refresh();
+            } catch (e) {
+              setError((e as Error).message);
+            }
+          }}
           onImportScripts={async (incoming) => {
             for (const s of incoming) {
               await updateScript({ ...s, updatedAt: Date.now() });
@@ -391,6 +404,7 @@ export function App() {
           scriptId={view.scriptId}
           scripts={scripts}
           reportingOn={settings?.reportFailures ?? true}
+          apiReplayEnabled={settings?.apiReplayEnabled ?? true}
           onBack={() => setView({ kind: 'home' })}
           onSave={async (s) => {
             try { await updateScript(s); await refresh(); }
@@ -542,40 +556,9 @@ function ProfileBar({
   onRename: (label: string) => Promise<void>;
 }) {
   if (!profile) return null;
-  // 未起名 + 账号里已有别家店的脚本 = 多店用户开了第二个 Chrome，旧店脚本同步过来了。
-  // 主动引导他一键声明「这台 Chrome 是哪家店」，别让旧店脚本糊一脸引发疑惑。
-  if (!profile.label && knownStores.length > 0) {
-    return (
-      <div className="rounded-lg border border-blue-200 bg-blue-50 p-2.5 text-xs -mt-1">
-        <div className="font-medium text-blue-900 mb-0.5">👋 这台 Chrome 管哪家店？</div>
-        <div className="text-blue-800/80 mb-2 leading-snug">
-          你账号里已有这些店的脚本。选对应的店 → 只显示这家；要管一家新店 → 新建，旧店脚本自动收起。
-        </div>
-        <div className="flex flex-wrap gap-1.5">
-          {knownStores.map((s) => (
-            <button
-              key={s}
-              onClick={() => onRename(s)}
-              className="px-2 py-1 rounded border border-blue-300 bg-white text-blue-700 hover:bg-blue-100"
-            >
-              就是「{s}」
-            </button>
-          ))}
-          <button
-            onClick={async () => {
-              const next = prompt('新店名（比如「B 店 小红书」）：', '');
-              if (next == null) return;
-              const trimmed = next.trim();
-              if (trimmed) await onRename(trimmed);
-            }}
-            className="px-2 py-1 rounded bg-blue-600 text-white hover:bg-blue-700"
-          >
-            ＋ 另一家新店
-          </button>
-        </div>
-      </div>
-    );
-  }
+  // 未起名 + 账号里已有别家店的脚本 → 由 HomeView 的「选择店铺」页接管（更突出、可点进），
+  // 这里不再重复出一张卡。
+  if (!profile.label && knownStores.length > 0) return null;
   // 未起名、且账号里也没有任何已归属脚本 = 纯首次用户：保持极简，不打扰。
   if (!profile.label) {
     return (
@@ -1115,6 +1098,7 @@ function HomeView({
   profile,
   onStartRecording,
   onOpen,
+  onSwitchStore,
   onImportScripts,
 }: {
   scripts: Script[];
@@ -1122,6 +1106,7 @@ function HomeView({
   profile: ProfileWire | null;
   onStartRecording: (name: string, store: string) => void;
   onOpen: (id: string) => void;
+  onSwitchStore: (label: string) => void;
   onImportScripts: (incoming: Script[]) => Promise<void>;
 }) {
   const [name, setName] = useState('');
@@ -1132,11 +1117,58 @@ function HomeView({
   // 店铺名是这台 Chrome 的固定属性、设一次就够——起过名的默认折叠成一行小字，
   // 不每次录都摆个大输入框；想改点「改」再展开。
   const [editStore, setEditStore] = useState(false);
+  // 在「选择店铺」页点「新建店铺」→ 切到录制表单（空店名）。
+  const [creatingNew, setCreatingNew] = useState(false);
 
-  // 按店分组：当前店（含无主脚本）默认展开；别家店各自折叠成一节，眼不见为净。
-  // 解决「换了新 Profile 还被旧店脚本糊一脸」的晕——眼睛看到的 = AI 看到的（当前店）。
   const myId = profile?.id ?? '';
   const named = !!profile?.id;
+
+  // 所有已归属脚本按店分组——给「选择店铺」页用。
+  const storesByLabel = new Map<string, Script[]>();
+  for (const s of scripts) {
+    if (s.ownerProfileLabel) {
+      const arr = storesByLabel.get(s.ownerProfileLabel) ?? [];
+      arr.push(s);
+      storesByLabel.set(s.ownerProfileLabel, arr);
+    }
+  }
+  const allStores = [...storesByLabel.entries()].sort((a, b) => b[1].length - a[1].length);
+
+  // ── 模式一：还没进入任何店 + 已有店 → 「选择店铺」 ──
+  // 更新/重装后 Profile 名丢了，不逼用户重建店——直接点已有的店进去（re-claim）。
+  // 以店铺为维度：先选店，再进去管脚本。
+  if (!named && allStores.length > 0 && !creatingNew) {
+    return (
+      <div className="flex flex-col gap-2">
+        <div className="text-sm font-medium text-neutral-800">选择你的店铺</div>
+        <div className="text-[11px] text-neutral-400 -mt-1 leading-relaxed">
+          点进哪家店，就管哪家店的脚本。这台 Chrome 登录的是哪家店，就点哪家。
+        </div>
+        {allStores.map(([label, list]) => (
+          <button
+            key={label}
+            onClick={() => onSwitchStore(label)}
+            className="flex items-center justify-between border rounded-lg px-3 py-2.5 bg-white hover:bg-blue-50 hover:border-blue-300 text-left transition-colors"
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <span>🏪</span>
+              <span className="font-medium text-neutral-800 truncate">{label}</span>
+            </span>
+            <span className="text-xs text-neutral-400 shrink-0">{list.length} 个脚本 →</span>
+          </button>
+        ))}
+        <button
+          onClick={() => { setStore(''); setCreatingNew(true); }}
+          className="border border-dashed border-neutral-300 rounded-lg px-3 py-2 text-sm text-blue-600 hover:bg-blue-50"
+        >
+          ＋ 新建店铺
+        </button>
+        <ImportExportRow scripts={scripts} onImportScripts={onImportScripts} />
+      </div>
+    );
+  }
+
+  // ── 模式二：已进入某店（或首次用 / 正在新建）→ 录制表单 + 当前店脚本 ──
   const mine = scripts.filter((s) => !s.ownerProfileId || s.ownerProfileId === myId);
   const othersByStore = new Map<string, Script[]>();
   for (const s of scripts) {
@@ -1150,6 +1182,15 @@ function HomeView({
 
   return (
     <>
+      {/* 正在新建店铺时，给个返回选择页的入口（不改任何归属，纯本地切视图） */}
+      {creatingNew && allStores.length > 0 && (
+        <button
+          onClick={() => setCreatingNew(false)}
+          className="text-[11px] text-blue-600 hover:underline self-start"
+        >
+          ← 返回选择店铺
+        </button>
+      )}
       <div className="flex flex-col gap-1.5 border rounded-lg p-2.5 bg-neutral-50">
         <div className="text-xs font-medium text-neutral-700">＋ 录制新脚本</div>
         {(!named || editStore) ? (
@@ -1498,9 +1539,16 @@ function LastRunBadge({ run }: { run: RunResult }) {
 }
 
 function describeRun(run: RunResult): string {
-  if (run.status === 'success') return `成功，${run.downloadedFiles.length} 个文件`;
+  if (run.status === 'success') return `成功，${run.downloadedFiles.length} 个文件${runModeSuffix(run.mode)}`;
   if (run.status === 'aborted') return '已中止';
   return `失败 — ${humanizeError(run.error)}`;
+}
+
+/** 这次跑走的哪条路——让用户/作者一眼看出 API 还是点击重放。老 run 没记 mode 就不显示。 */
+function runModeSuffix(mode: RunResult['mode']): string {
+  if (mode === 'api') return ' · API';
+  if (mode === 'click' || mode === 'click_fallback') return ' · 点击';
+  return '';
 }
 
 /** 把内部技术错误翻译成不懂代码的人能看懂的一句话。原始错误仍保留在诊断上报里，
@@ -1670,6 +1718,7 @@ function DetailView({
   scriptId,
   scripts,
   reportingOn,
+  apiReplayEnabled,
   onBack,
   onSave,
   onRun,
@@ -1678,6 +1727,7 @@ function DetailView({
   scriptId: string;
   scripts: Script[];
   reportingOn: boolean;
+  apiReplayEnabled: boolean;
   onBack: () => void;
   onSave: (s: Script) => void | Promise<void>;
   onRun: (id: string) => void | Promise<void>;
@@ -1715,6 +1765,12 @@ function DetailView({
     paramsDirty ||
     replayMode !== (script.replayMode ?? 'auto');
   const dateMode = computeDateMode(script);
+  // 这条会不会真的走 API（含用户在「高级:导出方式」当前选的覆盖）。日期参数/「可调」
+  // 只在会走 API 时才有意义——走 click 时参数是死的，只显示"每天滚/固定"。
+  const willApi = willRunApi(
+    { ...script, replayMode },
+    apiReplayEnabled
+  );
   const editedScript: Script = {
     ...script,
     schedule: { timeOfDay: time },
@@ -1734,7 +1790,7 @@ function DetailView({
         <div className="text-xs text-neutral-500 break-all">{script.targetUrl}</div>
       </div>
 
-      <DiagnosisCard script={script} />
+      <DiagnosisCard script={script} apiReplayEnabled={apiReplayEnabled} />
 
       <div className="text-sm flex flex-col gap-2">
         <label className="flex items-center gap-2">
@@ -1811,8 +1867,9 @@ function DetailView({
         </ol>
       </details>
 
-      {/* 任意日期 / 疑似可调：显示日期编辑器（设滚动默认值） */}
-      {(dateMode === 'flexible' || dateMode === 'unknown') && script.apiParams && script.apiParams.length > 0 && (
+      {/* 任意日期 / 疑似可调：显示日期编辑器（设滚动默认值）。
+          只在「这条会走 API」时显示——走 click 时日期参数是死的，显示它误导用户（compass 那种）。 */}
+      {willApi && (dateMode === 'flexible' || dateMode === 'unknown') && script.apiParams && script.apiParams.length > 0 && (
         <details open className="text-xs text-neutral-500">
           <summary className="cursor-pointer">
             可调参数（{script.apiParams.length}）
@@ -1849,12 +1906,14 @@ function DetailView({
         </div>
       )}
 
-      {/* 固定/死锁：录死了绝对日期，给重录指引（按意图分流） */}
-      {dateMode === 'fixed' && (
+      {/* 固定/死锁：录死了绝对日期，给重录指引（按意图分流）。
+          一切「走 click 且非滚动」的都归这里——日期参数是死的、靠重放点击，实质就是导录制
+          那天（含被手动锁成 click 的 flexible 脚本、走 click 的 unknown）。 */}
+      {(dateMode === 'fixed' || (!willApi && dateMode !== 'rolling')) && (
         <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1.5 leading-relaxed">
-          📅 <strong>固定日期</strong>：这条录死了某一天，每天只会导<strong>录制那天</strong>的数据、换不了。要换日期请<strong>重录</strong>——
-          <br />· 只要每天拉昨天 → 重录时<strong>点页面上的「昨天 / 近7天」按钮</strong>
-          <br />· 要让 AI 任意指定日期 → 重录时<strong>用日历手选</strong>日期范围
+          📅 <strong>固定日期</strong>：这条走点击重放（不走 API），日期靠重放你录的点击，每天只会导<strong>录制那天</strong>、换不了。要换日期请<strong>重录</strong>——
+          <br />· 只要每天拉昨天 → 重录时<strong>点页面上的「昨天 / 近7天」按钮</strong>（最稳）
+          <br />· 要 AI 任意指定历史日期 → 用<strong>日历手选</strong>（注意:部分平台如抖音罗盘不支持）
         </div>
       )}
 
@@ -2022,8 +2081,8 @@ function pad2(n: number): string {
   return n.toString().padStart(2, '0');
 }
 
-function DiagnosisCard({ script }: { script: Script }) {
-  const d = diagnoseScript(script);
+function DiagnosisCard({ script, apiReplayEnabled }: { script: Script; apiReplayEnabled: boolean }) {
+  const d = diagnoseScript(script, apiReplayEnabled);
   const [copied, setCopied] = useState(false);
   const cls =
     d.level === 'success' ? 'bg-emerald-50 border-emerald-300 text-emerald-900'

@@ -4,6 +4,8 @@ import {
   isBytedanceSignedUrl,
   hasBytedanceSignQueryParams,
 } from '../shared/signing';
+import { computeDateMode } from '../shared/date-mode';
+import { willRunApi } from '../shared/api-verified-hosts';
 
 export type DiagnosisLevel = 'success' | 'warning' | 'error';
 
@@ -17,7 +19,7 @@ export interface Diagnosis {
  * Tell the user upfront whether AI can call this script and what's missing.
  * Pure function — no side effects, called every render.
  */
-export function diagnoseScript(script: Script): Diagnosis {
+export function diagnoseScript(script: Script, apiReplayEnabled: boolean): Diagnosis {
   const bullets: string[] = [];
 
   // No apiChains at all → script is v0.1-era (click replay only). AI can't call it.
@@ -34,17 +36,28 @@ export function diagnoseScript(script: Script): Diagnosis {
 
   let level: DiagnosisLevel = 'success';
 
-  // Param detection result. 注意：检测到日期字段 ≠ 确认能调——很多平台抓到了字段、
-  // 重放却被反爬/异步导出拦下、回退到 click。所以这里只说"检测到、先跑一次确认"，
-  // 真正定性交给 computeDateMode（跑成功才亮绿灯）+ 详情页的日期模式区块。
-  if (!script.apiParams?.length) {
-    bullets.push(
-      '⚠️ 没检测到日期字段。要每天换日期，重录时点页面「昨天 / 近7天」按钮（每天自动滚动），或用日历手选（让 AI 任意调）'
-    );
+  // 日期能力：唯一源头是 computeDateMode 的四态——前端绝不再自己乐观。
+  // 「检测到日期字段」≠「能按日期导出」：很多平台抓到了字段、重放却被反爬/异步
+  // 导出拦下给旧数据（compass 就是）。所以只有 flexible（真用 API 按日期跑通过）
+  // 才亮绿;unknown/fixed 一律诚实降级成 warning，把用户往能跑通的路上引。
+  const dateMode = computeDateMode(script);
+  const willApi = willRunApi(script, apiReplayEnabled);
+  // 走 click 且非滚动 = 实质固定：日期参数是死的（靠重放点击），导的是录制那天。
+  // 含被手动锁成 click 的 flexible 脚本、走 click 的 unknown。
+  const clickOnlyFixed = !willApi && dateMode !== 'rolling';
+  if (dateMode === 'rolling') {
+    bullets.push('✓ 每天自动拉「昨天 / 近N天」——定时跑会自动滚动，无需传日期（这条最稳）');
+  } else if (clickOnlyFixed) {
+    bullets.push('这条走点击重放（不走 API）——日期靠重放你录的点击，导的是录制那天、换不了。要每天滚 → 点「昨天 / 近7天」按钮重录；要任意日期 → 日历手选（部分平台如抖音罗盘不支持）');
     if (level === 'success') level = 'warning';
-  } else {
-    const names = script.apiParams.map(p => p.name).join('、');
-    bullets.push(`检测到日期字段：${names}——能不能让 AI 任意调，跑一次确认`);
+  } else if (dateMode === 'flexible') {
+    bullets.push('✓ 可按任意日期导出——AI 调用时传哪天就拉哪天（已跑通验证）');
+  } else if (dateMode === 'unknown') {
+    bullets.push('日期能力还没验证：检测到日期字段，但没用 API 按日期跑通过。先点「立即运行」跑一次——拿到对的数据就坐实可调；若拿到旧数据，说明这平台不支持任意日期，改点页面「昨天 / 上周」按钮重录');
+    if (level === 'success') level = 'warning';
+  } else { // fixed && 会走 API
+    bullets.push('每次导出的是固定内容/录制那天，换不了日期。要按日期变请重录：每天拉昨天 → 点页面「昨天 / 近7天」按钮；任意历史日期 → 日历手选');
+    if (level === 'success') level = 'warning';
   }
 
   // "Polls but no submit" with task_id / /task/ pattern in poll URLs = we
@@ -107,10 +120,14 @@ export function diagnoseScript(script: Script): Diagnosis {
     if (level === 'success') level = 'warning';
   }
 
+  // 标题 = 这条脚本真实能干什么（跟 dateMode 一致）。链路硬伤(error)优先。
   const title =
-    level === 'success' ? '✓ AI 可调用'
-      : level === 'warning' ? 'AI 可调用（有警告）'
-        : 'AI 可能调不通';
+    level === 'error' ? 'AI 可能调不通——见下方'
+      : dateMode === 'rolling' ? '✓ 每天自动拉昨天'
+        : clickOnlyFixed ? '⚠️ 固定日期，换日期需重录'
+          : dateMode === 'flexible' ? '✓ 可按任意日期导出'
+            : dateMode === 'unknown' ? '⚠️ 日期能力待验证——先跑一次'
+              : '⚠️ 固定日期，换日期需重录';
 
   return { level, title, bullets };
 }

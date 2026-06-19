@@ -1,27 +1,88 @@
-// 已验证可走 API replay 的平台域名（见 decisions.md ADR-006）。
+// 已验证可走 API replay 的平台域名（见 decisions.md ADR-006 + replay-routing-plan.md）。
 //
 // 默认重放路径「平台感知」：这些平台 → API（秒级 + AI 任意日期）；其余新平台
-// → click（重放录制动作、第一次就成、建立信任）。新增平台前先在真实脚本上验证
-// API 跑得通，再往这里加一行——这是个**保守白名单**，宁可漏放不可错放。
+// → click（重放录制动作、第一次就成、建立信任）。
 //
-// 匹配按域名后缀：`host === domain` 或 `host.endsWith('.' + domain)`。
+// 名单**服务器下发**（`/api/replay-routing`：种子 ∪ 自动算的"14 天内 ≥2 用户 API 成功过"
+// 的 host）。扩展启动/popup 打开时从 storage 缓存读、background 定时 fetch 刷新。
+// 这里的 SEED_* 是**兜底**：离线 / 首次 / 拉取失败时用，保证现有能跑的平台不回归。
 
-const VERIFIED_DOMAINS = [
-  'xiaohongshu.com', // 小红书（蒲公英 / 千帆 / 创作中心）
-  'taobao.com', // 天猫生意参谋 sycm.taobao.com
+import type { Script } from './types';
+
+/** localStorage / chrome.storage 缓存键。 */
+export const API_ROUTING_STORAGE_KEY = 'webxport.apiRouting.v1';
+
+// 人工验证过的种子域名（按后缀匹配）。服务器名单拉到后会覆盖（自动名单含这些）。
+const SEED_API_DOMAINS = [
+  'xiaohongshu.com',
+  'taobao.com',
   'tmall.com',
-  'alimama.com', // 万相台 / 阿里妈妈广告
-  'jinritemai.com', // 抖店罗盘 / 巨量百应
-  'jd.com', // 京准通 jzt / 商智 jdsz / szgateway
-  'bigseller.com', // BigSeller ERP
-] as const;
+  'alimama.com',
+  'jinritemai.com',
+  'jd.com',
+  'bigseller.com',
+];
+
+// 路径级排除：已验证域名下、确认 API 跑不通的报表（覆盖域名匹配）。
+// compass 视频导出：接口不认 URL 日期 + 日期选择器靠悬浮弹出（recorder 不录 hover）。
+const SEED_EXCLUDED_RE = [/^compass\.jinritemai\.com\/shop\/video\//i];
+
+// 运行时名单：默认 = 种子；applyApiRouting() 用服务器下发的覆盖。
+let runtimeDomains: string[] = [...SEED_API_DOMAINS];
+let runtimeExcluded: RegExp[] = [...SEED_EXCLUDED_RE];
+
+/** 用服务器下发的名单覆盖运行时。纯函数（无 chrome），可单测。
+ *  空/无效 → 保留当前（不把好平台清空）。 */
+export function applyApiRouting(domains?: string[], excludePaths?: string[]): void {
+  if (domains && domains.length) runtimeDomains = [...domains];
+  if (excludePaths) {
+    const compiled = excludePaths
+      .map((p) => {
+        try { return new RegExp(p, 'i'); } catch { return null; }
+      })
+      .filter((r): r is RegExp => r !== null);
+    if (compiled.length) runtimeExcluded = compiled;
+  }
+}
+
+/** 从 storage 缓存读名单并应用——popup mount / background 启动时调。不抛。
+ *  （chrome 仅在函数体内引用，vitest 里不调用就不碰 chrome。） */
+export async function loadApiRoutingFromStorage(): Promise<void> {
+  try {
+    const out = await chrome.storage.local.get(API_ROUTING_STORAGE_KEY);
+    const cached = out[API_ROUTING_STORAGE_KEY] as
+      | { apiDomains?: string[]; excludePaths?: string[] }
+      | undefined;
+    if (cached) applyApiRouting(cached.apiDomains, cached.excludePaths);
+  } catch {
+    // 没缓存 / storage 失效 → 用种子兜底
+  }
+}
 
 export function isApiVerifiedHost(url: string): boolean {
   let host: string;
+  let hostPath: string;
   try {
-    host = new URL(url).hostname.toLowerCase();
+    const u = new URL(url);
+    host = u.hostname.toLowerCase();
+    hostPath = host + u.pathname;
   } catch {
     return false;
   }
-  return VERIFIED_DOMAINS.some((d) => host === d || host.endsWith('.' + d));
+  if (runtimeExcluded.some((re) => re.test(hostPath))) return false;
+  return runtimeDomains.some((d) => host === d || host.endsWith('.' + d));
+}
+
+/** 这条脚本这次会不会走 API replay——重放路由的**唯一来源**，background（runner）
+ *  和 popup（日期显示门控）都用它，避免两边逻辑漂移。
+ *  规则同 ADR-006：全局闸开 且（已验证平台 / 有 API 成功史 / 显式选 api）且 没强制 click。 */
+export function willRunApi(script: Script, apiReplayEnabled: boolean): boolean {
+  if (!apiReplayEnabled) return false;
+  const mode = script.replayMode ?? 'auto';
+  if (mode === 'click') return false;
+  if (mode === 'api') return true;
+  return (
+    isApiVerifiedHost(script.targetUrl) ||
+    script.runs.some((r) => r.mode === 'api' && r.status === 'success')
+  );
 }

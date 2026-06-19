@@ -11,6 +11,7 @@ import { getRecentLogs } from './log-buffer';
 import { getAuth } from './auth';
 
 import { API_BASE } from '../shared/api-base';
+import { API_ROUTING_STORAGE_KEY, applyApiRouting } from '../shared/api-verified-hosts';
 const SETTINGS_KEY = 'webxport.settings';
 const REPORTED_DOMAINS_KEY = 'webxport.reportedDomains';
 const CANDIDATE_REPORTED_KEY = 'webxport.newPlatformCandidates';
@@ -293,7 +294,11 @@ export type UsageEvent = 'record_start' | 'script_saved' | 'export_success' | 'e
  *  只传 事件 + 域名(host) + 时间，靠 Bearer 归到用户——不含脚本内容 / 数据本身。
  *  受同一个 reportFailures 旋钮控制：用户关掉 telemetry 就啥也不传。
  *  未登录直接跳过（服务器会 401，省一次往返）。 */
-export async function pingUsageEvent(event: UsageEvent, targetUrl?: string): Promise<void> {
+export async function pingUsageEvent(
+  event: UsageEvent,
+  targetUrl?: string,
+  mode?: 'api' | 'click' | 'click_fallback',
+): Promise<void> {
   // 整段包 try/catch：fetch 本身有 .catch，但它前面的 readSettings()/getAuth()
   // 也是 await（chrome.storage.local.get）——扩展更新/上下文失效时会 reject。
   // 不包住的话，调用方的 `void pingUsageEvent(...)` 就成了未捕获 rejection。
@@ -320,12 +325,35 @@ export async function pingUsageEvent(event: UsageEvent, targetUrl?: string): Pro
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${auth.token}`,
       },
-      body: JSON.stringify({ event, domain }),
+      body: JSON.stringify({ event, domain, mode }),
     }).catch(() => {
       // Silent — telemetry never blocks the user
     });
   } catch {
     // storage 读取等前置步骤失败也吞掉——埋点不该让任何调用方崩
+  }
+}
+
+/** 拉服务器下发的重放路由名单（`/api/replay-routing`），缓存到 storage 并即时应用。
+ *  公开端点、不需登录。失败静默（用缓存 / 种子兜底）。
+ *  **节流**：名单服务器一天才重算，而 MV3 的 SW 频繁唤醒——缓存不到 6h 就不重拉，
+ *  只用缓存，避免每次 SW 启动都打那个 GROUP BY 端点（请求放大）。 */
+const API_ROUTING_TTL_MS = 6 * 60 * 60 * 1000;
+export async function refreshApiRouting(): Promise<void> {
+  try {
+    const cached = (await chrome.storage.local.get(API_ROUTING_STORAGE_KEY))[API_ROUTING_STORAGE_KEY] as
+      | { fetchedAt?: number }
+      | undefined;
+    if (cached?.fetchedAt && Date.now() - cached.fetchedAt < API_ROUTING_TTL_MS) return;
+
+    const resp = await fetch(`${API_BASE}/api/replay-routing`);
+    if (!resp.ok) return;
+    const data = (await resp.json()) as { apiDomains?: string[]; excludePaths?: string[] };
+    if (!data?.apiDomains?.length) return;
+    await chrome.storage.local.set({ [API_ROUTING_STORAGE_KEY]: { ...data, fetchedAt: Date.now() } });
+    applyApiRouting(data.apiDomains, data.excludePaths);
+  } catch {
+    // 离线 / 拉取失败 → 用缓存或种子
   }
 }
 
