@@ -46,17 +46,17 @@ export function diagnoseScript(script: Script, apiReplayEnabled: boolean): Diagn
   // 含被手动锁成 click 的 flexible 脚本、走 click 的 unknown。
   const clickOnlyFixed = !willApi && dateMode !== 'rolling';
   if (dateMode === 'rolling') {
-    bullets.push('✓ 每天自动拉「昨天 / 近N天」——定时跑会自动滚动，无需传日期（这条最稳）');
+    bullets.push('定时跑自动滚到昨天，无需设日期。');
   } else if (clickOnlyFixed) {
-    bullets.push('这条走点击重放（不走 API）——日期靠重放你录的点击，导的是录制那天、换不了。要每天滚 → 点「昨天 / 近7天」按钮重录；要任意日期 → 日历手选（部分平台如抖音罗盘不支持）');
+    bullets.push('导的是录制那天、换不了。要每天滚 → 重录时点页面「昨天」按钮。');
     if (level === 'success') level = 'warning';
   } else if (dateMode === 'flexible') {
-    bullets.push('✓ 可按任意日期导出——AI 调用时传哪天就拉哪天（已跑通验证）');
+    bullets.push('AI 调用时传哪天就拉哪天。');
   } else if (dateMode === 'unknown') {
-    bullets.push('日期能力还没验证：检测到日期字段，但没用 API 按日期跑通过。先点「立即运行」跑一次——拿到对的数据就坐实可调；若拿到旧数据，说明这平台不支持任意日期，改点页面「昨天 / 上周」按钮重录');
+    bullets.push('还没验证。跑一次确认；拿到旧数据 → 改点「昨天」按钮重录。');
     if (level === 'success') level = 'warning';
   } else { // fixed && 会走 API
-    bullets.push('每次导出的是固定内容/录制那天，换不了日期。要按日期变请重录：每天拉昨天 → 点页面「昨天 / 近7天」按钮；任意历史日期 → 日历手选');
+    bullets.push('导的是录制那天、换不了。每天滚 → 点「昨天」按钮；任意日期 → 日历手选，重录。');
     if (level === 'success') level = 'warning';
   }
 

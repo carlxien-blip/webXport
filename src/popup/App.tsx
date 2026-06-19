@@ -1740,6 +1740,8 @@ function DetailView({
     () => Object.fromEntries((script?.apiParams ?? []).map((p) => [p.name, p.default]))
   );
   const [replayMode, setReplayMode] = useState<'auto' | 'click' | 'api'>(script?.replayMode ?? 'auto');
+  // 归档默认 = 脚本名，95% 不改 → 折叠成一行只读，「改」再展开输入框。
+  const [editFolder, setEditFolder] = useState(false);
 
   useEffect(() => {
     if (script) {
@@ -1779,6 +1781,16 @@ function DetailView({
     replayMode,
   };
 
+  // 减乱①：标题去掉店铺前缀（顶部已显示当前店铺）
+  const storeLabel = script.ownerProfileLabel;
+  const displayName =
+    storeLabel && script.name.startsWith(storeLabel + ' ')
+      ? script.name.slice(storeLabel.length + 1)
+      : script.name;
+  // 减乱②：只显示域名，完整链接折叠
+  let displayHost = script.targetUrl;
+  try { displayHost = new URL(script.targetUrl).hostname; } catch { /* 用原串 */ }
+
   return (
     <>
       <button onClick={onBack} className="text-xs text-neutral-500 hover:text-neutral-700 self-start">
@@ -1786,20 +1798,23 @@ function DetailView({
       </button>
 
       <div>
-        <div className="text-base font-semibold">{script.name}</div>
-        <div className="text-xs text-neutral-500 break-all">{script.targetUrl}</div>
+        <div className="text-[17px] font-semibold tracking-tight text-neutral-900">{displayName}</div>
+        <details className="text-[11px] text-neutral-400 mt-0.5">
+          <summary className="cursor-pointer select-none list-none">{displayHost}</summary>
+          <div className="break-all mt-0.5 text-neutral-400">{script.targetUrl}</div>
+        </details>
       </div>
 
       <DiagnosisCard script={script} apiReplayEnabled={apiReplayEnabled} />
 
-      <div className="text-sm flex flex-col gap-2">
+      <div className="glass-card p-3 text-sm flex flex-col gap-2.5">
         <label className="flex items-center gap-2">
-          <span className="w-20 text-neutral-500">每天</span>
+          <span className="w-16 text-neutral-500">每天</span>
           <input
             type="time"
             value={time}
             onChange={(e) => setTime(e.target.value)}
-            className="border rounded px-2 py-1 text-sm"
+            className="glass-input"
           />
           {time && (
             <button onClick={() => setTime('')} className="text-xs text-neutral-500 hover:underline">
@@ -1808,24 +1823,33 @@ function DetailView({
           )}
         </label>
         {time && (
-          <div className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-1 leading-relaxed">
-            ⚠ 定时仅在 Chrome <strong>开着</strong>时触发。你睡觉前关电脑/Chrome → 早上 {time} <strong>不会跑</strong>。建议设白天的时间。
+          <div className="text-[11px] text-amber-800 bg-amber-100/70 backdrop-blur rounded-xl px-2.5 py-1.5 leading-relaxed">
+            ⚠ 定时仅在 Chrome <strong>开着</strong>时触发。睡前关电脑/Chrome → 早上 {time} <strong>不会跑</strong>，建议设白天。
           </div>
         )}
 
-        <label className="flex items-center gap-2">
-          <span className="w-20 text-neutral-500">归档</span>
-          <input
-            type="text"
-            value={folder}
-            onChange={(e) => setFolder(e.target.value)}
-            placeholder="子文件夹名"
-            className="flex-1 border rounded px-2 py-1 text-sm"
-          />
-        </label>
-        <div className="text-xs text-neutral-400 ml-22">
-          下载到 Downloads/webxport/{folder || '(待填)'}/{folder || '(待填)'}_{'{日期}'}.xlsx
-        </div>
+        {editFolder ? (
+          <label className="flex items-center gap-2">
+            <span className="w-16 text-neutral-500">归档</span>
+            <input
+              type="text"
+              value={folder}
+              onChange={(e) => setFolder(e.target.value)}
+              placeholder="子文件夹名"
+              className="glass-input flex-1"
+              autoFocus
+            />
+          </label>
+        ) : (
+          <div className="text-[11px] text-neutral-500 flex items-center gap-1.5">
+            归档到 <span className="font-medium text-neutral-700 truncate max-w-[180px]">{folder || '(脚本名)'}</span>
+            <button onClick={() => setEditFolder(true)} className="text-[#0a84ff] hover:underline shrink-0">改</button>
+          </div>
+        )}
+        <details className="text-[11px] text-neutral-400">
+          <summary className="cursor-pointer select-none list-none hover:text-neutral-500">下载位置</summary>
+          <div className="break-all mt-0.5">→ Downloads/webxport/{folder || '(待填)'}/…_{'{日期}'}.xlsx</div>
+        </details>
       </div>
 
       {script.apiChains && script.apiChains.length > 0 && (
@@ -1898,24 +1922,9 @@ function DetailView({
         </details>
       )}
 
-      {/* 每天自动：相对按钮录的，日期自动滚动，无需编辑 */}
-      {dateMode === 'rolling' && (
-        <div className="text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded px-2 py-1.5 leading-relaxed">
-          📅 <strong>每天自动</strong>：这条录的是「昨天 / 近N天」按钮，每天跑会自动拉那个范围，<strong>不用在这设日期</strong>。
-          AI 调用也不用传日期——这条只给「昨天 / 近N天」；要让 AI 任意指定历史日期，得用日历手选重录。
-        </div>
-      )}
-
-      {/* 固定/死锁：录死了绝对日期，给重录指引（按意图分流）。
-          一切「走 click 且非滚动」的都归这里——日期参数是死的、靠重放点击，实质就是导录制
-          那天（含被手动锁成 click 的 flexible 脚本、走 click 的 unknown）。 */}
-      {(dateMode === 'fixed' || (!willApi && dateMode !== 'rolling')) && (
-        <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1.5 leading-relaxed">
-          📅 <strong>固定日期</strong>：这条走点击重放（不走 API），日期靠重放你录的点击，每天只会导<strong>录制那天</strong>、换不了。要换日期请<strong>重录</strong>——
-          <br />· 只要每天拉昨天 → 重录时<strong>点页面上的「昨天 / 近7天」按钮</strong>（最稳）
-          <br />· 要 AI 任意指定历史日期 → 用<strong>日历手选</strong>（注意:部分平台如抖音罗盘不支持）
-        </div>
-      )}
+      {/* rolling / fixed / click-only 的日期说明已由顶部 DiagnosisCard 统一承载，
+          这里不再重复出绿/黄框（避免"前两个太长太绕"）。flexible/unknown 的可调参数
+          编辑器是功能性的、保留在上面。 */}
 
       <div className="flex gap-2">
         <button
