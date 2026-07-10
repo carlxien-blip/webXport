@@ -78,7 +78,20 @@ async function runClick(step: ClickStep): Promise<void> {
   if (!safety.safe) {
     throw new Error(`安全守护拒绝点击：元素文本含「${safety.matched}」`);
   }
-  (el as HTMLElement).click();
+  clickElement(el);
+}
+
+/** el 可能是 SVGElement（按钮里的图标 svg）等非 HTMLElement——SVGElement 没有 .click()，
+ *  直接调会抛「t.click is not a function」（小红书录制点到图标时踩过，跨平台通用）。
+ *  优先用原生 .click()（对真实导航/下载最可靠），没有就派发一个会冒泡的合成 click，
+ *  让祖先上真正的按钮 handler 接住。 */
+function clickElement(el: Element): void {
+  const native = (el as Partial<HTMLElement>).click;
+  if (typeof native === 'function') {
+    (el as HTMLElement).click();
+    return;
+  }
+  el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
 }
 
 async function runInput(step: InputStep): Promise<void> {
