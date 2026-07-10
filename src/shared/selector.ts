@@ -3,6 +3,40 @@ import type { SelectorBundle } from './types';
 const STABLE_ATTR_NAMES = ['name', 'role', 'aria-label', 'title', 'placeholder', 'type', 'href'];
 const RANDOM_HASH_RE = /^[a-z]*[-_]?[a-z0-9]{6,}$/i;
 
+// An id that looks machine-generated — a per-render counter / hash that will NOT
+// survive to the next page load, so it must never be trusted in a selector. Catches
+// three shapes, incl. the alimama one.alimama.com ids that slipped RANDOM_HASH_RE:
+//   1. the existing hash-like token shape (RANDOM_HASH_RE)
+//   2. a run of 4+ digits anywhere         → mx_47453 / toggle_mx_20147
+//   3. a token segment ending in 3+ digits → trigger_mx_5150
+export function isUnstableId(id: string): boolean {
+  return RANDOM_HASH_RE.test(id)
+    || /\d{4,}/.test(id)
+    || /(^|[_-])\w*\d{3,}/.test(id);
+}
+
+/** Replay-time rescue for recordings made before the id heuristic hardened: neutralise
+ *  `#<unstableId>` segments (mx_47453 / trigger_mx_5150 …) that were baked into the css
+ *  path but regenerate every render. Mirrors the existing data-* strip — swap the dead
+ *  `#id` compound for `*` so surrounding structure + the text filter can still land it,
+ *  instead of dying on a `#mx_47453` that will never match again. */
+export function relaxUnstableCssIds(css: string): string {
+  // Match a `#id` token: `#` then word chars / hyphen (or CSS.escape backslash escapes).
+  // Kept ASCII — the counter/hash ids we target are all ascii.
+  return css.replace(/#((?:\\.|[\w-])+)/g, (whole: string, rawId: string) => {
+    const id = rawId.replace(/\\(.)/g, '$1'); // undo CSS.escape backslashes
+    return isUnstableId(id) ? '*' : whole;
+  });
+}
+
+/** True when an xpath is nothing but an unstable-id lookup (`//*[@id="mx_47453"]`) — it
+ *  can't survive replay and may even collide with a different element, so skip it and let
+ *  text/attr scoring take over. */
+export function isUnstableIdXPath(xpath: string): boolean {
+  const m = xpath.match(/^\/\/\*\[@id="([^"]+)"\]$/);
+  return m != null && isUnstableId(m[1]);
+}
+
 // data-* prefixes used by tracking / framework runtime — values change per
 // session or per render and must NOT be encoded into selectors.
 const UNSTABLE_DATA_PREFIXES = [
@@ -46,12 +80,16 @@ function tryCss(bundle: SelectorBundle): Element | null {
   const exact = querySelectorBest(bundle.css, bundle.textContent);
   if (exact) return exact;
 
-  // Fallback for recordings made before unstable-attr filtering: strip any
-  // [data-*="..."] segment and try again. Tracking attributes (data-spm-*)
-  // were the most common cause of CSS misses on Alibaba-ecosystem sites.
-  const stripped = bundle.css.replace(/\[data-[\w-]+="[^"]*"\]/g, '');
-  if (stripped !== bundle.css && stripped.trim().length > 0) {
-    return querySelectorBest(stripped, bundle.textContent);
+  // Fallback for recordings made before unstable-attr / unstable-id filtering:
+  //   1. strip any [data-*="..."] tracking segment (data-spm-* was the #1 cause of
+  //      CSS misses on Alibaba-ecosystem sites)
+  //   2. neutralise #<unstableId> segments baked in before the id heuristic hardened
+  //      (mx_47453 / trigger_mx_5150 …) — replay-time rescue for already-broken recordings.
+  // Only reached when the exact css already failed, so this can only rescue, never
+  // regress a currently-passing lookup.
+  const relaxed = relaxUnstableCssIds(bundle.css.replace(/\[data-[\w-]+="[^"]*"\]/g, ''));
+  if (relaxed !== bundle.css && relaxed.trim().length > 0) {
+    return querySelectorBest(relaxed, bundle.textContent);
   }
   return null;
 }
@@ -70,6 +108,9 @@ function querySelectorBest(css: string, textContent: string | null): Element | n
 }
 
 function tryXPath(xpath: string): Element | null {
+  // An xpath that is nothing but an unstable-id lookup won't survive replay and could
+  // collide with a different element — skip it so text/attr scoring takes over.
+  if (isUnstableIdXPath(xpath)) return null;
   try {
     const r = document.evaluate(xpath, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null);
     return r.singleNodeValue as Element | null;
@@ -125,7 +166,7 @@ function buildCssPath(el: Element): string {
 }
 
 function describeElement(el: Element): string {
-  if (el.id && /^[a-zA-Z_][\w-]*$/.test(el.id) && !RANDOM_HASH_RE.test(el.id)) {
+  if (el.id && /^[a-zA-Z_][\w-]*$/.test(el.id) && !isUnstableId(el.id)) {
     return `#${CSS.escape(el.id)}`;
   }
 
@@ -153,7 +194,7 @@ function describeElement(el: Element): string {
 }
 
 function buildXPath(el: Element): string {
-  if (el.id && /^[a-zA-Z_][\w-]*$/.test(el.id)) {
+  if (el.id && /^[a-zA-Z_][\w-]*$/.test(el.id) && !isUnstableId(el.id)) {
     return `//*[@id="${el.id}"]`;
   }
   const parts: string[] = [];
