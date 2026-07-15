@@ -10,8 +10,8 @@
 import { describe, it, expect } from 'vitest';
 import { isUnstableId, relaxUnstableCssIds, isUnstableIdXPath } from '../src/shared/selector';
 
-// 3 个真实上报的随机 id
-const REAL_RANDOM = ['mx_47453', 'trigger_mx_5150', 'toggle_mx_20147'];
+// 4 个真实上报的随机 id（trigger_mx_7839 = 2026-07-14 报错库第三个用户流）
+const REAL_RANDOM = ['mx_47453', 'trigger_mx_5150', 'toggle_mx_20147', 'trigger_mx_7839'];
 
 describe('isUnstableId — ① 录制时认出随机 id', () => {
   for (const id of REAL_RANDOM) {
@@ -57,6 +57,29 @@ describe('relaxUnstableCssIds — ② 回放时剥掉随机 #id 段', () => {
     for (const css of ['#app > div.panel > span', 'div.header > a.link', 'nav#main-nav > ul > li', '#login_form input']) {
       expect(relaxUnstableCssIds(css)).toBe(css);
     }
+  });
+});
+
+describe('生产真实兜底选择器走完整 tryCss 松弛管线（2026-07-14 报错库原样字符串）', () => {
+  // 镜像 src/shared/selector.ts tryCss 的松弛顺序：先剥 [data-*="…"]，再松弛 #<unstableId>。
+  // 这里锁定的是「松弛后的选择器里不再残留死 id / 死 data 值」——若 tryCss 的管线改了，
+  // 这组测试要跟着改（它是行为规格，不是实现引用）。
+  const relaxPipeline = (css: string) =>
+    relaxUnstableCssIds(css.replace(/\[data-[\w-]+="[^"]*"\]/g, ''));
+
+  it('#mx_47453 + [data-btn="mx_47453_btn"]（26 条报错的用户流 1）→ 死 id 与 data 值全剥掉', () => {
+    expect(relaxPipeline('#mx_47453 > button.asiYyskNaY-custom-gradient[data-btn="mx_47453_btn"] > span'))
+      .toBe('* > button.asiYyskNaY-custom-gradient > span');
+  });
+
+  it('#trigger_mx_5150 > div > span.mx-trigger-label（用户流 2）→ 结构 + 稳定 class 保留', () => {
+    expect(relaxPipeline('#trigger_mx_5150 > div > span.mx-trigger-label'))
+      .toBe('* > div > span.mx-trigger-label');
+  });
+
+  it('#trigger_mx_7839 > div > span.mx-trigger-label（用户流 3，4 位数字同型）', () => {
+    expect(relaxPipeline('#trigger_mx_7839 > div > span.mx-trigger-label'))
+      .toBe('* > div > span.mx-trigger-label');
   });
 });
 
