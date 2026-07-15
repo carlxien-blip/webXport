@@ -8,6 +8,9 @@ import { replayApiChain } from './api-replay';
 import { applyValuesToChains, resolveValues, detectStaleExport, isJdDownloadCenterChain, isJztReportChain, isSycmFetchDataChain, downloadCenterUrlFromSteps, pickReportDate } from './api-params';
 import { hasRequestBoundSignHeaders } from '../shared/signing';
 import { isSycmAutoUpdateLocked } from '../shared/date-mode';
+import { detectLoginExpiry } from '../shared/login-expiry';
+import { createBackgroundTab } from './background-tab';
+import { getUpdateState } from './update-check';
 import { waitForDownloadValidation } from './downloads';
 import { unzipSync } from 'fflate';
 
@@ -72,6 +75,9 @@ const DRAIN_AFTER_DOWNLOAD_MS = 3_000;
 
 let active: ActiveSession | null = null;
 let isRunning = false;
+/** 上一次跑用的 tabId——finally 里在 active 置空前存下，供包装器查「失败时 tab 停在哪」
+ *  （登录过期识别要看 tab 是否跳到了登录页）。每次 run 开头重置，避免跨 run 串。 */
+let lastRunTabId: number | null = null;
 
 export function getActiveSession(): ActiveSession | null {
   return active;
@@ -147,12 +153,36 @@ export async function runScript(
   script: Script,
   userParams: Record<string, string> = {}
 ): Promise<RunResult> {
-  const result = await runScriptInner(script, userParams);
+  let result = await runScriptInner(script, userParams);
   // 激活漏斗 ③④：成功=啊哈时刻，failed=录了存了却跑不通。aborted（用户主动取消）不算漏点，不打。
   // mode（api/click）随成功埋点上报——服务器据此自动算"哪些平台 API 真跑通过"（见
   // replay-routing-plan ②：14 天内 ≥2 用户 API 成功 → 该平台默认 API）。
   if (result.status === 'success') void pingUsageEvent('export_success', script.targetUrl, result.mode);
-  else if (result.status === 'failed') void pingUsageEvent('export_fail', script.targetUrl, result.mode);
+  else if (result.status === 'failed') {
+    void pingUsageEvent('export_fail', script.targetUrl, result.mode);
+    // 登录过期识别：阿里系登录掉了时原始报错是「submit HTTP 403 / 超时未找到元素」这种天书，
+    // 用户会误以为是 bug（这次 alimama 就是）。看 tab 是否停在登录页 + 错误串里的「未登录」
+    // 信号，命中就把报错换成人话。红线：只识别+提示，绝不替用户登录。
+    let tabUrl: string | undefined;
+    if (lastRunTabId != null) {
+      try { tabUrl = (await chrome.tabs.get(lastRunTabId)).url ?? undefined; } catch { /* tab 已关，无所谓 */ }
+    }
+    const friendly = detectLoginExpiry(result.error ?? '', tabUrl, script.targetUrl);
+    if (friendly) result = { ...result, error: friendly };
+    // 有新版就在失败报错末尾捎一句：失败大户是定时/MCP 用户，从不开 popup、
+    // 永远看不到「有新版」横幅（2026-07 实证：alimama 26 条报错全来自旧版，
+    // 0.3.46 的修复发了 4 天没一个人装上）。让更新通知走用户真会看的通道
+    // （MCP 返回 / 运行历史），而不是只挂在 popup 里等人来看。
+    try {
+      const upd = await getUpdateState();
+      if (upd?.hasUpdate) {
+        result = {
+          ...result,
+          error: `${result.error ?? ''}\n【提示】你的插件版本 ${upd.current} 已过时，最新版 ${upd.latest} 可能已修复此类问题——点开 webXport 插件按「更新」横幅升级后再试。`,
+        };
+      }
+    } catch { /* 更新状态拿不到就算了，不影响原报错 */ }
+  }
   // 新平台适配 funnel（ADR-006）：非白名单平台无论成败都上报一份候选诊断，喂作者
   // 适配新平台。函数内部按 domain 去重 + 受 reportFailures 旋钮管。
   if (!isApiVerifiedHost(script.targetUrl)) void reportNewPlatformCandidate(script);
@@ -172,6 +202,7 @@ async function runScriptInner(
 ): Promise<RunResult> {
   if (isRunning) throw new Error('已有任务在运行，等它结束再来');
   isRunning = true;
+  lastRunTabId = null; // 每次 run 重置，避免拿到上次 run 的 tab
   const startedAt = Date.now();
   console.log(
     '[webxport] runScript start:', script.name,
@@ -311,6 +342,7 @@ async function runScriptInner(
     if (active?.drainTimer !== null && active?.drainTimer !== undefined) {
       clearTimeout(active.drainTimer);
     }
+    if (active?.tabId != null) lastRunTabId = active.tabId; // 置空前留下 tabId，供登录过期识别查 tab
     active = null;
     isRunning = false;
   }
@@ -751,7 +783,7 @@ async function runJztReport(
     tabId = existing[0].id;
     console.log('[jzt] 复用已打开 tab', tabId, '(不 reload)');
   } else {
-    const t = await chrome.tabs.create({ url: script.targetUrl, active: false });
+    const t = await createBackgroundTab(script.targetUrl);
     if (t.id === undefined) return fail('无法创建 jzt tab');
     tabId = t.id;
     await waitForTabReadyTolerant(tabId);
@@ -1125,7 +1157,7 @@ async function openOrFocusTab(url: string, tolerant = false): Promise<chrome.tab
     }
     return tabs[0];
   }
-  return chrome.tabs.create({ url, active: false });
+  return createBackgroundTab(url);
 }
 
 /** chrome.tabs.reload() resolves immediately, before the tab actually navigates.
