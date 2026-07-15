@@ -9,7 +9,7 @@ import { applyValuesToChains, resolveValues, detectStaleExport, isJdDownloadCent
 import { hasRequestBoundSignHeaders } from '../shared/signing';
 import { isSycmAutoUpdateLocked } from '../shared/date-mode';
 import { detectLoginExpiry } from '../shared/login-expiry';
-import { createBackgroundTab } from './background-tab';
+import { createBackgroundTab, closeBackgroundWindowIfOwned } from './background-tab';
 import { getUpdateState } from './update-check';
 import { waitForDownloadValidation } from './downloads';
 import { unzipSync } from 'fflate';
@@ -162,7 +162,8 @@ export async function runScript(
     void pingUsageEvent('export_fail', script.targetUrl, result.mode);
     // 登录过期识别：阿里系登录掉了时原始报错是「submit HTTP 403 / 超时未找到元素」这种天书，
     // 用户会误以为是 bug（这次 alimama 就是）。看 tab 是否停在登录页 + 错误串里的「未登录」
-    // 信号，命中就把报错换成人话。红线：只识别+提示，绝不替用户登录。
+    // 信号，命中就在报错**前面**加人话（原始报错保留在后——诊断库回查 + 站侧分类器认签名
+    // 都靠原始串）。红线：只识别+提示，绝不替用户登录。
     let tabUrl: string | undefined;
     if (lastRunTabId != null) {
       try { tabUrl = (await chrome.tabs.get(lastRunTabId)).url ?? undefined; } catch { /* tab 已关，无所谓 */ }
@@ -186,6 +187,9 @@ export async function runScript(
   // 新平台适配 funnel（ADR-006）：非白名单平台无论成败都上报一份候选诊断，喂作者
   // 适配新平台。函数内部按 domain 去重 + 受 reportFailures 旋钮管。
   if (!isApiVerifiedHost(script.targetUrl)) void reportNewPlatformCandidate(script);
+  // 「No current window」兜底窗口收尾：只剩本次 run 的 tab 就关掉，不留幽灵最小化窗。
+  // 必须放在登录过期识别（要读 tab 的 URL）之后。
+  await closeBackgroundWindowIfOwned(lastRunTabId);
   return result;
 }
 
