@@ -4,6 +4,14 @@
 
 > 本文件是索引,只放定位 + 红线 + 写代码必守的约束。细节都在 `docs/`,改范围前先更新对应文档并和用户对齐。
 
+## 📍 准本指针 + 读法(接进度先读这一节 —— 读 live,别信本地散稿/时间戳)
+
+> Buddy 模式:不抄状态,只存"去哪读 + 怎么读"的指针,每次现场读。
+
+- **① 准本在哪**:本 git 仓库(代码即真相)。范围/定价/边界 → `docs/scope.md`;扩展与 mcp-server 各自独立版本号。
+- **② 怎么读**:`git -C /Users/carl/Desktop/webXport log --oneline -10` 看最近做了啥、`git status` 看在飞的改动;细节进 `docs/`。
+- **③ "上次停在哪/待办"的家**:`STATUS.md`(Carl 确认过的当前状况+待办,sign-off 后回写)+ git log 看已做。
+
 ## 心智模型（不要再走偏）
 
 webXport = 「**用户定义工具的 MCP server**」。类比 Stripe MCP / GitHub MCP——webXport 让 AI 调用「用户在自己 Chrome 上预录的登录态后台数据导出」。
@@ -21,6 +29,10 @@ AI **永远在调用方,不在产品里**。讨论中冒出「加 AI 进来读�
 - ❌ 扩展不内置任何 AI 能力,自身不发起 LLM 调用
 - ❌ 不做「官方脚本库 / 内置模板」——脚本永远用户自己录
 - ❌ 不执行不可逆动作——执行前必过 `src/shared/safety.ts` 关键字检查
+
+## 发版红线
+
+🔴 **改了扩展或 server,必须检查 mcp-server 要不要同步 `npm publish`**——扩展和 server 是两个独立制品、各自版本号;漏发 server 用户 npx 只拿旧版 = 「插件更新后连不上」(踩过多次)。清单 + token 用法 → [`docs/releasing.md`](docs/releasing.md)。
 
 ## 产品形态与商业模式
 
