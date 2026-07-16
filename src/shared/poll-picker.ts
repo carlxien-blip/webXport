@@ -33,7 +33,9 @@ export const DEFAULT_URL_RETRIEVAL_PATH_REGEX =
   /\/(get|fetch)(url|fileurl|downloadurl|file[_-]?url|download[_-]?url)\b/i;
 
 export const DEFAULT_PREFERRED_POLL_PATHS = [
-  /url\b|query|getdownload|fetchurl|geturl/i,
+  // ⚠️ 与 api-replay.ts in-tab pickPollTemplate 的优先级 3 正则镜像，改一边必须同时改另一边。
+  // link\b：淘宝星河 union.adstar.ufc.rpt.filelink.json 这类「换下载链接」端点。
+  /url\b|query|getdownload|fetchurl|geturl|link\b/i,
 ];
 
 export const DEFAULT_POLL_PICKER_RULES: PollPickerRules = {

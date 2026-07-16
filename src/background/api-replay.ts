@@ -691,7 +691,9 @@ function inTabReplay(
           for (const p of polls) {
             try {
               const path = new URL(p.url).pathname.toLowerCase();
-              if (/url\b|query|getdownload|fetchurl|geturl/i.test(path)) {
+              // ⚠️ 与 src/shared/poll-picker.ts 的 DEFAULT_PREFERRED_POLL_PATHS 镜像，改一边必须同时改另一边。
+              // link\b：淘宝星河 union.adstar.ufc.rpt.filelink.json 这类「换下载链接」端点。
+              if (/url\b|query|getdownload|fetchurl|geturl|link\b/i.test(path)) {
                 return { url: p.url, req: p };
               }
             } catch {}
@@ -883,7 +885,9 @@ function inTabReplay(
           }
         }
 
-        const maxAttempts = 40;
+        // 预算 180s：慢异步导出平台（淘宝星河 adstar 实测生成 50s~2min17s）60s 不够。
+        // 每轮都查 isAborted()，用户可随时掐；连续 4xx 仍然 5 次即断，不会白等 3 分钟。
+        const maxAttempts = 120;
         const pollIntervalMs = 1500;
         const maxConsecutive4xx = 5;
         const pollHeaders = buildHeaders(pollReq);

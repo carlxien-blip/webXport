@@ -36,6 +36,17 @@ describe('pickPollTemplate — 单元行为', () => {
     expect(r?.reason).toBe('last_fallback');
   });
 
+  it('淘宝星河 filelink（link\\b）走 preferredPollPaths，优先于最后兜底', () => {
+    // 即便 filelink 不排最后（页面双定时器轮询，顺序随机），也要选中它当主循环
+    const polls = [
+      { url: 'https://adstar.alimama.com/openapi/param2/1/gateway.unionpub/union.adstar.ufc.rpt.filelink.json?t=1', method: 'GET' },
+      { url: 'https://adstar.alimama.com/openapi/param2/1/gateway.unionpub/union.adstar.ufc.rpt.process.list.json?t=2', method: 'GET' },
+    ];
+    const r = pickPollTemplate(polls, DEFAULT_POLL_PICKER_RULES);
+    expect(r?.url).toContain('rpt.filelink.json');
+    expect(r?.reason).toBe('preferred_path_get');
+  });
+
   it('polls 为空 → null', () => {
     expect(pickPollTemplate([], DEFAULT_POLL_PICKER_RULES)).toBeNull();
   });
