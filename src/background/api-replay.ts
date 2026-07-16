@@ -203,6 +203,25 @@ function inTabReplay(
         return null;
       }
 
+      // ⚠️ 字面复制自 ./url-extractor 的 isDuplicateTaskError。改一边必须同时改另一边。
+      // 「重复提交任务」(adstar bizErrorCode 3001) = 任务已存在、文件在下载记录里，
+      // 不判死，跳过 submit 结果直接轮询。判定收窄：只认 3001 / 「重复提交」文案。
+      function isDuplicateTaskError(data: unknown): boolean {
+        let hit = false;
+        (function walk(o: unknown, depth: number): void {
+          if (hit || depth > 4 || !o || typeof o !== 'object') return;
+          const rec = o as Record<string, unknown>;
+          const code = rec.bizErrorCode ?? rec.biz_error_code;
+          if (code === 3001 || code === '3001') { hit = true; return; }
+          for (const k of ['bizErrorDesc', 'biz_error_desc', 'errorMsg', 'error_msg', 'errorMessage', 'message', 'msg']) {
+            const v = rec[k];
+            if (typeof v === 'string' && v.includes('重复提交')) { hit = true; return; }
+          }
+          for (const v of Object.values(rec)) walk(v, depth + 1);
+        })(data, 0);
+        return hit;
+      }
+
       function buildHeaders(req: { requestHeaders?: Array<{ name: string; value?: string }> }, fallback?: Record<string, string>): Record<string, string> {
         // 把录制时捕获的所有 application headers 带过来——除了浏览器管控的
         const out: Record<string, string> = { ...(fallback ?? {}) };
@@ -472,12 +491,24 @@ function inTabReplay(
 
       // 没拿到 URL 才检查业务错误码：pdd 订单 5min 冷却时 HTTP 200 + error_code=40002
       // 这种纯失败情况——避免被默默走 poll 拿到旧 task 的 URL。
+      // 例外（2026-07-16 淘宝星河）：「重复提交任务」(bizErrorCode 3001) ≠ 失败——
+      // 任务已存在、文件就在下载记录里。放行进 poll（filelink 带录制 idList，会返回
+      // 同一任务的新鲜签名 URL）；此时 submit 响应是错误体，taskId 提取一律跳过，
+      // 直接用录制的 poll URL 原样轮询。其他业务错误（权限/参数/频控）照旧判死。
+      let duplicateTolerated = false;
       if (!finalUrl) {
         const bizErr = extractBusinessError(submitData);
         if (bizErr) {
-          return { error: 'submit business error: ' + bizErr, debug };
+          if (isDuplicateTaskError(submitData) && chain.polls.length > 0) {
+            duplicateTolerated = true;
+            debug.push('submit duplicate-task error tolerated → skipping taskId extraction, polling recorded URL: ' + bizErr);
+          } else {
+            return { error: 'submit business error: ' + bizErr, debug };
+          }
         }
       }
+      // 放行后 polls 若也失败，报错要能区分「3001 放行后 poll 失败」两层语义
+      const dupErrPrefix = () => duplicateTolerated ? 'submit 重复提交(3001)已放行、轮询下载记录仍失败 → ' : '';
 
       // 3. If submit didn't yield a URL and we have a poll template, poll until ready
       //    Handles two patterns:
@@ -554,8 +585,10 @@ function inTabReplay(
           return null;
         }
 
-        let taskId = findTaskId(submitData);
-        if (!taskId) {
+        // duplicateTolerated：submit 响应是错误体（无新 taskId 可挖，挖了只会抓到
+        // resultCode/traceId 之类的假货），跳过全部提取，用录制 poll URL 原样轮询。
+        let taskId = duplicateTolerated ? null : findTaskId(submitData);
+        if (!taskId && !duplicateTolerated) {
           const recordedId = recordedLongId([...chain.polls.map(p => p.url), chain.final ? chain.final.url : '']);
           const shaped = recordedId ? findTaskIdByShape(submitText, recordedId) : null;
           if (shaped) {
@@ -567,7 +600,7 @@ function inTabReplay(
         // submit 刚建的任务秒级出现在列表里，轮询直到该日期任务出现；其就绪与否由下面的
         // getFileLink poll 循环兜（generating 时 getFileLink 无 URL → 继续轮询）。
         // ⚠️ jdTaskListUrl / reportDateFromBody / pickTaskIdByDate 字面复制自 ./url-extractor，改一边必须同步另一边。
-        if (!taskId) {
+        if (!taskId && !duplicateTolerated) {
           function jdTaskListUrl(pollUrls: string[]): string | null {
             for (const u of pollUrls) {
               if (/\/downloadCenter\/getFileLink\b/.test(u || '')) {
@@ -764,7 +797,7 @@ function inTabReplay(
         // 现有机制（findTaskId 按白名单字段名 / 19 位数字形态）都认不出这种凭证。
         // 局限：只认「变化部分在尾部」的凭证（prefix:uuid 这类）；纯整串变化的
         // 凭证需要录制时的 submit 响应做精确联动，暂不处理。
-        if (!taskId && submitData) {
+        if (!taskId && !duplicateTolerated && submitData) {
           function collectStrings(o: unknown, out: string[]): void {
             if (typeof o === 'string') { out.push(o); return; }
             if (!o || typeof o !== 'object') return;
@@ -930,7 +963,7 @@ function inTabReplay(
             consecutive4xx++;
             lastPollSnippet = 'HTTP ' + pollResp.status;
             if (consecutive4xx >= maxConsecutive4xx) {
-              return { error: 'poll auth failed (' + consecutive4xx + ' consecutive ' + pollResp.status + 's)', debug };
+              return { error: dupErrPrefix() + 'poll auth failed (' + consecutive4xx + ' consecutive ' + pollResp.status + 's)', debug };
             }
             continue;
           }
@@ -979,7 +1012,7 @@ function inTabReplay(
         }
 
         if (!finalUrl) {
-          return { error: 'poll exhausted (last response: ' + lastPollSnippet + ')', debug };
+          return { error: dupErrPrefix() + 'poll exhausted (last response: ' + lastPollSnippet + ')', debug };
         }
       }
 

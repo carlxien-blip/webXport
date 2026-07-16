@@ -94,3 +94,14 @@ describe('url-extractor 与 inTabReplay inline 漂移检查', () => {
     ].join('\n')).not.toBe(null);
   });
 });
+
+describe('isDuplicateTaskError 镜像漂移检查', () => {
+  it('3001 判定的魔法值（bizErrorCode / 重复提交）两份代码都在', () => {
+    for (const src of [apiReplaySrc, urlExtractorSrc]) {
+      expect(src).toContain('bizErrorCode');
+      expect(src).toContain("'3001'");
+      expect(src).toContain('重复提交');
+      expect(src).toContain('isDuplicateTaskError');
+    }
+  });
+});

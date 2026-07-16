@@ -325,3 +325,27 @@ export function encodeFormBody(form: Record<string, string[]>): string {
   for (const [k, vs] of Object.entries(form)) for (const v of vs) sp.append(k, v);
   return sp.toString();
 }
+
+/** submit 业务错误是不是「重复提交任务」？
+ *  淘宝星河 adstar：短时间内重复提交同参数导出任务，网关回
+ *  `{"success":false,"resultCode":500,"bizErrorDesc":"重复提交任务，请到下载记录中查看！","bizErrorCode":3001}`
+ *  ——任务已存在、文件就在下载记录里，正确动作是跳过 submit 直接轮询 filelink
+ *  （带录制 idList，返回同一任务的新鲜签名 URL），不是判死。
+ *  判定收窄：只认 bizErrorCode===3001 或消息字段含「重复提交」；其他业务错误
+ *  （权限 / 参数错 / 频控）照旧判死走 fallback。
+ *  ⚠️ 字面复制进 src/background/api-replay.ts 的 inTabReplay。改一边同步另一边。 */
+export function isDuplicateTaskError(data: unknown): boolean {
+  let hit = false;
+  (function walk(o: unknown, depth: number): void {
+    if (hit || depth > 4 || !o || typeof o !== 'object') return;
+    const rec = o as Record<string, unknown>;
+    const code = rec.bizErrorCode ?? rec.biz_error_code;
+    if (code === 3001 || code === '3001') { hit = true; return; }
+    for (const k of ['bizErrorDesc', 'biz_error_desc', 'errorMsg', 'error_msg', 'errorMessage', 'message', 'msg']) {
+      const v = rec[k];
+      if (typeof v === 'string' && v.includes('重复提交')) { hit = true; return; }
+    }
+    for (const v of Object.values(rec)) walk(v, depth + 1);
+  })(data, 0);
+  return hit;
+}

@@ -6,7 +6,7 @@
 //   修法：识别 `//host/path` 形态，自动补 `https:`。
 
 import { describe, it, expect } from 'vitest';
-import { extractDownloadableUrl, resolveUrl, isListyResponse, findUrlForTask, recordedLongId, findTaskIdByShape, pickTaskIdByDate, jdTaskListUrl, reportDateFromBody, relinkOpaqueTokens, encodeFormBody } from '../src/background/url-extractor';
+import { extractDownloadableUrl, resolveUrl, isListyResponse, findUrlForTask, recordedLongId, findTaskIdByShape, pickTaskIdByDate, jdTaskListUrl, reportDateFromBody, relinkOpaqueTokens, encodeFormBody, isDuplicateTaskError } from '../src/background/url-extractor';
 import { DEFAULT_RULES } from '../src/shared/rules';
 
 const KEYS = DEFAULT_RULES.downloadableUrlKeys;
@@ -450,5 +450,35 @@ describe('encodeFormBody', () => {
   });
   it('空表单 → 空串', () => {
     expect(encodeFormBody({})).toBe('');
+  });
+});
+
+describe('isDuplicateTaskError（adstar 3001 重复提交放行判定，判定收窄两面锁）', () => {
+  // 真实响应（2026-07-16 淘宝星河 4 连报，error_reports 原文）
+  const ADSTAR_DUP = { success: false, resultCode: 500, bizErrorDesc: '重复提交任务，请到下载记录中查看！', bizErrorCode: 3001 };
+
+  it('adstar 真实 3001 响应 → true（放行进 poll）', () => {
+    expect(isDuplicateTaskError(ADSTAR_DUP)).toBe(true);
+  });
+  it('bizErrorCode 是字符串 "3001" / 嵌套在 data 里 → 也认', () => {
+    expect(isDuplicateTaskError({ success: false, bizErrorCode: '3001' })).toBe(true);
+    expect(isDuplicateTaskError({ data: { bizErrorCode: 3001 } })).toBe(true);
+  });
+  it('没有 3001 码但文案含「重复提交」→ true', () => {
+    expect(isDuplicateTaskError({ success: false, msg: '请勿重复提交导出任务' })).toBe(true);
+  });
+  it('其他业务错误照旧判死：pdd 40002 频控 → false', () => {
+    expect(isDuplicateTaskError({ error_code: 40002, error_msg: '操作太过频繁，请稍后再试' })).toBe(false);
+  });
+  it('普通 success=false（权限/参数错）→ false', () => {
+    expect(isDuplicateTaskError({ success: false, resultCode: 500, bizErrorDesc: '无权限访问该报表', bizErrorCode: 4003 })).toBe(false);
+    expect(isDuplicateTaskError({ success: false, errorMsg: '参数错误：日期范围不合法' })).toBe(false);
+  });
+  it('泛 code=3001 不在白名单字段里 → false（只信 bizErrorCode）', () => {
+    expect(isDuplicateTaskError({ success: false, code: 3001 })).toBe(false);
+  });
+  it('非对象 / null → false', () => {
+    expect(isDuplicateTaskError(null)).toBe(false);
+    expect(isDuplicateTaskError('重复提交')).toBe(false);
   });
 });
