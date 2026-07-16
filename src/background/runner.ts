@@ -12,6 +12,7 @@ import { detectLoginExpiry } from '../shared/login-expiry';
 import { createBackgroundTab, closeBackgroundWindowIfOwned } from './background-tab';
 import { getUpdateState } from './update-check';
 import { waitForDownloadValidation } from './downloads';
+import { isTolerableTrailingFailure, initialDrainMs, DRAIN_INITIAL_DEFAULT_MS } from '../shared/replay-tolerance';
 import { unzipSync } from 'fflate';
 
 /** If bytes are a single-file ZIP, return that inner file. Otherwise null.
@@ -70,7 +71,7 @@ const TAB_LOAD_TIMEOUT_MS = 30_000;
 // After replay/complete, keep active session alive for trailing async downloads
 // (e.g. Xiaohongshu/Taobao back-end "submit task → poll → COS download" pattern).
 // Resets every time noteDownload fires so a chain of files all get archived.
-const DRAIN_INITIAL_MS = 20_000;
+// 初始窗口现在平台化（慢异步导出平台 180s）——见 shared/replay-tolerance.ts initialDrainMs。
 const DRAIN_AFTER_DOWNLOAD_MS = 3_000;
 
 let active: ActiveSession | null = null;
@@ -921,16 +922,19 @@ async function doRun(script: Script, startedAt: number): Promise<RunResult> {
   console.log('[webxport] doRun: tab complete, sending replay/start');
 
   return new Promise<RunResult>((resolve) => {
+    // 慢异步导出平台 drain 窗口放宽到 180s——整单超时也要跟着加同样的余量，
+    // 否则步骤耗时 + 长 drain 会被 5min 硬顶掐在 drain 半路。
+    const runTimeoutMs = RUN_TIMEOUT_MS + (initialDrainMs(script.targetUrl) - DRAIN_INITIAL_DEFAULT_MS);
     const timeout = setTimeout(() => {
-      console.log('[webxport] doRun: 5min timeout fired');
+      console.log('[webxport] doRun: run timeout fired');
       resolve({
         startedAt,
         endedAt: Date.now(),
         status: 'failed',
-        error: `运行超时（${Math.round(RUN_TIMEOUT_MS / 1000)}秒）`,
+        error: `运行超时（${Math.round(runTimeoutMs / 1000)}秒）`,
         downloadedFiles: active ? [...active.downloadedFiles] : [],
       });
-    }, RUN_TIMEOUT_MS);
+    }, runTimeoutMs);
 
     active = {
       scriptId: script.id,
@@ -992,13 +996,26 @@ export function handleContentMessage(msg: ContentToBackground): void {
   if (msg.type === 'replay/complete') {
     if (active.drainEndsAt === null) {
       console.log('[webxport] replay complete, draining for trailing downloads');
-      active.drainEndsAt = Date.now() + DRAIN_INITIAL_MS;
+      active.drainEndsAt = Date.now() + initialDrainMs(active.script.targetUrl);
       scheduleDrainCheck();
     }
     return;
   }
 
   if (msg.type === 'replay/step-failed') {
+    // 尾部「关弹窗」装饰性步骤超时 ≠ run 失败：导出多半已触发，文件还在服务端生成。
+    // 判死 + cancelDrain 会让 50-80s 后落地的真文件无 session 可归档（2026-07-16
+    // 淘宝星河栽点）。容错 = 当作 replay 正常收尾，照常进 drain 等 trailing download。
+    // 认定条件收得很窄（只认关弹窗 click 的「超时未找到元素」，且其后无真业务步骤），
+    // 见 shared/replay-tolerance.ts + test/replay-tolerance.test.ts 的防误杀单测。
+    if (isTolerableTrailingFailure(active.script.steps, msg.index, msg.error)) {
+      console.warn('[webxport] step', msg.index, '尾部关弹窗步骤失败——容错跳过，照常 drain:', msg.error);
+      if (active.drainEndsAt === null) {
+        active.drainEndsAt = Date.now() + initialDrainMs(active.script.targetUrl);
+        scheduleDrainCheck();
+      }
+      return;
+    }
     cancelDrain();
     finish({
       startedAt: active.startedAt,
