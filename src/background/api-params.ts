@@ -44,11 +44,129 @@ function collectBodyHits(chains: ApiChain[]): Hit[] {
     try {
       body = JSON.parse(c.submit.bodyText);
     } catch {
+      // 非 JSON → 尝试按 application/x-www-form-urlencoded 解析（淘宝星河 adstar
+      // taskstart：`_tb_token_=...&endTime=2026-07-08+23%3A59%3A59&ext=%7B...%7D`）。
+      // 以前这里直接 continue = form 体日期全瞎 → 0 参数 → 重放原样重发录制日期
+      // → adstar 服务端判重 bizErrorCode 3001（2026-07-16 栽点）。
+      collectFormBodyHits(c.submit.bodyText, i, hits);
       continue;
     }
     walkBodyForDates(body, '', i, hits);
   }
   return hits;
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// form-urlencoded body 检测 + 注入（淘宝星河 adstar 等）
+//
+// Hit.bodyPath 用 'form:<decodedKey>' 标记（区别于 JSON pointer）。注入不走
+// 「解析→改→重编码」——那会破坏原编码形态（+ vs %20、ext JSON 串）。改走
+// 字符串级替换：日期 token 只含 [0-9-]，urlencoded 前后字节不变，直接在目标
+// key 的 raw value 里替换,其余参数（_tb_token_ / ext / bizType）原样保留。
+// ─────────────────────────────────────────────────────────────────────
+
+const FORM_PATH_PREFIX = 'form:';
+
+function looksLikeFormBody(raw: string): boolean {
+  const t = raw.trim();
+  if (!t || t.startsWith('{') || t.startsWith('[') || t.startsWith('<')) return false;
+  return /^[^=&\s]+=/.test(t);
+}
+
+/** form 值解码：+ 先转空格再 decodeURIComponent。坏编码返回 null（跳过该对）。 */
+function formDecode(s: string): string | null {
+  try {
+    return decodeURIComponent(s.replace(/\+/g, '%20'));
+  } catch {
+    return null;
+  }
+}
+
+interface FormPair { rawKey: string; rawVal: string; hasEq: boolean }
+
+/** 拆 raw form 体成 [rawKey, rawVal] 对——**不解码**，供注入端做原样替换后重拼。 */
+function splitFormPairs(raw: string): FormPair[] {
+  return raw.split('&').map(seg => {
+    const eq = seg.indexOf('=');
+    return eq < 0
+      ? { rawKey: seg, rawVal: '', hasEq: false }
+      : { rawKey: seg.slice(0, eq), rawVal: seg.slice(eq + 1), hasEq: true };
+  });
+}
+
+function joinFormPairs(pairs: FormPair[]): string {
+  return pairs.map(p => (p.hasEq ? p.rawKey + '=' + p.rawVal : p.rawKey)).join('&');
+}
+
+function collectFormBodyHits(raw: string, chainIndex: number, hits: Hit[]): void {
+  if (!looksLikeFormBody(raw)) return;
+  for (const { rawKey, rawVal } of splitFormPairs(raw)) {
+    const key = formDecode(rawKey);
+    const val = formDecode(rawVal);
+    if (!key || !val) continue;
+    if (isSignatureParam(key)) continue;
+    // 整值日期字符串（含 YYYY-MM-DD HH:MM:SS）；数字 unix 秒/毫秒沿用 JSON 路的
+    // 字段名门控，防 userId / cursor 撞 10 位数字。
+    let type = matchWholeDateString(val);
+    if (!type && /^(\d{10}|\d{13})$/.test(val) && looksLikeDateField(key)) {
+      type = matchWholeDateNumber(Number(val));
+    }
+    if (!type) continue;
+    hits.push({
+      chainIndex,
+      role: canonicalRoleFromFieldName(key),
+      type,
+      sample: val,
+      bodyPath: FORM_PATH_PREFIX + key,
+    });
+  }
+}
+
+/** 在单个 raw form value 里做编码形态不变的日期替换。
+ *  date_with_time 只换前 10 位日期（formatForType 已保留时间后缀，且时间部分
+ *  在 raw 里是 %3A/+ 编码——不碰它就不会破坏形态）。找不到 token 返回 null。 */
+function substituteInRawFormValue(
+  rawVal: string,
+  oldFormatted: string,
+  newFormatted: string,
+  type: ApiParamType
+): string | null {
+  let oldTok = oldFormatted;
+  let newTok = newFormatted;
+  if (type === 'date_with_time') {
+    oldTok = oldFormatted.slice(0, 10);
+    newTok = newFormatted.slice(0, 10);
+  }
+  if (rawVal.includes(oldTok)) return rawVal.replace(oldTok, newTok);
+  // date_slash 等 token 含被编码字符（/ → %2F）的兜底
+  const encOld = encodeURIComponent(oldTok);
+  if (rawVal.includes(encOld)) return rawVal.replace(encOld, encodeURIComponent(newTok));
+  return null;
+}
+
+/** form 体注入：只改目标 key 的 raw value，其余字节原样。 */
+function applyFormBodyPatches(
+  bodyText: string,
+  ps: ApiParam[],
+  values: Record<string, string>
+): string {
+  const pairs = splitFormPairs(bodyText);
+  for (const p of ps) {
+    if (values[p.name] === undefined) continue;
+    const formKeys = p.paths
+      .filter(x => x.startsWith(FORM_PATH_PREFIX))
+      .map(x => x.slice(FORM_PATH_PREFIX.length));
+    if (formKeys.length === 0) continue;
+    const date = reparseDisplayDate(values[p.name]);
+    const formatted = formatForType(date, p.type, p.sample);
+    for (const pair of pairs) {
+      if (!pair.hasEq) continue;
+      if (!formKeys.includes(formDecode(pair.rawKey) ?? '')) continue;
+      const next = substituteInRawFormValue(pair.rawVal, p.sample, formatted, p.type);
+      if (next !== null) pair.rawVal = next;
+    }
+  }
+  return joinFormPairs(pairs);
 }
 
 function walkBodyForDates(obj: unknown, path: string, chainIndex: number, hits: Hit[]): void {
@@ -492,6 +610,11 @@ export function applyValuesToChains(
     try {
       body = JSON.parse(chain.submit.bodyText);
     } catch {
+      // 非 JSON = form-urlencoded 体（检测端同判）→ 字符串级替换，保原编码形态
+      const patched = applyFormBodyPatches(chain.submit.bodyText, ps, values);
+      if (patched !== chain.submit.bodyText) {
+        chain.submit = { ...chain.submit, bodyText: patched };
+      }
       continue;
     }
     for (const p of ps) {
@@ -503,7 +626,11 @@ export function applyValuesToChains(
       const inj: string | number = (p.type === 'date_unix_s' || p.type === 'date_unix_ms')
         ? Number(v)
         : v;
-      for (const ptr of p.paths) setByPointer(body, ptr, inj);
+      // form: 前缀是 form 体标记，不是 JSON pointer——body 是 JSON 时不该出现，防御跳过
+      for (const ptr of p.paths) {
+        if (ptr.startsWith(FORM_PATH_PREFIX)) continue;
+        setByPointer(body, ptr, inj);
+      }
     }
     chain.submit = { ...chain.submit, bodyText: JSON.stringify(body) };
   }

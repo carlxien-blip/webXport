@@ -6,7 +6,9 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { detectChain } from '../src/background/api-capture';
-import { detectParams } from '../src/background/api-params';
+import { detectParams, applyValuesToChains } from '../src/background/api-params';
+import { computeDateMode } from '../src/shared/date-mode';
+import type { Script } from '../src/shared/types';
 import { extractBusinessDateRange } from '../src/shared/filename-date';
 import { DEFAULT_RULES, validateRuleSet, getRules, setRemoteRules, type RuleSet } from '../src/shared/rules';
 import { hasRequestBoundSignHeaders, isXhsSignedUrl } from '../src/shared/signing';
@@ -198,6 +200,45 @@ describe('detectChain', () => {
     } finally {
       setRemoteRules(null);
     }
+  });
+  it('淘宝星河 adstar: form-urlencoded submit body 认出 begin/end 日期参数（2026-07-16 二诊:apiParams=0→3001 判重的根源）', () => {
+    // body 原文形态来自真实报错 payload 的 submit req body(startTime 段按同形态补全)
+    const FORM_BODY = '_tb_token_=7ebe78b733336&bizType=1239&startTime=2026-06-12+00%3A00%3A00&endTime=2026-07-08+23%3A59%3A59&ext=%7B%22bizType%22%3A%22selfOfficial_orderInfo_detail%22%2C%22headerKeys%22%3A%22theDate%2CorderId%2CflowType%22%7D';
+    const t0 = 6_300_000;
+    const chain: ApiChain = {
+      downloadId: 9,
+      downloadFilename: 'x.csv',
+      submit: req({
+        url: 'https://adstar.alimama.com/openapi/param2/1/gateway.unionpub/union.adstar.ufc.rpt.taskstart.json',
+        method: 'POST',
+        startedAt: t0,
+        bodyText: FORM_BODY,
+      }),
+      polls: [],
+      final: req({ url: 'https://union-file-center.oss-cn-zhangjiakou.aliyuncs.com/online_x?Expires=1&Signature=s', startedAt: t0 + 2000 }),
+      confidence: 'high',
+      reasons: [],
+    };
+    const params = detectParams([chain]);
+    expect(params.map(p => p.name)).toEqual(['begin_date', 'end_date']);
+    expect(params[0].type).toBe('date_with_time');
+    expect(params[0].sample).toBe('2026-06-12 00:00:00');
+    expect(params[1].sample).toBe('2026-07-08 23:59:59');
+
+    // 注入：只换日期,编码形态逐字节保持(+ 不变 %20、%3A 原样、_tb_token_/ext 原样)
+    const out = applyValuesToChains([chain], params, { begin_date: '2026-08-01', end_date: '2026-08-15' });
+    expect(out[0].submit!.bodyText).toBe(
+      '_tb_token_=7ebe78b733336&bizType=1239&startTime=2026-08-01+00%3A00%3A00&endTime=2026-08-15+23%3A59%3A59&ext=%7B%22bizType%22%3A%22selfOfficial_orderInfo_detail%22%2C%22headerKeys%22%3A%22theDate%2CorderId%2CflowType%22%7D'
+    );
+
+    // date-mode：修复前 0 参数 → fixed(死锁);修复后有参数 → 不再 fixed
+    const mkScript = (apiParams: unknown) => ({
+      id: 'x', name: 'x', targetUrl: 'https://adstar.alimama.com/portal/v2/pages/home/index.htm',
+      steps: [], archive: { folderName: 'x' }, schedule: { timeOfDay: '' },
+      createdAt: 0, updatedAt: 0, runs: [], apiChains: [chain], apiParams,
+    }) as unknown as Script;
+    expect(computeDateMode(mkScript(undefined))).toBe('fixed');
+    expect(computeDateMode(mkScript(params))).not.toBe('fixed');
   });
   it('淘宝星河 adstar: 命名空间收窄——别家 alimama 端点不被误认', () => {
     // one.alimama.com（万相台）已有自己的链路；确认 adstar 专用正则不越界
