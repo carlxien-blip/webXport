@@ -66,7 +66,7 @@ export interface RuleSet {
 }
 
 export const DEFAULT_RULES: RuleSet = {
-  version: '2026-06-08.1',
+  version: '2026-07-16.1',
   chainWindowMs: 600_000,
   yearMin: 2020,
   yearMax: 2030,
@@ -78,6 +78,10 @@ export const DEFAULT_RULES: RuleSet = {
       { p: '\\/task\\/(submit|start|create|commit|Submit|Start|Create|Commit)?$', f: '' },
       // 京准通(jzt.jd.com)效果报表：生成报表那步叫 downloadData，不含通用 submit 关键词。
       { p: '\\/downloadData(?:\\?|$)', f: '' },
+      // 淘宝星河(adstar.alimama.com)：mtop 网关方法名整段点分（/gateway.unionpub/
+      // union.adstar.ufc.rpt.taskstart.json），"start" 不在 / 后，通用规则罩不住。
+      // 按 union.adstar.ufc 命名空间收窄，不误伤别的平台。
+      { p: 'union\\.adstar\\.ufc\\.rpt\\.taskstart\\.json', f: '' },
     ],
     pollUrl: [
       { p: 'task[_-]?id=' },
@@ -85,6 +89,11 @@ export const DEFAULT_RULES: RuleSet = {
       { p: '\\/task\\/(detail|status|progress|result)' },
       { p: '\\/(status|progress|result)(\\/|$|\\?)' },
       { p: 'get[_-]?download[_-]?url' },
+      // 淘宝星河：filelink = 「任务就绪后换签名 OSS URL」端点（OSS 签名 TTL 仅 ~10s，
+      // 重放必须 live 现取）。故意**不收 process.list**（纯状态列表、不带 URL）——
+      // 已发布扩展的 in-tab poll 模板选择器兜底是「最后一个 poll」，若 process.list
+      // 也进 polls 且恰好排最后，重放会轮询一个永远不给 URL 的端点直到超时。
+      { p: 'union\\.adstar\\.ufc\\.rpt\\.filelink\\.json' },
     ],
     urlRetrievalUrl: [
       // 末段路径形如 getUrl / getFileUrl / getDownloadUrl / fetchUrl / queryUrl

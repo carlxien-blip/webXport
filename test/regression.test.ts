@@ -3,6 +3,8 @@
 // 加新规则前先 `npm test`；通过后再改。改坏哪条会立刻指出来。
 
 import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { detectChain } from '../src/background/api-capture';
 import { detectParams } from '../src/background/api-params';
 import { extractBusinessDateRange } from '../src/shared/filename-date';
@@ -127,6 +129,89 @@ describe('detectChain', () => {
     expect(chain!.confidence).toBe('high');
   });
 
+  it('淘宝星河 adstar style: taskstart submit + filelink poll + OSS 合成 final → high（2026-07-16 5连报根因）', () => {
+    // URL 全部来自真实报错 payload。生产形态：OSS final 的响应头 webRequest 抓不全 →
+    // final 从 chrome.downloads URL 合成；taskstart/process.list/filelink 都在 buffer
+    // 里但 2026-06-08.1 的正则全认不出 → 空壳 chain → 重放拿录制期 OSS URL（签名
+    // TTL ~10s）必 403 SERVER_FORBIDDEN。
+    const t0 = 6_000_000;
+    const submit = req({
+      url: 'https://adstar.alimama.com/openapi/param2/1/gateway.unionpub/union.adstar.ufc.rpt.taskstart.json',
+      method: 'POST',
+      startedAt: t0,
+      bodyText: '{"begin_date":"2026-07-10","end_date":"2026-07-15"}',
+    });
+    const processList = req({
+      url: 'https://adstar.alimama.com/openapi/param2/1/gateway.unionpub/union.adstar.ufc.rpt.process.list.json?t=1784185743558&_tb_token_=xxx',
+      startedAt: t0 + 2000,
+    });
+    const filelink = req({
+      url: 'https://adstar.alimama.com/openapi/param2/1/gateway.unionpub/union.adstar.ufc.rpt.filelink.json?t=1784185741777&_tb_token_=xxx',
+      startedAt: t0 + 4000,
+    });
+    // 页面双定时器轮询，process.list 可能排在最后——锁「它不进 polls」全靠 pollUrl 只认 filelink
+    const processListLast = req({
+      url: 'https://adstar.alimama.com/openapi/param2/1/gateway.unionpub/union.adstar.ufc.rpt.process.list.json?t=1784185878445&_tb_token_=xxx',
+      startedAt: t0 + 6000,
+    });
+    const dl = {
+      id: 1,
+      filename: '2026-07-10 00_00_00~2026-07-15 23_59_59-媒体(小红书)-维度(订单维度)-合作模式(种草自选)-订单明细数据看板.csv',
+      url: 'https://union-file-center.oss-cn-zhangjiakou.aliyuncs.com/online_78694be4c024c2838aebe481060f7ac6?Expires=1784185872&OSSAccessKeyId=LTAI4FmnP9ZhkUeeAQpo4VPC&Signature=xHFckEKfqOx9Usgk2goVNg3HAbY%3D',
+      at: t0 + 7000,
+    };
+    const chain = detectChain(dl, [submit, processList, filelink, processListLast]);
+    expect(chain).not.toBeNull();
+    expect(chain!.submit?.url).toContain('rpt.taskstart.json');
+    // final 从 chrome.downloads 合成（reqs 里没有 OSS 请求）
+    expect(chain!.final.url).toBe(dl.url);
+    expect(chain!.confidence).toBe('high');
+    // polls 只认 filelink：process.list 不带下载 URL，若它进 polls 且排最后，
+    // 已发布扩展的 in-tab poll 模板兜底（最后一个 poll）会轮询一个永不给 URL 的端点。
+    expect(chain!.polls.length).toBeGreaterThan(0);
+    expect(chain!.polls.every(p => p.url.includes('rpt.filelink.json'))).toBe(true);
+    expect(chain!.polls.some(p => p.url.includes('process.list'))).toBe(false);
+  });
+  it('远程规则 2026-07-16.1 fixture：过 validateRuleSet + 与 DEFAULT_RULES 零漂移（服务器发布的就是这份）', () => {
+    const raw = readFileSync(join(__dirname, 'fixtures', 'rules-2026-07-16.1.json'), 'utf-8');
+    const remote = JSON.parse(raw);
+    expect(validateRuleSet(remote)).toBe(true);
+    // 铁律二：引用不复制——fixture 若与代码里的 DEFAULT_RULES 漂移，这里立刻红
+    expect(remote).toEqual(JSON.parse(JSON.stringify(DEFAULT_RULES)));
+    // 用「远程规则」路径（setRemoteRules）复跑 adstar 缝链，证明热更即可生效
+    setRemoteRules(remote as RuleSet);
+    try {
+      const t0 = 6_200_000;
+      const submit = req({
+        url: 'https://adstar.alimama.com/openapi/param2/1/gateway.unionpub/union.adstar.ufc.rpt.taskstart.json',
+        method: 'POST',
+        startedAt: t0,
+      });
+      const filelink = req({
+        url: 'https://adstar.alimama.com/openapi/param2/1/gateway.unionpub/union.adstar.ufc.rpt.filelink.json?t=1&_tb_token_=x',
+        startedAt: t0 + 2000,
+      });
+      const dl = { id: 3, filename: 'x.csv', url: 'https://union-file-center.oss-cn-zhangjiakou.aliyuncs.com/online_x?Expires=1&Signature=s', at: t0 + 3000 };
+      const chain = detectChain(dl, [submit, filelink]);
+      expect(chain!.submit?.url).toContain('rpt.taskstart.json');
+      expect(chain!.confidence).toBe('high');
+    } finally {
+      setRemoteRules(null);
+    }
+  });
+  it('淘宝星河 adstar: 命名空间收窄——别家 alimama 端点不被误认', () => {
+    // one.alimama.com（万相台）已有自己的链路；确认 adstar 专用正则不越界
+    const t0 = 6_100_000;
+    const other = req({
+      url: 'https://one.alimama.com/report/query/taskstart.json',
+      method: 'POST',
+      startedAt: t0,
+    });
+    const dl = { id: 2, filename: 'x.csv', url: 'https://a.oss-cn.aliyuncs.com/x?Expires=1&Signature=s', at: t0 + 2000 };
+    const chain = detectChain(dl, [other]);
+    // 没有 union.adstar.ufc 前缀 → 不该被 adstar 专用 submit 规则捞走
+    expect(chain!.reasons.join(' ')).not.toContain('union.adstar');
+  });
   it('京准通 jzt: detectParams 从 downloadData 体认出 startTime/endTime 日期参数', () => {
     const t0 = 5_000_000;
     const submit = req({

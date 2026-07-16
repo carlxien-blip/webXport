@@ -1,0 +1,252 @@
+{
+  "version": "2026-07-16.1",
+  "chainWindowMs": 600000,
+  "yearMin": 2020,
+  "yearMax": 2030,
+  "patterns": {
+    "submitUrl": [
+      {
+        "p": "\\/(submit|start|create|export|generate|trigger|commit|enqueue)(?:[A-Z]|[^A-Za-z]|$)",
+        "f": ""
+      },
+      {
+        "p": "\\/(Submit|Start|Create|Export|Generate|Trigger|Commit|Enqueue)(?:[A-Z]|[^A-Za-z]|$)",
+        "f": ""
+      },
+      {
+        "p": "\\/task\\/(submit|start|create|commit|Submit|Start|Create|Commit)?$",
+        "f": ""
+      },
+      {
+        "p": "\\/downloadData(?:\\?|$)",
+        "f": ""
+      },
+      {
+        "p": "union\\.adstar\\.ufc\\.rpt\\.taskstart\\.json",
+        "f": ""
+      }
+    ],
+    "pollUrl": [
+      {
+        "p": "task[_-]?id="
+      },
+      {
+        "p": "(download|report|export|job|file)[_-]?id="
+      },
+      {
+        "p": "\\/task\\/(detail|status|progress|result)"
+      },
+      {
+        "p": "\\/(status|progress|result)(\\/|$|\\?)"
+      },
+      {
+        "p": "get[_-]?download[_-]?url"
+      },
+      {
+        "p": "union\\.adstar\\.ufc\\.rpt\\.filelink\\.json"
+      }
+    ],
+    "urlRetrievalUrl": [
+      {
+        "p": "\\/(get|fetch|query)[_-]?(url|fileUrl|downloadUrl|file[_-]?url|download[_-]?url|link)(?:\\?|$)"
+      },
+      {
+        "p": "\\/(task|job|exports?|reports?|downloads?|files?)\\/(list|query|search|poll|status)(?:\\?|$|\\/)"
+      },
+      {
+        "p": "\\/reportInfo\\/list(?:\\?|$)"
+      }
+    ],
+    "finalUrlHints": [
+      {
+        "p": "\\.(xlsx?|csv|pdf|zip|docx?)(\\?|$)"
+      },
+      {
+        "p": "download[_-]?file"
+      },
+      {
+        "p": "export[_-]?(file|data|report)"
+      },
+      {
+        "p": "generate[_-]?report"
+      }
+    ],
+    "binaryContentTypes": [
+      {
+        "p": "application\\/octet-stream"
+      },
+      {
+        "p": "application\\/vnd\\.openxmlformats"
+      },
+      {
+        "p": "application\\/vnd\\.ms-excel"
+      },
+      {
+        "p": "application\\/zip"
+      },
+      {
+        "p": "application\\/x-zip"
+      },
+      {
+        "p": "application\\/pdf"
+      },
+      {
+        "p": "text\\/csv"
+      }
+    ],
+    "noiseDomains": [
+      {
+        "p": "^tracker\\."
+      },
+      {
+        "p": "^apm[-.]?fe\\."
+      },
+      {
+        "p": "^apm\\."
+      },
+      {
+        "p": "^mon\\."
+      },
+      {
+        "p": "^mcs\\."
+      },
+      {
+        "p": "tracker$"
+      },
+      {
+        "p": "telemetry"
+      },
+      {
+        "p": "sentry"
+      },
+      {
+        "p": "^lf3-config\\."
+      },
+      {
+        "p": "-config\\.bytetcc\\."
+      },
+      {
+        "p": "^spider-tracker\\."
+      }
+    ],
+    "noisePaths": [
+      {
+        "p": "^\\/track(\\/|$)"
+      },
+      {
+        "p": "^\\/collect(\\/|$)"
+      },
+      {
+        "p": "^\\/event(\\/|$)"
+      },
+      {
+        "p": "^\\/pixel(\\/|$)"
+      },
+      {
+        "p": "^\\/beacon(\\/|$)"
+      },
+      {
+        "p": "^\\/monitor_browser(\\/|$)"
+      }
+    ],
+    "noiseUrls": [
+      {
+        "p": "mcs\\.zijieapi\\.com\\/list"
+      },
+      {
+        "p": "mon\\.zijieapi\\.com\\/monitor_browser"
+      },
+      {
+        "p": "lf3-config\\.bytetcc\\.com"
+      },
+      {
+        "p": "apm-fe\\.xiaohongshu\\.com"
+      },
+      {
+        "p": "apm\\.xiaohongshu\\.com"
+      },
+      {
+        "p": "spider-tracker\\.xiaohongshu\\.com"
+      }
+    ],
+    "preferredPollPaths": [
+      {
+        "p": "url\\b|query|getdownload|fetchurl|geturl"
+      }
+    ]
+  },
+  "taskIdKeys": [
+    "task_id",
+    "taskId",
+    "taskID",
+    "taskCode",
+    "download_id",
+    "downloadId",
+    "downloadID",
+    "job_id",
+    "jobId",
+    "jobID",
+    "report_id",
+    "reportId",
+    "reportID",
+    "export_id",
+    "exportId",
+    "exportID",
+    "request_id",
+    "requestId",
+    "id"
+  ],
+  "taskIdUrlParamKeys": [
+    "task_id",
+    "taskId",
+    "taskID",
+    "download_id",
+    "downloadId",
+    "downloadID",
+    "job_id",
+    "jobId",
+    "jobID",
+    "report_id",
+    "reportId",
+    "reportID",
+    "export_id",
+    "exportId",
+    "exportID",
+    "id"
+  ],
+  "downloadableUrlKeys": [
+    "url",
+    "download_url",
+    "downloadUrl",
+    "file_url",
+    "fileUrl",
+    "data_url",
+    "dataUrl",
+    "href",
+    "ossUrl",
+    "oss_url",
+    "reportUrl",
+    "report_url"
+  ],
+  "signatureUrlParams": [
+    "x-amz-credential",
+    "x-amz-date",
+    "x-amz-signature",
+    "x-amz-signedheaders",
+    "x-amz-expires",
+    "x-amz-algorithm",
+    "x-amz-security-token",
+    "signature",
+    "expires",
+    "ossaccesskeyid",
+    "security-token",
+    "q-sign-time",
+    "q-key-time",
+    "q-signature",
+    "q-sign-algorithm",
+    "q-ak",
+    "q-header-list",
+    "q-url-param-list"
+  ],
+  "defaultParamType": "date"
+}
