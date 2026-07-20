@@ -2,6 +2,7 @@ import { listScripts, patchScript } from './storage';
 import { runScript, getRunState } from './runner';
 import { scheduleScript, unscheduleScript } from './scheduler';
 import { isMcpAllowed } from './license';
+import { URLS } from '../shared/api-base';
 import { getRecentLogs } from './log-buffer';
 import { getProfile } from './profile';
 import { getOrCreateDeviceId } from './device-id';
@@ -270,7 +271,7 @@ async function onRpcMessage(ws: WebSocket, data: string): Promise<void> {
 
 async function dispatch(method: string, params: Record<string, unknown>): Promise<unknown> {
   if (!(await isMcpAllowed())) {
-    throw new Error('webXport MCP 接入需要付费 license（或在试用期内）。打开 popup 粘贴 license 续费，或访问 ¥30/月 套餐升级');
+    throw new Error(`webXport MCP 需要有效 license（试用期内或已买断）。打开扩展 popup 查看状态，或到 ${URLS.purchase} ¥49.9 终身买断`);
   }
   const result = await dispatchInner(method, params);
   // 标 firstCallAt 放在 dispatch 成功之后——失败 RPC 不算"AI 真用过"（unknown method、

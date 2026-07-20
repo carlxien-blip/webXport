@@ -99,7 +99,7 @@ Record an action once in your logged-in browser. Replay on schedule to download 
 • 不可逆动作（删除 / 支付 / 退款 / 注销等关键字）自动拦截
 • Manifest V3，开源可审
 
-价格：14 天 MCP 试用，¥30 / 月 或 ¥288 / 年（基础录制 + 定时下载永久免费）。
+价格：装上先用 7 天（登录即开全功能试用），¥49.9 一次买断终身（早鸟前 200 人）。7 天无理由退款。
 
 适合谁用：
 • 每天要在多个平台后台手动下载报表的运营 / 数据分析师
@@ -123,7 +123,7 @@ Design principles:
 • Destructive keywords (delete / pay / refund) are auto-blocked
 • Manifest V3, open source
 
-Pricing: 14-day MCP trial. ¥30/mo or ¥288/yr (recording + scheduled download free forever).
+Pricing: 7-day full-featured trial on login, then ¥49.9 one-time lifetime purchase (early-bird, first 200 users). 7-day no-questions refund.
 ```
 
 ---
