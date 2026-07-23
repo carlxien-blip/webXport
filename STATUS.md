@@ -2,9 +2,9 @@
 
 > 本文件 = Carl 确认过的当前状况 + 待办。规则:Buddy 每次干完活、经 Carl sign-off 后回写这里;读项目进度先读这里 + git log。
 
-## 🤝 worker 交接(2026-07-23,C+B 加固实现 worker · 已实现+测+build,🔴 暂存待核验,未 swap 生产)
+## 🤝 worker 交接(2026-07-23,C+B 加固实现+发版 worker · ✅ 0.3.49 已发布生产)
 
-**Carl 拍板发版带 (C) 时区锚定 + (B) 万相台 findPage 按日期选行两项加固。已在 branch `fix/tz-aware-date-and-alimama-findpage-rowpick` 实现完、测全绿、build 干净、发版物料暂存。🔴 按分段协议:停在这里,等协调者独立核验 diff + 测试后再做生产 swap。**
+**Carl 拍板发版带 (C) 时区锚定 + (B) 万相台 findPage 按日期选行两项加固。协调者独立核验通过(tsc 0 / vitest 231-231 / no-op diff / zip sha256 / B 门控)→ GO → 0.3.49 已上生产、外网验证全绿、`08c3a07` 已合进 main。**
 
 **(C) 日期滚动锚定平台时区(默认 Asia/Shanghai),不再看 OS 本地时区**
 - `src/shared/rules.ts`:RuleSet 加**可选** `platformTimeZone`(默认 `Asia/Shanghai`);validateRuleSet 宽松(老远程规则没这字段 → 回退默认,向后兼容);fixture `test/fixtures/rules-2026-07-16.1.json` 同步加该字段(零漂移测试要求 fixture==DEFAULT_RULES)。
@@ -17,11 +17,12 @@
 
 **验收**:`tsc -b --noEmit` 0 error;`npx vitest run` **231/231**(219 基线 + 新增 12:date-tz×6 / findpage-rowpick×6);`npm run build` 干净(76 modules,dist 产出正常)。TZ 关键断言实测过:①「瞬间 2026-07-22T02:00Z(北京 07-22 白天 / 美西还 07-21)→ yesterday 解析成 `2026-07-21`(北京昨天),不是美西的 `2026-07-20`」②「不变式:resolveExpression('today') 恒等于 Intl Asia/Shanghai 今天 → 北京机器上即 no-op」③ unix 型注入值 = 北京午夜。(B) 断言:findPage 两行(旧 07-10 / 新 07-20)→ 按日期挑到新行 URL、无匹配返 null、反例证明"抓第一条"会拿旧行、taskId 路径 findUrlForTask 不受影响。
 
-**🔴 发版物料(暂存,未 swap 生产)**:
-- 扩展 `manifest.json` bump **0.3.48 → 0.3.49**。**mcp-server 零改动 → 不 bump/不 publish npm**(0.3.5 不变,没碰 mcp-server/)。
-- zip **待从干净 worktree @ commit 隔离构建**(避免带 stash@{0} 的 csrfId 实验)。
-- 生产 swap 需改的服务器文件(**先别改**,列给协调者):① `/var/www/webxport-site/public/webxport-0.3.49.zip`(scp 上传);② `webxport-site/public/extension-version.json`(latest→0.3.49 + changelog,改前备份 `.bak-0348`)+ deploy 让 popup 提示新版;③ pm2 restart webxport-site 让 Next 认新静态。**服务器 `/api/rules` 不用动**(platformTimeZone 是 bundled 可选字段,老远程规则缺它→扩展默认 Asia/Shanghai;下次发规则再带上)。
-- ⚠️ 未 push、未发版、未碰生产 39.105.33.77 / license DB / mcp-server。等协调者 go。
+**✅ 发版已完成(2026-07-23,协调者 GO 后执行)**:
+- 扩展 **0.3.49 已上生产**。构建 = 干净 git worktree @ `08c3a07`(避开 stash@{0} 的 csrfId 实验),内层 manifest 0.3.49,zip 146156 bytes,**sha256 `c26b313f7382c4522502e7b0b22f650dbdefd679f60c9b6a6e23d42e589925e1`**。
+- **外网验证全绿**:`https://webxport.cn/webxport-0.3.49.zip` 经 301 → `webxport.kaerai.club` 下载 **HTTP 200**,content-length 146156,**外网 sha256 与本地构建逐字节一致**;`https://webxport.cn/extension-version.json` latest=**0.3.49**、downloadUrl=…webxport-0.3.49.zip、changelog[0]=0.3.49/2026-07-23。
+- **服务器只动两样**:① 上传 `/var/www/webxport-site/public/webxport-0.3.49.zip`;② patch `extension-version.json`(latest/downloadUrl/changelog,**改前备份 `extension-version.json.bak-0348`**);pm2 restart webxport-site(标准动作,让 Next 认新静态)。**`/api/rules` 未动**(platformTimeZone 是 bundled 可选字段,老远程规则缺它→扩展默认 Asia/Shanghai;下次发规则再带上)。**mcp-server 零改动 → 没 publish npm(0.3.5 不变)。license DB / 别的静态资源未碰。**
+- **`08c3a07` 已 fast-forward 合进 main**(`git merge-base --is-ancestor 08c3a07 main` = YES)。branch `fix/tz-aware-date-and-alimama-findpage-rowpick` 保留。main 领先 origin 未 push(仓库无远程推送指令,留给 Carl)。
+- 用户更新 = 手动(popup 顶部更新横幅 → 下载 zip → chrome://extensions 重装);无商店自动更新。**(C) 是 runtime 修复,存量脚本不用重录就受益(前提 apiParams 非空);apiParams=[] 的老脚本仍需按 (A) 重录。**
 
 ---
 
@@ -167,7 +168,7 @@
 
 ## 当前状况
 
-线上扩展 **0.3.48**(2026-07-16 发,构建 commit `714bbb0`),mcp-server 0.3.5。用户更新=手动(popup 横幅 → 下载 zip → 重装),无商店自动更新。规则通道 stable = 2026-07-16.1(adstar 缝链)。
+线上扩展 **0.3.49**(2026-07-23 发,构建 commit `08c3a07`:C 时区锚定 + B 万相台 findPage 选行),mcp-server 0.3.5。用户更新=手动(popup 横幅 → 下载 zip → 重装),无商店自动更新。规则通道 stable = 2026-07-16.1(adstar 缝链;platformTimeZone 未进远程 rules,扩展默认 Asia/Shanghai)。
 
 ## 待办 / 下一步
 
