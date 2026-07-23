@@ -3,6 +3,7 @@
   "chainWindowMs": 600000,
   "yearMin": 2020,
   "yearMax": 2030,
+  "platformTimeZone": "Asia/Shanghai",
   "patterns": {
     "submitUrl": [
       {

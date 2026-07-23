@@ -283,6 +283,25 @@ function inTabReplay(
       debug.push('multi-step branch');
       if (!chain.submit) return { error: 'multi-step chain missing submit', debug };
 
+      // (B) 万相台 findPage 兜底用：注入后 submit body 里的报表日期(第一个 start/begin 的
+      // YYYY-MM-DD)。仅当 taskId 认不出 + poll 是 alimama findPage 列表时用它按日期挑新行，
+      // 避免抓下载列表里的旧任务行。Carl 实测的 per-taskId 链走不到这，reportDateForRow 无害。
+      let reportDateForRow: string | null = null;
+      if (chain.submit.bodyText) {
+        try {
+          const b = JSON.parse(chain.submit.bodyText) as Record<string, unknown>;
+          for (const [k, v] of Object.entries(b)) {
+            if (/^(start|begin)/i.test(k) && !/compare/i.test(k) && typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)) {
+              reportDateForRow = v; break;
+            }
+          }
+        } catch { /* 非 JSON body */ }
+        if (!reportDateForRow) {
+          const m = chain.submit.bodyText.match(/\d{4}-\d{2}-\d{2}/);
+          reportDateForRow = m ? m[0] : null;
+        }
+      }
+
       // ⚠️ URL 提取逻辑：字面复制自 ./url-extractor。**改一边必须同时改另一边**——
       // 这边是运行时（in-tab，无法 import），那边是单测（vitest 里跑）。
       // test/no-cross-context-imports.test.ts 守 inTabReplay 不再引入外部 import。
@@ -371,6 +390,36 @@ function inTabReplay(
           return { found: false, url: null };
         }
         return searchSubtree(obj);
+      }
+
+      // ⚠️ 字面复制自 ./url-extractor 的 pickListRowUrlByDate。改一边必须同时改另一边。
+      // (B) findPage LIST 兜底：taskId 认不出时，按报表日期从列表里挑那条【新行】的下载 URL，
+      // 别抓第一条(往往旧任务)。只碰 name/file/title 字段的日期(不看生成时间)。挑不到→null 继续轮询。
+      function pickListRowUrlByDate(obj: unknown, targetDate: string): string | null {
+        function findRowArray(o: unknown): Array<Record<string, unknown>> | null {
+          if (Array.isArray(o)) {
+            const objs = o.filter((x): x is Record<string, unknown> => !!x && typeof x === 'object');
+            if (objs.length > 0) return objs;
+          }
+          if (o && typeof o === 'object') {
+            for (const v of Object.values(o as Record<string, unknown>)) {
+              const r = findRowArray(v);
+              if (r) return r;
+            }
+          }
+          return null;
+        }
+        const rows = findRowArray(obj);
+        if (!rows) return null;
+        for (const row of rows) {
+          const mentionsDate = Object.entries(row).some(
+            ([k, v]) => /name|file|title/i.test(k) && typeof v === 'string' && v.includes(targetDate),
+          );
+          if (!mentionsDate) continue;
+          const u = findDownloadableUrl(row);
+          if (u) return u;
+        }
+        return null;
       }
 
       // 1. submit
@@ -758,6 +807,15 @@ function inTabReplay(
         }
         debug.push('poll URL: ' + pollUrl.slice(0, 100));
 
+        // (B) 这个 poll 是不是阿里妈妈万相台的 findPage 下载列表？是的话，taskId 认不出时
+        // 走「按报表日期挑新行」兜底，而不是抓列表第一条旧任务。host+path 双闸，别的平台零影响。
+        const isAlimamaFindPage = (() => {
+          try {
+            const u = new URL(pollUrl);
+            return /(?:^|\.)alimama\.com$/i.test(u.host) && /findpage|report\/async/i.test(u.pathname);
+          } catch { return false; }
+        })();
+
         // POST poll（拼多多 task/getUrl 模式）：用提交时 body 当模板，把里面的 jobId
         // 字段替换成 submit 返回的新 jobId。recorded body 是
         // `{"jobId":839461591}`，replay 时要写成 `{"jobId":<NEW_JOBID>}`。
@@ -999,6 +1057,11 @@ function inTabReplay(
               // Per-task response: any URL is ours
               url = findDownloadableUrl(pollData);
             }
+          } else if (isAlimamaFindPage && reportDateForRow && isListyResponse(pollData)) {
+            // (B) taskId 认不出 + 万相台 findPage 列表 → 按报表日期挑新行，别抓第一条旧任务。
+            // 挑不到(该日期任务还没生成)→ url 仍 null → 继续轮询，绝不退回抓旧行。
+            url = pickListRowUrlByDate(pollData, reportDateForRow);
+            if (url) debug.push('(B) findPage: picked row by report date ' + reportDateForRow);
           } else {
             url = findDownloadableUrl(pollData);
           }

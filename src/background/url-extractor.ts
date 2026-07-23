@@ -191,6 +191,44 @@ export function pickTaskIdByDate(obj: unknown, targetDate: string, taskIdKeys: s
   return null;
 }
 
+/** findPage LIST 形态(阿里妈妈万相台等)按【报表日期】选行取下载 URL 的兜底。
+ *
+ *  背景:万相台异步导出有两种录制形态——① submit→按新 taskId poll getDownloadUrl→OSS
+ *  (Carl 实测的这条,走 taskId 精确匹配,不需要本函数);② submit→下载列表 findPage
+ *  (多行历史任务)→挑一行下。形态②里 taskId 若认不出,旧逻辑会抓列表第一条(往往是
+ *  旧任务)→ 下到旧文件。本函数按 name/file/title 字段里的报表日期挑那条【新行】,取它的
+ *  下载 URL;挑不到(该日期任务还没生成)→ null,调用方继续轮询、绝不抓旧行。
+ *
+ *  只碰文件名/标题类字段的日期——不看 createTime/gmtCreate(生成时间≠数据日期,06-03 的
+ *  报表可能 06-04 才生成,拿生成时间匹配会张冠李戴,和 pickTaskIdByDate 同纪律)。
+ *  ⚠️ 字面复制进 src/background/api-replay.ts 的 inTabReplay。改一边必须同步另一边。 */
+export function pickListRowUrlByDate(obj: unknown, targetDate: string, opts: ExtractOpts): string | null {
+  function findRowArray(o: unknown): Record<string, unknown>[] | null {
+    if (Array.isArray(o)) {
+      const objs = o.filter((x): x is Record<string, unknown> => !!x && typeof x === 'object');
+      if (objs.length > 0) return objs;
+    }
+    if (o && typeof o === 'object') {
+      for (const v of Object.values(o as Record<string, unknown>)) {
+        const r = findRowArray(v);
+        if (r) return r;
+      }
+    }
+    return null;
+  }
+  const rows = findRowArray(obj);
+  if (!rows) return null;
+  for (const row of rows) {
+    const mentionsDate = Object.entries(row).some(
+      ([k, v]) => /name|file|title/i.test(k) && typeof v === 'string' && v.includes(targetDate),
+    );
+    if (!mentionsDate) continue;
+    const u = extractDownloadableUrl(row, opts);
+    if (u) return u;
+  }
+  return null;
+}
+
 export function findTaskIdByShape(rawResponseText: string, recordedId: string): string | null {
   if (!recordedId) return null;
   // 负向边界：只认正好 recordedId.length 位的完整数字，别把更长数字的子串切出来当 taskId。

@@ -25,6 +25,11 @@ export interface RuleSet {
   /** Year sanity for date detection. */
   yearMin: number;
   yearMax: number;
+  /** 日期滚动锚定的平台时区(IANA,如 'Asia/Shanghai')。resolveExpression/formatForType
+   *  用它把"昨天/近N天"算成【平台】的民用日期,而非用户 OS 本地时区——OS 设在别的时区
+   *  (如美国)时,不带这个锚会算错一整天。默认 Asia/Shanghai(当前 CN 平台全是北京时间)。
+   *  远程规则可下发覆盖(海外平台如 Shopee 可换);缺省/老版远程规则没这字段 → 回退默认。 */
+  platformTimeZone?: string;
 
   // ── URL 模式（regex） ────────────────────────────────────────
   patterns: {
@@ -70,6 +75,7 @@ export const DEFAULT_RULES: RuleSet = {
   chainWindowMs: 600_000,
   yearMin: 2020,
   yearMax: 2030,
+  platformTimeZone: 'Asia/Shanghai',
 
   patterns: {
     submitUrl: [
@@ -289,6 +295,8 @@ export function validateRuleSet(obj: unknown): obj is RuleSet {
   if (typeof o.version !== 'string') return false;
   if (typeof o.chainWindowMs !== 'number' || o.chainWindowMs < 1000) return false;
   if (typeof o.yearMin !== 'number' || typeof o.yearMax !== 'number') return false;
+  // platformTimeZone 可选(老版远程规则没有 → 回退 bundled 默认 Asia/Shanghai);若带了必须是字符串。
+  if (o.platformTimeZone !== undefined && typeof o.platformTimeZone !== 'string') return false;
   if (!o.patterns || typeof o.patterns !== 'object') return false;
   const p = o.patterns as Record<string, unknown>;
   const patternGroups = [

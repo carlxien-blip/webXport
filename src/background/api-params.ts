@@ -370,7 +370,8 @@ function findDateSubstrings(s: string): SubMatch[] {
 
 function groupIntoParams(hits: Hit[]): ApiParam[] {
   if (hits.length === 0) return [];
-  const today = startOfDay(new Date());
+  const tz = platformTz();
+  const today = civilDateInTz(new Date(), tz); // 平台时区的今天,不看 OS 本地
 
   const buckets = new Map<string, Hit[]>();
   for (const h of hits) {
@@ -394,7 +395,7 @@ function groupIntoParams(hits: Hit[]): ApiParam[] {
       chainIndex,
       paths,
       urlPatches: urlPatches.length > 0 ? urlPatches : undefined,
-      default: relativeDefaultFrom(sample, type, today),
+      default: relativeDefaultFrom(sample, type, today, tz),
       sample,
     });
   }
@@ -450,8 +451,57 @@ function mostCommon<T>(items: T[]): T {
   return best;
 }
 
-function relativeDefaultFrom(sample: string, type: ApiParamType, today: Date): string {
-  const sampled = parseSample(sample, type);
+// ─────────────────────────────────────────────────────────────────────
+// 平台时区锚定(2026-07-23):日期滚动必须锚到【平台所在时区】(默认 Asia/Shanghai),
+// 绝不能看用户 OS 本地时区——否则 OS 设在美国的用户算出的"昨天"会比北京的昨天差
+// 一整天(跨日窗口),抓到错误日期。见 STATUS 2026-07-22 诊断 (C)。
+// 所有"今天/昨天/Nd_ago"解析 + 日期格式化都过这里;用 Intl 显式 timeZone,与运行机器 OS 无关。
+// 对本就在北京时区的用户 = no-op(civilDateInTz 与旧 startOfDay 输出一致)。
+// ─────────────────────────────────────────────────────────────────────
+
+interface CivilParts { y: number; m: number; d: number } // m: 1-12
+
+function platformTz(): string {
+  try { return getRules().raw.platformTimeZone || 'Asia/Shanghai'; } catch { return 'Asia/Shanghai'; }
+}
+
+/** 某瞬间在 tz 下的民用年月日。Intl 显式 timeZone → 与 OS 时区无关。 */
+function civilPartsInTz(instant: Date, tz: string): CivilParts {
+  // en-CA → "YYYY-MM-DD"
+  const s = new Intl.DateTimeFormat('en-CA', {
+    timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
+  }).format(instant);
+  return { y: +s.slice(0, 4), m: +s.slice(5, 7), d: +s.slice(8, 10) };
+}
+
+/** 平台民用日期 → 以【本地午夜】Date 返回(local getter 读回即平台年月日)。
+ *  这样下游 formatForType 的 date 串格式化(用 getFullYear/getMonth/getDate)天然拿到平台日期,
+ *  无需改任何字符串格式化分支;对北京 OS 用户与旧 startOfDay 逐字节一致。 */
+function civilDateInTz(instant: Date, tz: string): Date {
+  const c = civilPartsInTz(instant, tz);
+  return new Date(c.y, c.m - 1, c.d);
+}
+
+/** tz 下某瞬间相对 UTC 的偏移(ms)。Asia/Shanghai → +8h;DST 平台取该瞬间实际偏移。 */
+function tzOffsetMs(utcMs: number, tz: string): number {
+  const p: Record<string, string> = {};
+  for (const part of new Intl.DateTimeFormat('en-US', {
+    timeZone: tz, hourCycle: 'h23',
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
+  }).formatToParts(new Date(utcMs))) p[part.type] = part.value;
+  const asUTC = Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second);
+  return asUTC - utcMs;
+}
+
+/** 民用日期 c 在 tz 下 00:00:00 的 epoch ms(unix 型日期用)。 */
+function zonedMidnightMs(c: CivilParts, tz: string): number {
+  const guess = Date.UTC(c.y, c.m - 1, c.d);
+  return guess - tzOffsetMs(guess, tz);
+}
+
+function relativeDefaultFrom(sample: string, type: ApiParamType, today: Date, tz: string): string {
+  const sampled = parseSample(sample, type, tz);
   if (!sampled) return 'yesterday';
   const days = Math.round((today.getTime() - sampled.getTime()) / 86_400_000);
   if (days === 0) return 'today';
@@ -460,7 +510,9 @@ function relativeDefaultFrom(sample: string, type: ApiParamType, today: Date): s
   return 'today';
 }
 
-function parseSample(s: string, type: ApiParamType): Date | null {
+/** sample → 它所代表日期的【本地午夜 Date】(与 today 同在本地帧,天数差才准)。
+ *  文本型直接取日期部分;unix 型按平台 tz 解读那个瞬间落在哪个民用日。 */
+function parseSample(s: string, type: ApiParamType, tz: string): Date | null {
   if (type === 'date' && /^\d{4}-\d{2}-\d{2}$/.test(s)) {
     return new Date(s + 'T00:00:00');
   }
@@ -471,10 +523,10 @@ function parseSample(s: string, type: ApiParamType): Date | null {
     return new Date(`${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}T00:00:00`);
   }
   if (type === 'date_unix_ms' && /^\d{13}$/.test(s)) {
-    return new Date(parseInt(s, 10));
+    return civilDateInTz(new Date(parseInt(s, 10)), tz);
   }
   if (type === 'date_unix_s' && /^\d{10}$/.test(s)) {
-    return new Date(parseInt(s, 10) * 1000);
+    return civilDateInTz(new Date(parseInt(s, 10) * 1000), tz);
   }
   if (type === 'date_with_time' && /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}$/.test(s)) {
     return new Date(s.slice(0, 10) + 'T00:00:00');
@@ -501,21 +553,24 @@ export function resolveValues(
   return out;
 }
 
-export function resolveExpression(expr: string): Date {
-  const now = new Date();
-  if (expr === 'today') return startOfDay(now);
-  if (expr === 'yesterday') return addDays(startOfDay(now), -1);
+export function resolveExpression(expr: string, tz: string = platformTz()): Date {
+  // "今天"锚定平台时区(默认 Asia/Shanghai),不看 OS 本地时区。返回的 Date 是平台民用
+  // 日期的【本地午夜】——其 local getter 读回即平台年月日,formatForType 的 date 串分支无需改。
+  const today = civilDateInTz(new Date(), tz);
+  if (expr === 'today') return today;
+  if (expr === 'yesterday') return addDays(today, -1);
   const ago = expr.match(/^(\d+)d_ago$/);
-  if (ago) return addDays(startOfDay(now), -parseInt(ago[1], 10));
+  if (ago) return addDays(today, -parseInt(ago[1], 10));
   if (/^\d{4}-\d{2}-\d{2}$/.test(expr)) return new Date(expr + 'T00:00:00');
   if (/^\d{4}\/\d{2}\/\d{2}$/.test(expr)) return new Date(expr.replace(/\//g, '-') + 'T00:00:00');
   if (/^\d{8}$/.test(expr)) {
     return new Date(`${expr.slice(0, 4)}-${expr.slice(4, 6)}-${expr.slice(6, 8)}T00:00:00`);
   }
-  return addDays(startOfDay(now), -1);
+  return addDays(today, -1);
 }
 
-function formatForType(d: Date, type: ApiParamType, sample?: string): string {
+function formatForType(d: Date, type: ApiParamType, sample?: string, tz: string = platformTz()): string {
+  // d 携带的是【平台民用日期】(以本地午夜编码);date 串分支用 local getter 读回即平台年月日。
   const yyyy = d.getFullYear();
   const mm = String(d.getMonth() + 1).padStart(2, '0');
   const dd = String(d.getDate()).padStart(2, '0');
@@ -524,31 +579,25 @@ function formatForType(d: Date, type: ApiParamType, sample?: string): string {
     case 'date_slash': return `${yyyy}/${mm}/${dd}`;
     case 'date_yyyymmdd': return `${yyyy}${mm}${dd}`;
     case 'date_unix_ms': {
-      // Preserve the time-of-day from the recorded sample: begin_time was probably
-      // 00:00:00 of its day, end_time was 23:59:59 — same script, different patches,
-      // different time offsets. Without preserving, both would become midnight.
+      // 目标日的【平台时区午夜】为基(不是 OS 本地午夜);保留 sample 的当日时刻偏移:
+      // begin_time 多为 00:00:00、end_time 为 23:59:59 —— 同脚本不同 patch 各带各的偏移。
+      const c: CivilParts = { y: d.getFullYear(), m: d.getMonth() + 1, d: d.getDate() };
       let timeOfDayMs = 0;
       if (sample && /^\d{13}$/.test(sample)) {
         const sMs = parseInt(sample, 10);
-        const sDate = new Date(sMs);
-        const sMidnight = new Date(sDate.getFullYear(), sDate.getMonth(), sDate.getDate()).getTime();
-        timeOfDayMs = sMs - sMidnight;
+        timeOfDayMs = sMs - zonedMidnightMs(civilPartsInTz(new Date(sMs), tz), tz);
       }
-      const targetMidnight = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-      return String(targetMidnight + timeOfDayMs);
+      return String(zonedMidnightMs(c, tz) + timeOfDayMs);
     }
     case 'date_unix_s': {
-      // Same time-of-day preservation as ms variant, but in seconds. Shopee
-      // begin uses 00:00:00 of day, end uses 23:59:59 — keep that offset on substitute.
+      // 同 ms,秒级。Shopee begin=00:00:00、end=23:59:59——替换时保留该偏移,午夜锚平台时区。
+      const c: CivilParts = { y: d.getFullYear(), m: d.getMonth() + 1, d: d.getDate() };
       let timeOfDayS = 0;
       if (sample && /^\d{10}$/.test(sample)) {
         const sSec = parseInt(sample, 10);
-        const sDate = new Date(sSec * 1000);
-        const sMidnight = Math.floor(new Date(sDate.getFullYear(), sDate.getMonth(), sDate.getDate()).getTime() / 1000);
-        timeOfDayS = sSec - sMidnight;
+        timeOfDayS = sSec - Math.floor(zonedMidnightMs(civilPartsInTz(new Date(sSec * 1000), tz), tz) / 1000);
       }
-      const targetMidnight = Math.floor(new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() / 1000);
-      return String(targetMidnight + timeOfDayS);
+      return String(Math.floor(zonedMidnightMs(c, tz) / 1000) + timeOfDayS);
     }
     case 'date_with_time': {
       // Preserve the time-of-day suffix from the sample: begin is recorded as
@@ -562,10 +611,6 @@ function formatForType(d: Date, type: ApiParamType, sample?: string): string {
       return newDate + ' 00:00:00';
     }
   }
-}
-
-function startOfDay(d: Date): Date {
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate());
 }
 
 function addDays(d: Date, n: number): Date {
