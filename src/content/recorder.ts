@@ -16,9 +16,12 @@ let lastClickAt = 0;
  *  捕获被点处所属的表容器为 read-table 步骤,然后自动退出。见 STATUS DOM 读取路线 MVP。 */
 let markMode = false;
 
-/** 从被点元素往上找一个「像数据表」的容器:优先语义/ARIA(table/role=grid),
- *  否则往上找第一个含 ≥2 行(tr/role=row)的祖先。找不到返回 null。 */
+/** 从被点元素往上找一个「像数据表」的容器:antd 固定列表格优先解析到 `.ant-table` 外层
+ *  wrapper(而非最近的空壳内层 `table.ant-table-fixed`);否则语义/ARIA(table/role=grid);
+ *  再否则往上找第一个含 ≥2 行(tr/role=row)的祖先。找不到返回 null。 */
 function findEnclosingTable(el: Element): Element | null {
+  const antd = el.closest('.ant-table');
+  if (antd) return antd;
   const semantic = el.closest('table, [role="grid"], [role="treegrid"]');
   if (semantic) return semantic;
   let cur: Element | null = el;

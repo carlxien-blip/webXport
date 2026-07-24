@@ -1,7 +1,7 @@
 import { findElement, extractText } from '../shared/selector';
 import { checkSafety } from '../shared/safety';
 import { frameMatches } from '../shared/frame';
-import { extractTable, dedupeAppend, findNextPageControl, summarizeContainer, firstDataRowHtml, debugNextPageCandidates } from '../shared/table-extract';
+import { extractTable, dedupeAppend, findNextPageControl, summarizeContainer, firstDataRowHtml, debugNextPageCandidates, describeTableSearch } from '../shared/table-extract';
 import type { ContentToBackground } from '../shared/messages';
 import type { Script, Step, ClickStep, InputStep, WaitStep, ReadTableStep } from '../shared/types';
 
@@ -125,7 +125,7 @@ async function runReadTable(step: ReadTableStep, index: number): Promise<void> {
   if (rows.length === 0) {
     // 结构诊断进错误消息 → replay/step-failed → 背景 log-buffer → get_recent_logs 可捞,
     // 下次失败不用 Carl 手抓 DOM 就能看真实结构。
-    throw new Error('标记的表格里没读到任何数据行（选择器命中但没解析出行）| ' + summarizeContainer(root));
+    throw new Error('标记的表格里没读到任何数据行（选择器命中但没解析出行）| ' + summarizeContainer(root) + ' | ' + describeTableSearch(root));
   }
   // 诊断随成功结果一并回传:第一条数据行 outerHTML + 「下一页」候选,让协调者验证清洗/翻页。
   send({

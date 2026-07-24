@@ -105,8 +105,8 @@ function standaloneHeaders(root: Element): string[] {
   return [];
 }
 
-/** 从一个表容器(<table> / role=grid / div-grid)抽出结构化表格。锚语义/ARIA 结构优先,div class 兜底。 */
-export function extractTable(root: Element): TableData {
+/** 从【单个】容器抽表:锚语义/ARIA 结构优先,div class 兜底。不爬升。 */
+function extractFromContainer(root: Element): TableData {
   const allRows = collectRows(root);
   let headers: string[] = [];
   const dataRows: Element[] = [];
@@ -120,6 +120,51 @@ export function extractTable(root: Element): TableData {
   if (headers.length === 0) headers = standaloneHeaders(root); // 行内没标表头(如原生 thead 分离)
   const rows = dataRows.map(rowCells).filter(cells => cells.length > 0);
   return { headers, rows };
+}
+
+/** 往上找「表 wrapper」:antd 固定列表格把数据行放在【兄弟 table】里,标记命中的可能是
+ *  空壳 `table.ant-table-fixed`(colgroup+thead、tbody 空)。优先最近的 `.ant-table` 外层;
+ *  非 antd 则往上 ≤3 层找「内部有多个 table/grid/行」的容器。找不到 → null。 */
+function findTableWrapper(el: Element): Element | null {
+  let p: Element | null = el.parentElement;
+  while (p) {
+    if (/(^|\s)ant-table(\s|$)/.test(p.getAttribute('class') ?? '')) return p;
+    p = p.parentElement;
+  }
+  p = el.parentElement;
+  for (let i = 0; i < 3 && p; i++) {
+    if (p.querySelectorAll('table, [role="grid"]').length > 1) return p;
+    p = p.parentElement;
+  }
+  return null;
+}
+
+/** 一张表的「好用度」评分:数据行数为主、列宽为辅——固定列子表行数够但列少,靠列宽让位给全列表。 */
+function tableScore(t: TableData): number {
+  const width = t.rows.length > 0 ? Math.max(...t.rows.map(r => r.length)) : 0;
+  return t.rows.length * 1000 + width;
+}
+
+/** 从一个表容器抽结构化表格。标记命中空壳/固定列子表时自动爬升到 wrapper、挑数据行最多+列最全的那个。
+ *  表头:所选表自身没有(antd body 表 thead 可能 hidden)→ 从 wrapper 内任意 thead/columnheader 补。 */
+export function extractTable(root: Element): TableData {
+  const direct = extractFromContainer(root);
+  if (direct.rows.length > 0) return direct;
+
+  // 0 行 → 可能标到 antd 空壳/固定列子表:爬升到 wrapper,在其内挑最优子表。
+  const wrapper = findTableWrapper(root);
+  if (!wrapper) return direct;
+  const candidates: Element[] = [wrapper, ...Array.from(wrapper.querySelectorAll('table, [role="grid"]'))];
+  let best = direct;
+  for (const c of candidates) {
+    if (c === root) continue;
+    const t = extractFromContainer(c);
+    if (tableScore(t) > tableScore(best)) best = t;
+  }
+  if (best.rows.length > 0 && best.headers.length === 0) {
+    best = { headers: standaloneHeaders(wrapper), rows: best.rows };
+  }
+  return best;
 }
 
 /** 读 0 行时给的结构诊断串(embed 进错误消息 → 走 replay/step-failed → 背景 log-buffer → get_recent_logs)。
@@ -198,6 +243,17 @@ export function firstDataRowHtml(root: Element, maxLen = 1600): string {
     if (!isHeaderRow(row)) return (row.outerHTML || '').slice(0, maxLen);
   }
   return '(无数据行)';
+}
+
+/** 诊断:0 行时报「爬升到哪个 wrapper、找到几个候选表、各多少行、最大多少行」,帮继续定位。 */
+export function describeTableSearch(root: Element): string {
+  const wrapper = findTableWrapper(root);
+  const scope = wrapper ?? root;
+  const tables = Array.from(scope.querySelectorAll('table, [role="grid"]'));
+  const per = tables.map(t => `${t.tagName.toLowerCase()}.${(t.getAttribute('class') ?? '').replace(/\s+/g, '.').slice(0, 24)}(${extractFromContainer(t).rows.length}行)`);
+  const maxRows = tables.reduce((m, t) => Math.max(m, extractFromContainer(t).rows.length), 0);
+  const wrapCls = wrapper ? (wrapper.getAttribute('class') ?? '').slice(0, 40) : '(未找到 wrapper)';
+  return `爬升到=${wrapCls} | ${tables.length}候选表[${per.join(', ')}] | 最大${maxRows}行`;
 }
 
 function isDisabled(el: Element): boolean {

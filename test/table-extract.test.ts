@@ -94,6 +94,52 @@ describe('extractTable — div-grid(sycm 商品排行形态:无 <table>/role,行
   });
 });
 
+describe('extractTable — antd 固定列表格(标到空壳表也兜得住)', () => {
+  // Live 栽点根因:sycm 商品排行是 antd <Table>,渲染多个 <table>;标记可能命中空壳
+  // table.ant-table-fixed(colgroup+thead,tbody 空),真数据在兄弟 .ant-table-body 下那个。
+  const antd = frag(`
+    <div class="ant-table ant-table-scroll-position-left">
+      <div class="ant-table-content">
+        <div class="ant-table-scroll">
+          <table class="ant-table-fixed">
+            <colgroup><col><col></colgroup>
+            <thead class="ant-table-thead"><tr><th>商品</th><th>支付金额</th></tr></thead>
+            <tbody class="ant-table-tbody"></tbody>
+          </table>
+        </div>
+        <div class="ant-table-body">
+          <table>
+            <thead class="ant-table-thead"><tr><th>商品</th><th>支付金额</th></tr></thead>
+            <tbody class="ant-table-tbody">
+              <tr><td>裙子ID:1</td><td>518.46-21.28%</td></tr>
+              <tr><td>鞋ID:2</td><td>88+0.00%</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>`);
+
+  it('标到空壳 table.ant-table-fixed(tbody 空)→ 爬升到 .ant-table 挑到有数据的兄弟表', () => {
+    const shell = antd.querySelector('table.ant-table-fixed')!;
+    // 直接读空壳 = 0 行,但 extractTable 会爬升到 wrapper 挑有数据的兄弟表
+    const t = extractTable(shell);
+    expect(t.headers).toEqual(['商品', '支付金额']);
+    expect(t.rows).toEqual([['裙子ID:1', '518.46-21.28%'], ['鞋ID:2', '88+0.00%']]);
+  });
+
+  it('标到 .ant-table wrapper 本身也正确读到数据行', () => {
+    const t = extractTable(antd);
+    expect(t.rows).toEqual([['裙子ID:1', '518.46-21.28%'], ['鞋ID:2', '88+0.00%']]);
+  });
+
+  it('🔴 不回归:普通单表 rows>0 时不触发爬升(直接读)', () => {
+    const plain = frag(`
+      <table><thead><tr><th>A</th><th>B</th></tr></thead>
+      <tbody><tr><td>x</td><td>1</td></tr></tbody></table>`);
+    expect(extractTable(plain).rows).toEqual([['x', '1']]);
+  });
+});
+
 describe('截断值原样保留(MVP 已知局限:不去 tooltip 捞完整值)', () => {
   const table = frag(`
     <table>
