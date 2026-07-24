@@ -10,8 +10,11 @@ export type ContentToBackground =
   | {
       type: 'replay/table-data';
       index: number;
-      headers: string[];
-      rows: string[][];
+      /** 🆕 默认路径:抓区域渲染文本(innerText)+ 引导头,整段给 agent 自己解析,存 .txt。 */
+      text?: string;
+      /** 可选结构化模式(非默认):逐行解析后的表头/行,存 CSV。二者择一。 */
+      headers?: string[];
+      rows?: string[][];
       label?: string;
       /** 诊断(get_recent_logs 可捞):第一条数据行 outerHTML(截断)+ 「下一页」候选,
        *  让协调者看清 sycm 真实嵌套、验证清洗对不对、翻页为何没触发。 */

@@ -2,6 +2,22 @@
 
 > 本文件 = Carl 确认过的当前状况 + 待办。规则:Buddy 每次干完活、经 Carl sign-off 后回写这里;读项目进度先读这里 + git log。
 
+## 🤝 worker 交接(2026-07-24,🔀 架构掉头:DOM 读取改「抓渲染文本 → 交 AI agent 解析」· 已实现+测+build,🔴 暂存待核验,未 bump)
+
+**Carl 拍板 + 实验已证的架构掉头**:DOM 读取从「插件精解析成 CSV」改成「插件抓标记区域的渲染文本(`innerText`)+ 引导头 → 返给调用的 AI agent(Codex/ClaudeCode/WorkBuddy)自己解析」。**为什么更稳**:`innerText`=可见渲染文本、不依赖 DOM 行结构 → **一举绕开 antd 空壳表/多表骨架那个打了 5 轮的地鼠**(空壳 innerText 空、真数据行 innerText 在)。实验证据:Carl 贴的 sycm 商品排行 innerText,AI 完美读出全部商品+指标(名/ID、值/环比全分好、噪音全滤)→ 解析交用户 agent 即可,插件不硬解析。
+
+- **默认路径改为渲染文本**(`table-extract.ts` 新增纯函数 + `replayer.ts:runReadTable` 重写):`pickRichestTextContainer`(标记区若空壳/稀疏→爬到含数据文本的富容器,启发式=ID:数字 最多的祖先 / 到 `.ant-table` wrapper 停)→ `regionInnerText`(优先 `el.innerText`、退回 textContent)→ `assembleRegionOutput`(引导头 + 各页文本,多页插 `--- 第N页 ---`)。翻页保留(点下一页抓每页文本拼接),换日期仍二期。
+- **引导头**(`buildGuideHeader`,Carl 点名的关键环——让 agent「做好心理准备分析」):`【<标题>】表格原始文本(半结构化渲染文本)。请解析为结构化数据:识别表头、逐行商品(商品名+ID)、各指标的数值与环比(如 645.26 / -2.03%,"-"=无对比),忽略"流销词趋/趋势详情关注/运营策略/智能诊断建议/创建测图任务"等操作按钮噪音。`
+- **输出 = 存 `.txt`**(`runner.ts:saveReadTableResult`,data:text/plain URL → chrome.downloads 归档),复用现有「返回文件路径」机制 → **无需改 mcp-server**;agent 拿路径读文件、见引导头即进解析模式。
+- **CSV 降级**:默认不再产 CSV;`extractTable`/`cleanTable`/`rowsToCsv`/`dedupeAppend`(逐行结构化+名-ID/值-环比拆列)**保留作可选「结构化CSV」模式**(runner 里 `msg.text===undefined` 分支),不接默认、不删——未来 downstream 想要 CSV 可启用。
+- **验收**:`tsc -b --noEmit` **0 error**;`npx vitest run` **268/268**(新增:引导头拼接/文本完整保留(真实 fixture)/多页分隔/pickRichestTextContainer 空壳爬升+不误爬 ×6;结构化路径原有测全留);`npm run build` 干净。**全 fixture(含 Carl 真实 innerText 节选),零真实站点/主账号请求。**
+- **🔴 待办(不做,留 Carl 拍)**:mcp-server `run_script` 工具**描述**可加一句「read-table 类脚本返回原始表格文本文件,需 agent 自行解析」——但要 bump+publish mcp-server,本轮没动 mcp-server。
+- **产物预览**:`.txt` = 引导头(见上)+ `\n\n` + 区域 innerText(名/ID/值/环比/按钮噪音全原样,交 agent 分辨)。多页则 `--- 第1页 ---`/`--- 第2页 ---` 分隔。
+
+**(以下为掉头前的结构化解析实现记录,函数保留作可选模式,留档)** ↓↓↓
+
+---
+
 ## 🤝 worker 交接(2026-07-23,DOM 读取表格 MVP · stage-1 已实现+测+build,🔴 暂存待核验,未 bump/未发版)
 
 **Carl 拍板建 DOM 读取最小 MVP(读当前渲染表→CSV,风控优先、绕开 sign)。已在 branch `feat/dom-read-table-mvp` 实现完、测全绿、build 干净、未 bump。🔴 分段协议:停在此,等协调者核验 diff+测试后再谈发版(Carl 拍)。** MVP **含经典页码翻页**(截图确认商品排行=经典页码非虚拟滚,顺手做了)。

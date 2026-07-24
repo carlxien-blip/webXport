@@ -1,7 +1,7 @@
 import { findElement, extractText } from '../shared/selector';
 import { checkSafety } from '../shared/safety';
 import { frameMatches } from '../shared/frame';
-import { extractTable, dedupeAppend, findNextPageControl, summarizeContainer, firstDataRowHtml, debugNextPageCandidates, describeTableSearch } from '../shared/table-extract';
+import { pickRichestTextContainer, assembleRegionOutput, findNextPageControl, summarizeContainer, firstDataRowHtml, debugNextPageCandidates, describeTableSearch } from '../shared/table-extract';
 import type { ContentToBackground } from '../shared/messages';
 import type { Script, Step, ClickStep, InputStep, WaitStep, ReadTableStep } from '../shared/types';
 
@@ -79,8 +79,9 @@ async function runStep(step: Step, index: number): Promise<void> {
  *  background 存 CSV。全程只读已渲染 DOM,零额外网络请求(风控最友好、无 sign)。 */
 const READ_TABLE_RENDER_TIMEOUT_MS = 10_000;
 
-/** 轮询标记容器直到它至少有 1 行数据(重 React 页首屏晚渲染)或超时。返回读到的第一版表。 */
-async function waitForRenderedRows(selector: import('../shared/types').SelectorBundle, timeoutMs: number): Promise<Element | null> {
+/** 轮询直到标记区域(爬到富文本容器后)出现实质渲染文本(含 ID:数字 或够长)或超时。
+ *  重 React 页(sycm)首屏晚渲染,1 秒就读会读到空。 */
+async function waitForRenderedText(selector: import('../shared/types').SelectorBundle, timeoutMs: number): Promise<Element | null> {
   const start = Date.now();
   let last: Element | null = null;
   while (Date.now() - start < timeoutMs) {
@@ -88,25 +89,32 @@ async function waitForRenderedRows(selector: import('../shared/types').SelectorB
     const el = findElement(selector);
     if (el) {
       last = el;
-      if (extractTable(el).rows.length > 0) return el;
+      const txt = pickRichestTextContainer(el).textContent ?? '';
+      if (/ID[:：]\s*\d/.test(txt) || txt.trim().length > 80) return el;
     }
     await sleep(200);
   }
   return last;
 }
 
+/** 区域可见渲染文本:优先 innerText(只含可见文本 → 天然跳过 antd 空壳表);退回 textContent。 */
+function regionInnerText(el: Element): string {
+  const t = (el as HTMLElement).innerText;
+  return t && t.trim().length > 0 ? t : (el.textContent ?? '');
+}
+
+/** 🆕 默认路径(2026-07-24 架构掉头):抓标记区域渲染文本 + 引导头 → 存 .txt 交调用的 AI agent
+ *  自己解析(插件不硬解析)。innerText 不依赖 DOM 行结构 → 绕开 antd 空壳/多表骨架那个坑。 */
 async function runReadTable(step: ReadTableStep, index: number): Promise<void> {
-  // 先等容器出现,再等它渲染出行——sycm 这类重 React 页 1 秒就读会读到空表(2026-07-24 栽点)。
   await waitForElement(step.selector, STEP_TIMEOUT_MS);
-  const root = await waitForRenderedRows(step.selector, READ_TABLE_RENDER_TIMEOUT_MS);
-  if (!root) throw new Error('标记的表格容器没找到（选择器没命中,或页面结构变了）');
+  const found = await waitForRenderedText(step.selector, READ_TABLE_RENDER_TIMEOUT_MS);
+  if (!found) throw new Error('标记的表格容器没找到（选择器没命中,或页面结构变了）');
+  const marked = findElement(step.selector) ?? found;
 
-  const first = extractTable(root);
-  let rows = first.rows;
-  const headers = first.headers;
+  const region0 = pickRichestTextContainer(marked); // 空壳/稀疏则爬到含数据文本的富容器
+  const pageTexts: string[] = [regionInnerText(region0)];
 
-  // 经典页码翻页:点「下一页」(可见且未禁用)→ 等重渲染 → 再读 → 去重累加。
-  // 停止条件:找不到/禁用「下一页」、页数到上限、或某页没带来新行。
+  // 经典页码翻页:点「下一页」→ 等重渲染 → 抓该页文本;文本与已有页相同(没翻动)→ 停。
   const maxPages = step.maxPages ?? 1;
   for (let p = 1; p < maxPages; p++) {
     if (abortRequested) break;
@@ -114,27 +122,27 @@ async function runReadTable(step: ReadTableStep, index: number): Promise<void> {
     if (!next || !isInteractable(next)) break;
     clickElement(next);
     await waitForMutationQuiet(3000);
-    await waitForRenderedRows(step.selector, 5000); // 等下一页行稳定再读
+    await waitForRenderedText(step.selector, 5000);
     await sleep(actionGapMs());
-    const rootAgain = findElement(step.selector) ?? root;
-    const before = rows.length;
-    rows = dedupeAppend(rows, extractTable(rootAgain).rows);
-    if (rows.length === before) break; // 没有新行 → 到底了
+    const region = pickRichestTextContainer(findElement(step.selector) ?? marked);
+    const t = regionInnerText(region);
+    if (pageTexts.includes(t)) break; // 没翻动/到底 → 停
+    pageTexts.push(t);
   }
 
-  if (rows.length === 0) {
-    // 结构诊断进错误消息 → replay/step-failed → 背景 log-buffer → get_recent_logs 可捞,
-    // 下次失败不用 Carl 手抓 DOM 就能看真实结构。
-    throw new Error('标记的表格里没读到任何数据行（选择器命中但没解析出行）| ' + summarizeContainer(root) + ' | ' + describeTableSearch(root));
+  if (pageTexts.every(t => t.trim().length === 0)) {
+    // 结构诊断进错误 → replay/step-failed → 背景 log-buffer → get_recent_logs 可捞。
+    throw new Error('标记的表格里没读到任何渲染文本 | ' + summarizeContainer(marked) + ' | ' + describeTableSearch(marked));
   }
-  // 诊断随成功结果一并回传:第一条数据行 outerHTML + 「下一页」候选,让协调者验证清洗/翻页。
+  const title = step.label || document.title || '数据表';
+  const text = assembleRegionOutput(title, pageTexts);
+  // 诊断随成功结果回传:第一数据行 outerHTML + 「下一页」候选,帮协调者核对结构/翻页。
   send({
     type: 'replay/table-data',
     index,
-    headers,
-    rows,
+    text,
     label: step.label,
-    firstRowHtml: firstDataRowHtml(root),
+    firstRowHtml: firstDataRowHtml(region0),
     nextPageCandidates: debugNextPageCandidates(document),
   });
 }

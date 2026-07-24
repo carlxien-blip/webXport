@@ -984,22 +984,33 @@ async function dispatchReplay(tabId: number, script: Script, fromIndex: number):
 /** DOM 读取步骤回传的结构化表 → CSV → chrome.downloads(归档进 webxport/<folder>/,
  *  downloads.ts 的 onDeterminingFilename 接管前缀)。UTF-8 + BOM 让 Excel 正确识别中文。
  *  MVP 用 data: URL(商品排行这类小表足够;超大表二期改 Blob)。 */
-function saveTableCsv(msg: { headers: string[]; rows: string[][]; label?: string; firstRowHtml?: string; nextPageCandidates?: string[] }): void {
+function saveReadTableResult(msg: { text?: string; headers?: string[]; rows?: string[][]; label?: string; firstRowHtml?: string; nextPageCandidates?: string[] }): void {
   if (!active) return;
-  // 结构诊断进背景日志(content console 捞不到,这里 log 让 get_recent_logs 能看到真实嵌套)。
+  // 结构诊断进背景日志(content console 捞不到,这里 log 让 get_recent_logs 能看到真实结构)。
   if (msg.firstRowHtml) console.log('[webxport][read-table] 第一数据行 outerHTML:', msg.firstRowHtml);
   if (msg.nextPageCandidates?.length) console.log('[webxport][read-table] 下一页候选:', msg.nextPageCandidates.join(' ‖ '));
   else console.log('[webxport][read-table] 下一页候选: (无——翻页可能因此没触发)');
-  // 清洗:名-ID 拆列 / 数值-环比拆列 / 空列丢 / 非数据行滤(检测到形态才拆,不打坏通用性)。
-  const cleaned = cleanTable({ headers: msg.headers, rows: msg.rows });
-  console.log('[webxport][read-table] 清洗:', msg.rows.length, '行→', cleaned.rows.length, '行,', (msg.headers.length || (msg.rows[0]?.length ?? 0)), '列→', cleaned.headers.length, '列');
-  const csv = rowsToCsv(cleaned);
-  const url = 'data:text/csv;charset=utf-8,' + encodeURIComponent('﻿' + csv);
+
   const d = new Date();
   const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
   const base = (msg.label || active.script.name || '数据表').replace(/[\\/:*?"<>|]/g, '_').slice(0, 60);
+
+  // 🆕 默认路径:抓到的区域渲染文本(已含引导头)→ 存 .txt,交调用的 AI agent 自己解析。
+  if (msg.text !== undefined) {
+    const url = 'data:text/plain;charset=utf-8,' + encodeURIComponent('﻿' + msg.text);
+    const filename = `${base}_${stamp}.txt`;
+    console.log('[webxport] read-table → 渲染文本', msg.text.length, 'chars →', filename);
+    chrome.downloads.download({ url, filename, conflictAction: 'uniquify' })
+      .then((id) => { console.log('[webxport] read-table txt queued id=', id); active?.downloadedFiles.push(filename); })
+      .catch((e) => console.warn('[webxport] read-table txt save failed:', (e as Error).message));
+    return;
+  }
+
+  // 可选结构化模式(非默认):逐行清洗 → CSV。名-ID/数值-环比拆列 / 空列丢 / 非数据行滤。
+  const cleaned = cleanTable({ headers: msg.headers ?? [], rows: msg.rows ?? [] });
+  const url = 'data:text/csv;charset=utf-8,' + encodeURIComponent('﻿' + rowsToCsv(cleaned));
   const filename = `${base}_${stamp}.csv`;
-  console.log('[webxport] read-table:', msg.rows.length, 'rows,', msg.headers.length, 'cols → CSV', filename);
+  console.log('[webxport] read-table → CSV', cleaned.rows.length, 'rows', cleaned.headers.length, 'cols →', filename);
   chrome.downloads.download({ url, filename, conflictAction: 'uniquify' })
     .then((id) => { console.log('[webxport] read-table CSV queued id=', id); active?.downloadedFiles.push(filename); })
     .catch((e) => console.warn('[webxport] read-table CSV save failed:', (e as Error).message));
@@ -1012,7 +1023,7 @@ export function handleContentMessage(msg: ContentToBackground): void {
   if (active.mode === 'api') return;
 
   if (msg.type === 'replay/table-data') {
-    saveTableCsv(msg);
+    saveReadTableResult(msg);
     return;
   }
 

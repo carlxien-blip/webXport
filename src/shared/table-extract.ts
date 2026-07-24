@@ -291,6 +291,47 @@ function csvEscape(field: string): string {
 }
 
 // ─────────────────────────────────────────────────────────────────────
+// 🆕 默认路径(2026-07-24 架构掉头):抓标记区域的【渲染文本 innerText】+ 引导头 →
+// 返给调用的 AI agent 自己解析,插件不硬解析。innerText=可见渲染文本,不依赖 DOM 行结构 →
+// 天然绕开 antd 空壳表/多表骨架那个反复栽的坑(空壳 innerText 为空、真数据行 innerText 在)。
+// 下面 extractTable / cleanTable 等【结构化解析】保留作可选"结构化CSV"模式,不接默认路径。
+// ─────────────────────────────────────────────────────────────────────
+
+/** 挑「渲染文本最富」的容器:标记元素若已含足够数据行文本(≥2 个 ID:数字)就用它;
+ *  否则(空壳/稀疏)往上爬(≤6 层,到 .ant-table wrapper 停),选含 ID:数字 最多的祖先。
+ *  参考实验启发式「选 .ant-table 中 ID 数最多的」。非 ID 站点无更富祖先 → 原样返标记元素(不误爬)。 */
+export function pickRichestTextContainer(marked: Element): Element {
+  const idCount = (el: Element) => (el.textContent ?? '').match(/ID[:：]\s*\d/g)?.length ?? 0;
+  if (idCount(marked) >= 2) return marked;
+  let best = marked, bestCount = idCount(marked);
+  let p: Element | null = marked.parentElement;
+  for (let i = 0; i < 6 && p; i++) {
+    const c = idCount(p);
+    if (c > bestCount) { best = p; bestCount = c; }
+    if (/(^|\s)ant-table(\s|$)/.test(p.getAttribute('class') ?? '')) {
+      if (idCount(p) > bestCount) best = p;
+      break; // 到 antd wrapper 就停,别爬出整页
+    }
+    p = p.parentElement;
+  }
+  return best;
+}
+
+/** 引导头:喂给调用的 agent,让它"做好心理准备"把下面的半结构化渲染文本解析成结构化数据。 */
+export function buildGuideHeader(title: string): string {
+  return `【${title}】表格原始文本(半结构化渲染文本)。请解析为结构化数据:识别表头、逐行商品(商品名+ID)、各指标的数值与环比(如 645.26 / -2.03%,"-"=无对比),忽略"流销词趋/趋势详情关注/运营策略/智能诊断建议/创建测图任务"等操作按钮噪音。`;
+}
+
+/** 组装最终产物:引导头 + 各页渲染文本(多页时页间插 `--- 第N页 ---` 分隔)。 */
+export function assembleRegionOutput(title: string, pageTexts: string[]): string {
+  const head = buildGuideHeader(title);
+  const pages = pageTexts.filter(t => t != null);
+  if (pages.length <= 1) return head + '\n\n' + (pages[0] ?? '');
+  const body = pages.map((t, i) => `--- 第${i + 1}页 ---\n${t}`).join('\n\n');
+  return head + '\n\n' + body;
+}
+
+// ─────────────────────────────────────────────────────────────────────
 // 数据清洗(2026-07-24,拿 sycm 商品排行真实 CSV 当证据修毛边)。
 // 原则:检测到该形态才拆,别无脑改所有站(保通用性)。全纯函数、fixture 可测。
 //   ① 名-ID 粘一格 → 拆「商品名 / 商品ID」两列(仅当该列多数含 ID:数字)。

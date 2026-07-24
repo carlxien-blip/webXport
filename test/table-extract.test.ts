@@ -6,6 +6,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   extractTable, rowsToCsv, dedupeAppend, findNextPageControl, cellText, cleanTable,
+  pickRichestTextContainer, buildGuideHeader, assembleRegionOutput,
 } from '../src/shared/table-extract';
 
 function frag(html: string): Element {
@@ -91,6 +92,67 @@ describe('extractTable — div-grid(sycm 商品排行形态:无 <table>/role,行
         <span class="arrow-icon">↓</span>
       </div>`);
     expect(extractTable(g).rows).toEqual([['x', 'y']]);
+  });
+});
+
+describe('🆕 默认路径:区域渲染文本 + 引导头(交 AI agent 解析,插件不硬解析)', () => {
+  // Carl 主店 07-23 真实 innerText 节选(节选 1 行,结构同构 16 行)。
+  const realText = [
+    '商品 支付金额 支付件数 支付转化率 商品访客数 商品加购件数 操作',
+    '香菜牛肉脆笋拌牛肉卤牛肉下酒菜微辣五香味网红追剧休闲解馋零食',
+    'ID:1057623142007  较昨日同时段 流 销 词 趋',
+    '645.26 -2.03% | 12 -7.69% | 2.57% -18.77% | 389 +23.10% | 34 -44.26%',
+    '趋势详情关注 运营策略 智能诊断建议 去稳定增长 抢竞品流量 尖货促转推广 创建测图任务',
+  ].join('\n');
+
+  it('引导头拼在最前,喂给 agent 进解析模式', () => {
+    const out = assembleRegionOutput('商品排行', [realText]);
+    expect(out.startsWith(buildGuideHeader('商品排行'))).toBe(true);
+    expect(out).toContain('请解析为结构化数据');
+    expect(out).toContain('"-"=无对比');
+    expect(out).toContain('【商品排行】');
+  });
+
+  it('区域文本完整保留(商品名/ID/数值/环比全在,不丢不改)', () => {
+    const out = assembleRegionOutput('商品排行', [realText]);
+    expect(out).toContain('ID:1057623142007');
+    expect(out).toContain('645.26 -2.03%');
+    expect(out).toContain('2.57% -18.77%');   // 转化率是百分比值 + 环比,原样留给 agent
+    expect(out).toContain('香菜牛肉脆笋拌牛肉卤牛肉下酒菜');
+  });
+
+  it('多页:页间插 --- 第N页 --- 分隔', () => {
+    const out = assembleRegionOutput('t', ['第一页文本', '第二页文本']);
+    expect(out).toContain('--- 第1页 ---');
+    expect(out).toContain('--- 第2页 ---');
+    expect(out).toContain('第一页文本');
+    expect(out).toContain('第二页文本');
+  });
+
+  it('单页不加页分隔', () => {
+    expect(assembleRegionOutput('t', ['only'])).not.toContain('--- 第');
+  });
+});
+
+describe('pickRichestTextContainer — 空壳/稀疏时爬到含数据文本的富容器', () => {
+  it('标到 antd 空壳表(无 ID 文本)→ 爬到 .ant-table wrapper(含数据行文本)', () => {
+    const antd = frag(`
+      <div class="ant-table">
+        <div class="ant-table-scroll"><table class="ant-table-fixed"><tbody></tbody></table></div>
+        <div class="ant-table-body"><table><tbody>
+          <tr><td>裙子ID:1001</td><td>x</td></tr>
+          <tr><td>鞋ID:1002</td><td>y</td></tr>
+        </tbody></table></div>
+      </div>`);
+    const shell = antd.querySelector('table.ant-table-fixed')!;
+    const picked = pickRichestTextContainer(shell);
+    expect(picked.textContent).toContain('ID:1001');
+    expect(picked.textContent).toContain('ID:1002');
+  });
+
+  it('🔴 标记区已含足够数据(≥2 ID)→ 原样返回,不误爬', () => {
+    const box = frag('<div class="box"><div>甲ID:1</div><div>乙ID:2</div></div>');
+    expect(pickRichestTextContainer(box)).toBe(box);
   });
 });
 
