@@ -6,6 +6,7 @@ import { recordRunResult } from './storage';
 import { deliverToFrame, resolveFrameId } from './inject';
 import { replayApiChain } from './api-replay';
 import { applyValuesToChains, resolveValues, detectStaleExport, isJdDownloadCenterChain, isJztReportChain, isSycmFetchDataChain, downloadCenterUrlFromSteps, pickReportDate } from './api-params';
+import { rowsToCsv } from '../shared/table-extract';
 import { hasRequestBoundSignHeaders } from '../shared/signing';
 import { isSycmAutoUpdateLocked } from '../shared/date-mode';
 import { detectLoginExpiry } from '../shared/login-expiry';
@@ -980,11 +981,33 @@ async function dispatchReplay(tabId: number, script: Script, fromIndex: number):
   await deliverToFrame(tabId, frameId, { type: 'replay/start', script, fromIndex });
 }
 
+/** DOM 读取步骤回传的结构化表 → CSV → chrome.downloads(归档进 webxport/<folder>/,
+ *  downloads.ts 的 onDeterminingFilename 接管前缀)。UTF-8 + BOM 让 Excel 正确识别中文。
+ *  MVP 用 data: URL(商品排行这类小表足够;超大表二期改 Blob)。 */
+function saveTableCsv(msg: { headers: string[]; rows: string[][]; label?: string }): void {
+  if (!active) return;
+  const csv = rowsToCsv({ headers: msg.headers, rows: msg.rows });
+  const url = 'data:text/csv;charset=utf-8,' + encodeURIComponent('﻿' + csv);
+  const d = new Date();
+  const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+  const base = (msg.label || active.script.name || '数据表').replace(/[\\/:*?"<>|]/g, '_').slice(0, 60);
+  const filename = `${base}_${stamp}.csv`;
+  console.log('[webxport] read-table:', msg.rows.length, 'rows,', msg.headers.length, 'cols → CSV', filename);
+  chrome.downloads.download({ url, filename, conflictAction: 'uniquify' })
+    .then((id) => { console.log('[webxport] read-table CSV queued id=', id); active?.downloadedFiles.push(filename); })
+    .catch((e) => console.warn('[webxport] read-table CSV save failed:', (e as Error).message));
+}
+
 export function handleContentMessage(msg: ContentToBackground): void {
   console.log('[webxport] handleContentMessage:', msg.type, 'active?', !!active, 'mode=', active?.mode);
   if (!active) return;
   // API 模式直接忽略 content script 的事件——免得 click replay 被旁路触发
   if (active.mode === 'api') return;
+
+  if (msg.type === 'replay/table-data') {
+    saveTableCsv(msg);
+    return;
+  }
 
   if (msg.type === 'replay/step-done') {
     if (msg.index > active.lastDoneStepIndex) {

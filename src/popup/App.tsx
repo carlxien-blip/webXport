@@ -2032,7 +2032,7 @@ function CopyAiPromptButton({ scripts }: { scripts: Script[] }) {
 
 function StepRow({ index, step }: { index: number; step: Step }) {
   const icon =
-    step.kind === 'click' ? '👆' : step.kind === 'input' ? '⌨️' : '⏱';
+    step.kind === 'click' ? '👆' : step.kind === 'input' ? '⌨️' : step.kind === 'read-table' ? '📊' : '⏱';
   return (
     <li className="border-l-2 border-neutral-200 pl-2 py-0.5">
       <div className="flex items-baseline gap-2">
@@ -2050,6 +2050,9 @@ function describeStep(step: Step): string {
   }
   const target = humanTargetName(step.selector);
   if (step.kind === 'click') return `点击 ${target}`;
+  if (step.kind === 'read-table') {
+    return `读取数据表 ${target} → CSV${step.maxPages && step.maxPages > 1 ? `（翻页最多 ${step.maxPages} 页）` : ''}`;
+  }
   const valuePreview = step.value.length > 30 ? step.value.slice(0, 30) + '…' : step.value;
   return `在 ${target} 输入「${valuePreview}」`;
 }

@@ -1,0 +1,120 @@
+// @vitest-environment jsdom
+//
+// DOM 表格读取核心单测(固定 DOM fixture,不碰任何真实站点/主账号)。
+// 覆盖协调者要求:行×格提取、表头映射、经典页码翻页去重、截断值原样保留、CSV 转义、下一页控件识别。
+
+import { describe, it, expect } from 'vitest';
+import {
+  extractTable, rowsToCsv, dedupeAppend, findNextPageControl, cellText,
+} from '../src/shared/table-extract';
+
+function frag(html: string): Element {
+  const host = document.createElement('div');
+  host.innerHTML = html;
+  return host.firstElementChild as Element;
+}
+
+describe('extractTable — 原生 <table>', () => {
+  const table = frag(`
+    <table>
+      <thead><tr><th>商品</th><th>支付金额</th><th>转化率</th></tr></thead>
+      <tbody>
+        <tr><td>连衣裙A</td><td>1,083.00</td><td>+96.20%</td></tr>
+        <tr><td>卫衣B</td><td>2,540.50</td><td>-3.10%</td></tr>
+      </tbody>
+    </table>`);
+
+  it('表头映射:thead th → 列名', () => {
+    expect(extractTable(table).headers).toEqual(['商品', '支付金额', '转化率']);
+  });
+
+  it('行×格提取:tbody tr × td → 单元格文本', () => {
+    expect(extractTable(table).rows).toEqual([
+      ['连衣裙A', '1,083.00', '+96.20%'],
+      ['卫衣B', '2,540.50', '-3.10%'],
+    ]);
+  });
+
+  it('表头行不混进数据行', () => {
+    expect(extractTable(table).rows).toHaveLength(2);
+  });
+});
+
+describe('extractTable — ARIA grid(role=grid/row/columnheader/gridcell)', () => {
+  const grid = frag(`
+    <div role="grid">
+      <div role="row"><span role="columnheader">商品</span><span role="columnheader">花费</span></div>
+      <div role="row"><span role="gridcell">裙子</span><span role="gridcell">88.00</span></div>
+      <div role="row"><span role="gridcell">鞋</span><span role="gridcell">120.00</span></div>
+    </div>`);
+
+  it('ARIA 表头 + 数据行都能读', () => {
+    const t = extractTable(grid);
+    expect(t.headers).toEqual(['商品', '花费']);
+    expect(t.rows).toEqual([['裙子', '88.00'], ['鞋', '120.00']]);
+  });
+});
+
+describe('截断值原样保留(MVP 已知局限:不去 tooltip 捞完整值)', () => {
+  const table = frag(`
+    <table>
+      <thead><tr><th>标题</th><th>数值</th></tr></thead>
+      <tbody>
+        <tr><td>这是一个很长很长的商品标题会被截…</td><td>999.00</td></tr>
+      </tbody>
+    </table>`);
+  it('单元格里的 … 截断原样 dump,不丢不补', () => {
+    expect(extractTable(table).rows[0][0]).toBe('这是一个很长很长的商品标题会被截…');
+  });
+  it('cellText 折叠空白但保留可见内容', () => {
+    const td = document.createElement('td');
+    td.textContent = '  1,083.00\n  ';
+    expect(cellText(td)).toBe('1,083.00');
+  });
+});
+
+describe('dedupeAppend — 经典页码翻页去重', () => {
+  it('第二页与第一页重叠的行被去掉,新行保留', () => {
+    const page1 = [['A', '1'], ['B', '2']];
+    const page2 = [['B', '2'], ['C', '3']]; // B 行重叠
+    const merged = dedupeAppend(page1, page2);
+    expect(merged).toEqual([['A', '1'], ['B', '2'], ['C', '3']]);
+  });
+  it('完全不重叠时全部拼上', () => {
+    expect(dedupeAppend([['A', '1']], [['C', '3'], ['D', '4']]))
+      .toEqual([['A', '1'], ['C', '3'], ['D', '4']]);
+  });
+});
+
+describe('findNextPageControl', () => {
+  it('识别可点的「下一页」', () => {
+    const pager = frag('<div class="pager"><a>上一页</a><a>1</a><a>2</a><a>下一页</a></div>');
+    expect(cellText(findNextPageControl(pager)!)).toBe('下一页');
+  });
+  it('禁用的「下一页」(class 含 disabled)→ null,不再翻', () => {
+    const pager = frag('<div class="pager"><a>1</a><a>2</a><a class="btn disabled">下一页</a></div>');
+    expect(findNextPageControl(pager)).toBeNull();
+  });
+  it('aria-disabled 的下一页 → null', () => {
+    const pager = frag('<div><button aria-disabled="true">下一页</button></div>');
+    expect(findNextPageControl(pager)).toBeNull();
+  });
+});
+
+describe('rowsToCsv — RFC4180 转义', () => {
+  it('含逗号/引号/百分号的字段正确转义', () => {
+    const csv = rowsToCsv({
+      headers: ['名称', '金额', '备注'],
+      rows: [['裙子,红', '1,083.00', '含"引号"'], ['鞋', '120.00', '+96.20%']],
+    });
+    expect(csv).toBe(
+      '名称,金额,备注\r\n' +
+      '"裙子,红","1,083.00","含""引号"""\r\n' +
+      '鞋,120.00,+96.20%'
+    );
+  });
+  it('无表头时补 列1..列N', () => {
+    const csv = rowsToCsv({ headers: [], rows: [['x', 'y'], ['z', 'w']] });
+    expect(csv.split('\r\n')[0]).toBe('列1,列2');
+  });
+});

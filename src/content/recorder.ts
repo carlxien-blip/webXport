@@ -12,6 +12,22 @@ let buffer: Step[] = [];
 let bar: RecordingBar | null = null;
 let stepCount = 0;
 let lastClickAt = 0;
+/** 「标记数据表」一次性模式:点了浮窗的「📊 标记表格」后置 true,下一次页面点击
+ *  捕获被点处所属的表容器为 read-table 步骤,然后自动退出。见 STATUS DOM 读取路线 MVP。 */
+let markMode = false;
+
+/** 从被点元素往上找一个「像数据表」的容器:优先语义/ARIA(table/role=grid),
+ *  否则往上找第一个含 ≥2 行(tr/role=row)的祖先。找不到返回 null。 */
+function findEnclosingTable(el: Element): Element | null {
+  const semantic = el.closest('table, [role="grid"], [role="treegrid"]');
+  if (semantic) return semantic;
+  let cur: Element | null = el;
+  for (let i = 0; i < 12 && cur && cur !== document.body; i++) {
+    if (cur.querySelectorAll('tr, [role="row"]').length >= 2) return cur;
+    cur = cur.parentElement;
+  }
+  return null;
+}
 
 const onClick = (e: MouseEvent) => {
   if (!e.isTrusted) return;
@@ -22,6 +38,30 @@ const onClick = (e: MouseEvent) => {
   const target = e.target as Element | null;
   if (!target || target.nodeType !== Node.ELEMENT_NODE) return;
   if (target.closest(`#${BAR_HOST_ID}`)) return;
+
+  // 「标记数据表」一次性模式:捕获被点处的表容器为 read-table 步骤,不记成普通 click,
+  // 且吞掉这次点击(别让它触发排序/跳转)。
+  if (markMode) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    markMode = false;
+    const container = findEnclosingTable(target);
+    if (!container) {
+      bar?.flashWarning('没找到表格——请点数据表区域内任意处再试(📊 重新标记)');
+      return;
+    }
+    handleStep({
+      kind: 'read-table',
+      selector: buildSelectorBundle(container),
+      maxPages: 20,
+      label: '数据表',
+      recordedAt: Date.now(),
+      frameUrl: location.href,
+    });
+    bar?.flashWarning('✅ 已标记数据表(重放时读它 → CSV,经典页码翻页最多 20 页)');
+    return;
+  }
+
   // Step is still recorded — we don't drop it. But warn the user NOW that
   // safety.ts will reject this on replay, so they can rethink the workflow
   // before they save (e.g. record around the dangerous button instead).
@@ -201,6 +241,7 @@ function createRecordingBar(name: string, initialCount: number): RecordingBar {
         <div class="count"></div>
         <div class="warning" hidden></div>
       </div>
+      <button class="marktable">📊 标记表格</button>
       <button class="finish">完成</button>
       <button class="cancel">取消</button>
     </div>
@@ -222,6 +263,10 @@ function createRecordingBar(name: string, initialCount: number): RecordingBar {
     host.remove();
     bar = null;
     chrome.runtime.sendMessage({ type: 'rec/cancel' }).catch(() => {});
+  });
+  shadow.querySelector('.marktable')!.addEventListener('click', () => {
+    markMode = true;
+    bar?.flashWarning('👉 现在点一下你要读取的数据表(表格区域内任意处)');
   });
 
   document.documentElement.appendChild(host);

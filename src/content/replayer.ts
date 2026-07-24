@@ -1,8 +1,9 @@
 import { findElement, extractText } from '../shared/selector';
 import { checkSafety } from '../shared/safety';
 import { frameMatches } from '../shared/frame';
+import { extractTable, dedupeAppend, findNextPageControl } from '../shared/table-extract';
 import type { ContentToBackground } from '../shared/messages';
-import type { Script, Step, ClickStep, InputStep, WaitStep } from '../shared/types';
+import type { Script, Step, ClickStep, InputStep, WaitStep, ReadTableStep } from '../shared/types';
 
 const STEP_TIMEOUT_MS = 30_000;
 // Randomized so replay paces look like human input, not fixed-interval bot ticks.
@@ -45,7 +46,7 @@ export async function replay(script: Script, fromIndex: number): Promise<void> {
         return;
       }
       try {
-        await runStep(step);
+        await runStep(step, i);
         reportDone(i);
       } catch (e) {
         console.log('[webxport] step', i, 'failed:', (e as Error).message);
@@ -61,7 +62,7 @@ export async function replay(script: Script, fromIndex: number): Promise<void> {
   }
 }
 
-async function runStep(step: Step): Promise<void> {
+async function runStep(step: Step, index: number): Promise<void> {
   switch (step.kind) {
     case 'click':
       return runClick(step);
@@ -69,7 +70,39 @@ async function runStep(step: Step): Promise<void> {
       return runInput(step);
     case 'wait':
       return runWait(step);
+    case 'read-table':
+      return runReadTable(step, index);
   }
+}
+
+/** DOM 读取步骤:定位标记的表 → 逐行×逐格读渲染文本 → 经典页码翻页聚合去重 → 回传给
+ *  background 存 CSV。全程只读已渲染 DOM,零额外网络请求(风控最友好、无 sign)。 */
+async function runReadTable(step: ReadTableStep, index: number): Promise<void> {
+  const root = await waitForElement(step.selector, STEP_TIMEOUT_MS);
+  const first = extractTable(root);
+  let rows = first.rows;
+  const headers = first.headers;
+
+  // 经典页码翻页:点「下一页」(可见且未禁用)→ 等重渲染 → 再读 → 去重累加。
+  // 停止条件:找不到/禁用「下一页」、页数到上限、或某页没带来新行。
+  const maxPages = step.maxPages ?? 1;
+  for (let p = 1; p < maxPages; p++) {
+    if (abortRequested) break;
+    const next = findNextPageControl(document);
+    if (!next || !isInteractable(next)) break;
+    clickElement(next);
+    await waitForMutationQuiet(3000);
+    await sleep(actionGapMs());
+    const rootAgain = findElement(step.selector) ?? root;
+    const before = rows.length;
+    rows = dedupeAppend(rows, extractTable(rootAgain).rows);
+    if (rows.length === before) break; // 没有新行 → 到底了
+  }
+
+  if (rows.length === 0) {
+    throw new Error('标记的表格里没读到任何数据行（选择器没命中,或表还没渲染）');
+  }
+  send({ type: 'replay/table-data', index, headers, rows, label: step.label });
 }
 
 async function runClick(step: ClickStep): Promise<void> {

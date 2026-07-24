@@ -7,6 +7,7 @@ export type ContentToBackground =
   | { type: 'replay/step-failed'; index: number; error: string }
   | { type: 'replay/frame-switch'; index: number }
   | { type: 'replay/complete' }
+  | { type: 'replay/table-data'; index: number; headers: string[]; rows: string[][]; label?: string }
   | {
       type: 'rec/response-body';
       url: string;

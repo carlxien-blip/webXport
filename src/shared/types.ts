@@ -9,7 +9,8 @@ export interface SelectorBundle {
 export type Step =
   | ClickStep
   | InputStep
-  | WaitStep;
+  | WaitStep
+  | ReadTableStep;
 
 export interface ClickStep {
   kind: 'click';
@@ -36,6 +37,21 @@ export interface WaitStep {
   kind: 'wait';
   reason: 'mutation-quiet' | 'network-idle';
   timeoutMs: number;
+}
+
+/** DOM 读取步骤(2026-07-23,「抓纯数据接口(无下载)」DOM 路线 MVP):录制时用户标记一张
+ *  已渲染的数据表,重放时逐行×逐格读 textContent → 结构化 → CSV。零额外网络请求、无 sign。 */
+export interface ReadTableStep {
+  kind: 'read-table';
+  /** 表容器选择器(用户标记的那张数据表:<table> / role=grid / 包着行的容器)。 */
+  selector: SelectorBundle;
+  /** 经典页码翻页上限——重放时点「下一页」聚合多页,防跑飞。缺省 = 单页。 */
+  maxPages?: number;
+  /** CSV 文件名用的可读标签。 */
+  label?: string;
+  recordedAt: number;
+  frameUrl?: string;
+  originTabId?: number;
 }
 
 export interface ArchiveConfig {

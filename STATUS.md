@@ -2,6 +2,80 @@
 
 > 本文件 = Carl 确认过的当前状况 + 待办。规则:Buddy 每次干完活、经 Carl sign-off 后回写这里;读项目进度先读这里 + git log。
 
+## 🤝 worker 交接(2026-07-23,DOM 读取表格 MVP · stage-1 已实现+测+build,🔴 暂存待核验,未 bump/未发版)
+
+**Carl 拍板建 DOM 读取最小 MVP(读当前渲染表→CSV,风控优先、绕开 sign)。已在 branch `feat/dom-read-table-mvp` 实现完、测全绿、build 干净、未 bump。🔴 分段协议:停在此,等协调者核验 diff+测试后再谈发版(Carl 拍)。** MVP **含经典页码翻页**(截图确认商品排行=经典页码非虚拟滚,顺手做了)。
+
+- **核心(纯函数,jsdom 单测)** `src/shared/table-extract.ts`:`extractTable`(原生 `<table>` + ARIA grid,锚语义/ARIA 结构非哈希 class)、`rowsToCsv`(RFC4180 转义 + UTF-8 BOM + 无表头补「列N」)、`dedupeAppend`(翻页整行去重)、`findNextPageControl`(文本「下一页」+ disabled/aria-disabled 识别)、`cellText`(折叠空白、**截断 `…` 原样保留**)。
+- **类型** `types.ts`:Step 联合加 `ReadTableStep`(表容器 selector + maxPages + label)。**消息** `messages.ts`:`replay/table-data`(headers/rows 回传)。
+- **重放** `replayer.ts:runReadTable`:`findElement`(复用现成 selector 引擎 + unstable-id/data-spm 对策)定位表 → `extractTable` → 经典页码翻页循环(`findNextPageControl` + `clickElement` + `waitForMutationQuiet` + `dedupeAppend`,停:无下一页/禁用/到 maxPages/无新行)→ send 回 background。全程**只读已渲染 DOM,零额外网络请求**。
+- **存盘** `runner.ts:saveTableCsv`:`rowsToCsv` → `data:text/csv` URL → chrome.downloads(downloads.ts 归档进 `webxport/<folder>/`)。
+- **录制侧** `recorder.ts`:录制浮窗加「📊 标记表格」按钮 → 一次性 markMode:下一次页面点击捕获所属表容器(`findEnclosingTable`:优先 table/role=grid,否则往上找含 ≥2 行的祖先)为 read-table 步骤,吞掉该次点击(不触发排序/跳转)。`App.tsx` 步骤列表加 read-table 显示(📊 图标 + 「读取数据表 …→CSV」)。
+- **验收**:`tsc -b --noEmit` **0 error**;`npx vitest run` **244/244**(231 基线 + 新增 13:extractTable 原生/ARIA、表头映射、截断保留、翻页去重、下一页禁用识别、CSV 转义);`npm run build` 干净(76 modules)。**stage-1 全 fixture DOM 单测,零真实站点/主账号请求。**
+- **依赖**:加 **`jsdom` 仅 devDependency**(fixture DOM 测试用,**不进扩展 bundle**,vite 只打 src/)。package.json/package-lock 有改动。
+- 🔴 **已知局限(MVP,记档)**:① 截断单元格 `…` 如实 dump 原文、不去 tooltip 捞完整值(数值清洗二期);② 换日期不做(读当前页当前日,二期);③ CSV 用 data: URL(小表足够,超大表二期改 Blob);④ 翻页/换日的端到端真页行为 stage-1 未验(fixture 只验纯逻辑)。
+- **未 bump manifest(仍 0.3.49)、未发版、未碰生产/rules/mcp-server、未撩主账号。** 等协调者核验 + Carl 拍发版才 bump(→0.3.50)+ 隔离 worktree 构建 zip。
+
+**stage-2 端到端(需 Carl 在场,DOM 读=零额外请求=风控安全)**:① 载 dev build(`npm run build` 出的 `dist/` → chrome://extensions 开发者模式加载)②在生意参谋商品排行页录一次:点「📊 标记表格」→点商品排行表任意处→完成 ③跑一次 → 看 `Downloads/webxport/<folder>/…csv` 是否 = 两页商品行、表头对、翻页去重对、截断值如实。
+
+---
+
+## 🤝 worker 交接(2026-07-23,「抓纯数据接口(无下载)」新能力 scoping · 只评估,零代码/零发版)
+
+**结论先行:可行,无死结。工作量 = MVP ~M(2–4 天),全量(含分页+CSV)~L(1–1.5 周)。两个大头风险:① sycm 这类接口要不要 per-request 重签 ② 分页 JSON 形态通用性。强烈建议先做 30 分钟 spike 打掉 sign 风险再估死。**
+
+**样本**:sycm.taobao.com/cc/item_rank 商品排行页**无导出按钮**,数据来自 `GET sycm.taobao.com/cc/item/view/top.json?dateRange=2026-07-16|2026-07-22&dateType=recent7&pageSize=10&page=1&order...`。Carl 录一次 = `interesting=12, downloads=0 → no chains`。
+
+**核心死结点已定位**:链检测 100% 靠 download 事件锚——`api-capture.ts:122-126` `stopCapture` 只 `for (const d of dedupedDownloads) detectChain(d, …)`;下载=0 → 一条链都不建。但 `detectChain` 本身**已能产出单步链**(submit=undefined/polls=[]/final=该请求 → confidence 'medium',见 `:454-457`),缺的只是「不靠 download、让用户指定某个已捕获 JSON XHR 当 final」的入口。
+
+**六点逐条结论(code-grounded)**:
+1. **选靶(录制侧)**:改 `stopCapture`(`api-capture.ts:66-142`,已返回全部 `requests`)+ 新增 `buildDataChain(req)` 造单步 ApiChain;`endRecording`(`index.ts:300-315`)在 downloads=0 时走这条。UI 加"选目标接口"picker——**响应体已有**:MAIN-world fetch-interceptor(`src/content/fetch-interceptor.ts`)对 **GET+XHR 都截响应体** → `attachResponseBody` → `responseBodyText`,所以能预览 JSON + 形态启发式(GET + CT=json + body 是对象数组 → 候选,按数组长度/大小排序,从 12 个噪音 json 里浮出真数据接口)。**MVP 建议:用户显式点选(带响应预览),不做自动判定**(diagnosis/strategy/verify.json 噪音多,启发式易错)。
+2. **重放**:单步 replay 路已存在(`api-replay.ts:245-280`),但当前只有 xhs「headers 签名」走 in-tab fetch 拿 body;其余分支只把 URL 丢给 chrome.downloads(**不带 csrf/sign 头、不回 body**)→ 对 sycm 直接用会拿到登录页/错误 JSON。**要新增**:一条「in-tab / MAIN-world 签名 GET → 取 JSON body → base64」路径(复用多步里 alimama/taobao 的 `isAlibabaHost` + jQuery `$.ajax` MAIN-world 签名机制,`api-replay.ts:409-445`)。`needsMainWorld` 闸(`:80-85`)现按 `chain.submit.url` host 判,单步要改按 `chain.final.url` host 判。**中等**,风险由 sign 决定。
+3. **分页**:**净新增,现架构无「循环同一请求翻页聚合」**。要:识别 page 参数 + 定位 JSON 里的行数组 + 判空页停。endpoint 形态相关,中–大。**MVP 可先不做**(pageSize 设大、page=1 抓一页)。
+4. **sign/鉴权(大头)**:sycm 属 alimama 家(taobao.com host,已在 MAIN_WORLD_HOSTS/isAlibabaHost)。若只靠 cookie → in-tab fetch 直接成(S);若 per-request 时间戳/mtop 签名过期 → 要 MAIN-world 页面上下文重签(sycm 的签名器 ≠ xhs 的 _webmsxyw,可能要新适配)。**未知,决定 replay 是 S 还是 L**。→ spike 先打。
+5. **输出**:base64 → `data:` URI → chrome.downloads **已通**(`runner.ts:516-520`),存原始 `.json` = **S**。转 CSV/xlsx(解析行数组→拉平→列)endpoint 形态相关、嵌套/i18n 列麻烦 = 另算 M。**MVP 存原始 JSON,CSV 后置**。
+6. **日期滚动复用(基本白捡)**:`collectUrlHits`(`api-params.ts:269-316`)扫 URL query,且**单步无 submit 时会扫 final URL**(`:279` 的 `if (target==='final' && chain.submit) continue` 对单步不触发)→ 这个 GET 的 `dateRange=A|B` 被 `findDateSubstrings` 抠出**两个** YYYY-MM-DD → begin/end 对 → 0.3.49 的 TZ-aware URL-patch 注入直接**每天滚动**。**唯一坑**:`dateType=recent7` 是相对窗口 token,和 dateRange 语义耦合——改 dateRange 若不同步把 dateType 翻成 day/custom,服务器可能忽略注入日期(同 sycm 自动更新/granularity 陷阱那一类)。需真页面验一次,必要时加个小「dateType 联动」规则(类比 `isSingleDayRange` granularity fixup `:693-706`)。
+
+**工作量粗分解**:选靶(capture+picker UI,最大单块)~M 1–1.5d;重放(签名 GET→body)~M 1d(sign 风险驱动);存 JSON ~S 0.5d;日期滚动 ~S 0.5d(多靠白捡+真页验证);分页 ~M–L 1–2d(MVP 砍);CSV ~M 1d(MVP 砍)。→ **MVP(选靶+签名GET+存JSON+日期滚动,不含分页/CSV)= M,2–4 天。**
+
+**风险/未知**:① sign 是否 per-request(决定 replay 量级,最大未知)② 分页行数组路径/判空的通用性 ③ 选靶启发式误判(MVP 用人工点选规避)④ dateType↔dateRange 语义耦合(真页验)⑤ 无 download 事件 → 但 data: URI 仍产生一次 download,`waitForDownloadValidation` 照常能校验(expected ext=json)。
+
+**推荐**:**值得做**——解锁一整类「只展示、无导出按钮」的后台表(sycm/生意参谋大量此形态),且日期滚动几乎白捡,杠杆高。**先跑 spike(30 分钟,不写正式代码):在 Carl 已登录的 tab 里对那条 top.json 做一次 in-tab fetch(credentials:include + 回放捕获 headers)看回真数据还是登录页——这一测直接定 sign 风险、把 M/L 估死。** MVP 只做「人工点选目标接口 + 签名 GET 存原始 JSON + 现成日期滚动」,分页/CSV/自动判靶全部二期。
+
+**🧭 DOM 读取路线评估(2026-07-23,vs API 重放)——结论先行:可行,MVP ~M(读当前渲染表→CSV,不含翻页/换日 = S–M 2–3 天);风控上明显优于 API 裸重放(今天裸重放已触发主账号风控警告),且完全绕开 sign 问题。但翻页完整度 + 日期灵活度弱于 API。推荐:两条互补——「无导出按钮页 + 风控敏感账号」先上 DOM MVP(读屏就走、零额外请求),API 路线留作「要任意历史/全量翻页」时用(待 sign spike)。**
+
+- **接哪条路**:扩 **click/step replay**(`replayer.ts`)+ selector 引擎(`selector.ts`)。**已有强精准前例**:`runner.ts:605 clickReadyDownloadForDate` = MAIN-world 注入、`querySelectorAll('tr,[class*="row"],li')` 迭代行、读 `textContent`、按启发式匹配、派完整 pointer 事件序列——**表读取 = 同形状去掉"点"、加"收集行×格"**。复用:`findElement`(定位表容器)、`extractText`、`isUnstableId`/`relaxUnstableCssIds`/`data-spm-*` 剔除(`selector.ts:12/23/42`)≈ 定位问题解决 60–70%。新增:行/格结构迭代 + 表头列名映射 + **新 Step 种类**(`types.ts:9` Step 联合加 `ReadTableStep`;`replayer.ts:64` runStep switch 加 case)+ 录制侧"标记这张表"UI(`recorder.ts`)。**注入能力现成**:content script(`src/content/index.ts`)ISOLATED 世界可读渲染 DOM;`world:'MAIN'` executeScript 已在 5 处用(读页面 JS 全局/React state 用),两种来源都在手。
+- **翻页/虚拟滚动(最大痛点,比 API 翻页更难)**:每页 ~10 行。**经典页码翻页**(点「下一页」)→ 复用 `clickElement` + `waitForMutationQuiet`(`replayer.ts:88/168`)循环 + 按行 key 去重累积 = S–M。**虚拟滚动**(只渲染可见行、滚动回收)→ 难得多:须增量滚动、读 delta、去重、判尾,行会 unmount → 边滚边收 = L。sycm 商品排行大概率经典页码(易档)。**未知:页码 vs 虚拟滚,决定 S 还是 L**——不撩主账号,靠 Carl 截图/描述定。
+- **选择器脆性 / 更稳来源**:阿里随机 class + `data-spm-*` 现有对策已罩单元素查找;**表读取应锚语义/ARIA 结构**(`<table>/<tbody>/<tr>`、`role=grid/row/columnheader/gridcell`、aria-*)而非录制的 class 路径——远比哈希 class 稳,前例 `clickReadyDownloadForDate` 就用通用结构选择器。**最稳来源 = 页面 JS state**(React fiber props / Redux store / `window.__INITIAL_STATE__`)经 MAIN-world 读,拿到干净类型化数值、免 DOM 解析、免 CSS 抖动;**但定位对的 state 对象 = 逐站逆向、随其 deploy 脆、不通用 → 列为二期优化,非 MVP**。MVP = ARIA/table 结构读取(够稳、通用)。
+- **数据格式解析**:单元格是展示串(`1,083.00`/`+96.20%`/图标/迷你图 SVG/**截断 `…`**)。清洗:去千分位、`%`→数值或留串;表头从 `<th>`/`role=columnheader` 取(通常干净)。难度 S–M。**MVP 可直接 dump 单元格原文**(所见即所得),数值归一化二期。🔴 **截断单元格 = DOM 独有的丢值风险**(完整值只在 tooltip,DOM 可能只有 `…`)——API 路无此问题。
+- **换日期**:DOM 只有当前日;换日 = 驱动日历 picker(点开→选日→等重渲染→重读)= click/step replay 本行,但**比 API 难**:API 换 URL query(0.3.49 TZ-aware 注入几乎白捡),DOM 要驱动日历控件到目标日 = 脆 UI 自动化。**可复用 0.3.49 的"目标民用日期计算"(该滚到哪天),但"怎么在 UI 里设进去"全新且脆**。M–L。捷径:若该页 URL/hash 带 dateRange 参数、改参数即重渲染,则 ≈ S——**未知,不撩主账号,待验**。
+- **输出**:行×格 → **CSV 比 API 的 JSON→表更顺**(DOM 本就表格:表头=列、体行=记录)。CSV=S;xlsx=S–M。DOM 路线真优势。存盘复用现成 base64→`data:`URI→chrome.downloads(`runner.ts:516`)。
+- **风控友好度(DOM 完胜)**:读已渲染内容 = **零额外网络请求**(数据已在页上);唯一网络 = 拟人驱动翻页/换日的 UI 交互,与用户真手点无异。剩余暴露点:① 自动化节奏——`replayer.ts:9-14` 已随机 300–1500ms 间隔 + 完整 pointer 事件(`clickReadyDownloadForDate` 派 pointerover/down/up 序列);② webXport 注入痕迹(MutationObserver + 合成事件,原理可测但**不走网络**);③ 翻页点太快像 bot(用现成随机间隔 + mutation-quiet 缓)。**对比:API 裸重放 = 在正常页面流之外重发签名请求 = 今天触发警告那个动作;DOM 路暴露面 ≈ 一个手快的真人。**
+
+**DOM vs API 对比(1–5,5 最好)**:
+
+| 维度 | API 重放 | DOM 读取 |
+|---|---|---|
+| 风控风险(越高越安全) | 2(裸重放已触发主账号警告) | **4**(读已渲染,仅拟人 UI 驱动) |
+| MVP 工作量(越高越省) | **4**(M 2–4 天) | 3(读当前表→CSV S–M 2–3 天;+翻页 M 3–5) |
+| 稳定性/抗改版 | **4**(接口比 UI 稳;但 sign 会变) | 3(DOM/CSS 随改版;ARIA 较稳 + unstable-id 对策) |
+| 数据完整度(翻页) | **4**(page 参数循环干净) | 2–3(虚拟滚动难 + 截断丢值) |
+| 日期灵活度 | **5**(URL query + 0.3.49 白捡) | 2–3(驱动日历 UI,脆) |
+| 输出 CSV | 3(JSON→表) | **4**(DOM 本就表格) |
+| sign/鉴权依赖 | 依赖(可能贵,spike 未完) | **0/免疫**(不发接口请求,无 sign 问题) |
+
+**工作量估(DOM)**:标记表+日历+翻页控件(录制 UI,最大块)~M 1.5–2d;表抽取(定位+行格迭代+表头,ARIA 锚,前例降本)~M 1–1.5d;翻页(经典页码 S–M ~1d / 虚拟滚 L 2–3d);换日(驱动 picker + 复用 0.3.49 目标日计算)M–L 1.5–2d(URL 参数可行则 S);解析清洗+CSV ~S–M 1d。→ **DOM MVP(标记表+读当前页+经典翻页+CSV,不含换日)= M,3–5 天;最小安全版(只读当前渲染表→CSV,无翻页无换日)= S–M,2–3 天;全量(换日+虚拟滚+数值清洗)= L,1.5–2 周。**
+
+**推荐**:**风控是当下真痛点(主收入账号已被警告)→ 这张页 + 敏感账号先走 DOM。** 最小安全 MVP = **标记表 → 读当前渲染行×格 → CSV**(零额外请求、绕开整个 sign 问题/spike)。API 路线留给「要任意历史日期 + 全量多页」时用,那时日期滚动几乎白捡但需先解 sign。两条互补,不是二选一。**DOM MVP 直接让 sign spike 对这条页变 moot。**
+
+**风险/未知(DOM)**:① 页码 vs 虚拟滚动(定翻页 S/L,不撩主账号→Carl 截图定)② 截断单元格丢值(DOM 独有)③ 日历自动化脆 / URL 参数换日是否可行 ④ 选择器随其 React deploy 漂(ARIA + unstable-id 对策缓)⑤ 读 JS state 更干净但逐站逆向、不通用(列二期)。
+
+---
+
+**🔬 sign spike 状态(2026-07-23)**:Carl 拍板跑。**CDP 路走不通**:Carl 勾了「Allow remote debugging for this browser instance」(chrome://inspect 显示 Server running at 127.0.0.1:9222),但该**toggle 模式**下 Chrome 的 `/json/version` 返 **HTTP 503**、不提供经典 HTTP CDP 发现端点 → web-access proxy 连不上(proxy 需要 Chrome 用 `--remote-debugging-port=9222` **启动参数**拉起,toggle 不等价,需整个重启 Chrome)。**改走更快更稳的路 = Carl 自己在 sycm 商品排行页 F12 Console 粘一段只读探测代码**(replay 页面自己发过的真实 top.json 请求、只换成过去单日、credentials:include),把打印结果回贴。判定逻辑:URL 里"鉴权味"参数只有 `token=_tb_token_`(cookie 派生 CSRF)+ `_=<ts>`(cache-buster)且 replay 回真数据 = **便宜**;若带 `_m_h5_tk`/mtop `sign`/H5 签名或 replay 报 token/sign 错 = **中/贵**。探测片段 + 读法已交协调者转 Carl。**结论待回贴。**
+
+---
+
 ## 🤝 worker 交接(2026-07-23,C+B 加固实现+发版 worker · ✅ 0.3.49 已发布生产)
 
 **Carl 拍板发版带 (C) 时区锚定 + (B) 万相台 findPage 按日期选行两项加固。协调者独立核验通过(tsc 0 / vitest 231-231 / no-op diff / zip sha256 / B 门控)→ GO → 0.3.49 已上生产、外网验证全绿、`08c3a07` 已合进 main。**
