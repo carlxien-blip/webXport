@@ -24,58 +24,115 @@ export function cellText(el: Element): string {
 
 const HEADER_CELL_SEL = 'th, [role="columnheader"]';
 const DATA_CELL_SEL = 'td, [role="gridcell"], [role="cell"]';
+// div-grid(阿里系 sycm 商品排行这类:没有 <table>/role,行列全是带 class 的 <div>)兜底选择器。
+// 对照现成更宽的启发式 runner.ts:605 clickReadyDownloadForDate 的 'tr,[class*="row"],li'——
+// MVP 之前只认标准结构丢了这个宽度,导致 sycm div-grid 读出 0 行(2026-07-24 端到端栽点)。
+const CLASS_ROW_SEL = '[class*="row" i]';
+const CLASS_CELL_SEL = '[class*="cell" i], [class*="col" i]';
+// 表头行判定(div-grid 用):class 含 head / columnheader / th 词元。
+const HEADER_CLASS_RE = /head|columnheader|(^|[\s_-])th($|[\s_-])/i;
 
-/** 找表头单元格:优先 thead 内的 th/columnheader;否则全表任意 columnheader;
- *  再否则 thead 第一行的单元格。返回列名数组(可能为空)。 */
-function extractHeaders(root: Element): string[] {
-  const thead = root.querySelector('thead');
-  if (thead) {
-    const cells = thead.querySelectorAll(HEADER_CELL_SEL);
-    if (cells.length > 0) return Array.from(cells, cellText);
-    // thead 里没有 th(有些站用 td 当表头)→ 取 thead 第一行所有单元格
-    const firstRow = thead.querySelector('tr, [role="row"]');
-    if (firstRow) return Array.from(firstRow.querySelectorAll('th, td, [role="columnheader"], [role="cell"], [role="gridcell"]'), cellText);
-  }
-  const colHeaders = root.querySelectorAll('[role="columnheader"]');
-  if (colHeaders.length > 0) return Array.from(colHeaders, cellText);
-  const bareTh = root.querySelectorAll('th');
-  if (bareTh.length > 0) return Array.from(bareTh, cellText);
-  return [];
+function textsOf(els: ArrayLike<Element>): string[] {
+  return Array.from(els, cellText);
 }
 
-/** 是否是表头行(全是 th/columnheader、无数据单元格)——从数据行里剔掉它。 */
+/** 是否表头行:① 标准——有 th/columnheader 且无数据单元格;② div-grid——class 命中表头词元。 */
 function isHeaderRow(row: Element): boolean {
-  const hasData = row.querySelector(DATA_CELL_SEL) !== null;
   const hasHeader = row.querySelector(HEADER_CELL_SEL) !== null;
-  return hasHeader && !hasData;
+  const hasData = row.querySelector(DATA_CELL_SEL) !== null;
+  if (hasHeader && !hasData) return true;
+  return HEADER_CLASS_RE.test(row.getAttribute('class') ?? '');
 }
 
-/** 找数据行:优先 tbody tr;否则 role=row;否则裸 tr。剔掉表头行。 */
-function extractRowElements(root: Element): Element[] {
-  const tbody = root.querySelector('tbody');
-  if (tbody) {
-    return Array.from(tbody.querySelectorAll('tr, [role="row"]')).filter(r => !isHeaderRow(r));
-  }
-  const ariaRows = root.querySelectorAll('[role="row"]');
-  if (ariaRows.length > 0) return Array.from(ariaRows).filter(r => !isHeaderRow(r));
-  const trs = root.querySelectorAll('tr');
-  return Array.from(trs).filter(r => !isHeaderRow(r));
+/** 一行里数一数「像单元格」的个数:标准 td/th/gridcell 优先,否则 class 含 cell/col,否则直接子元素。
+ *  用于 div-grid 下过滤掉「class 恰好含 row 但其实不是数据行」的元素(要求 ≥2 格)。 */
+function cellCountOf(row: Element): number {
+  const std = row.querySelectorAll(`${DATA_CELL_SEL}, ${HEADER_CELL_SEL}`).length;
+  if (std > 0) return std;
+  const cls = row.querySelectorAll(CLASS_CELL_SEL).length;
+  if (cls > 0) return cls;
+  return row.children.length;
 }
 
-/** 读一行的各单元格文本。取 td/gridcell/cell;若一个都没有(纯 th 之类),退回该行直接子元素。 */
-function extractRowCells(row: Element): string[] {
-  const cells = row.querySelectorAll(DATA_CELL_SEL);
-  if (cells.length > 0) return Array.from(cells, cellText);
-  // 没有标准数据单元格 → 退回直接子元素当格(宽容)
+/** 读一行的各单元格文本:标准 td/th/gridcell 优先 → class 含 cell/col → 退回直接子元素。 */
+function rowCells(row: Element): string[] {
+  const std = row.querySelectorAll(`${DATA_CELL_SEL}, ${HEADER_CELL_SEL}`);
+  if (std.length > 0) return textsOf(std);
+  const cls = row.querySelectorAll(CLASS_CELL_SEL);
+  if (cls.length > 0) return textsOf(cls);
   return Array.from(row.children, cellText);
 }
 
-/** 从一个表容器(<table> / role=grid / 或包着表的 div)抽出结构化表格。 */
+/** el 到 root 之间(不含 root)有没有也匹配 sel 的祖先——用于 div-grid 只取【最外层】行,不重复嵌套。 */
+function hasAncestorWithin(el: Element, root: Element, sel: string): boolean {
+  let p = el.parentElement;
+  while (p && p !== root) {
+    if (p.matches(sel)) return true;
+    p = p.parentElement;
+  }
+  return false;
+}
+
+/** 收集所有行元素,按稳定度分层:原生 tbody tr → 原生 tr → ARIA role=row → div-grid class 行(兜底)。 */
+function collectRows(root: Element): Element[] {
+  const tbody = root.querySelector('tbody');
+  if (tbody) {
+    const rs = Array.from(tbody.querySelectorAll('tr, [role="row"]'));
+    if (rs.length > 0) return rs;
+  }
+  const trs = Array.from(root.querySelectorAll('tr'));
+  if (trs.length > 0) return trs;
+  const ariaRows = Array.from(root.querySelectorAll('[role="row"]'));
+  if (ariaRows.length > 0) return ariaRows;
+  // div-grid 兜底:最外层、含 ≥2 格的 class 行(排除 root 自身、排除嵌套行、排除 arrow/borrow 等误命中)
+  return Array.from(root.querySelectorAll(CLASS_ROW_SEL))
+    .filter(el => el !== root)
+    .filter(el => !hasAncestorWithin(el, root, CLASS_ROW_SEL))
+    .filter(el => cellCountOf(el) >= 2);
+}
+
+/** 行里没标出表头时,从容器别处捞表头:thead th → 任意 columnheader → 裸 th。 */
+function standaloneHeaders(root: Element): string[] {
+  const thead = root.querySelector('thead');
+  if (thead) {
+    const cells = thead.querySelectorAll(HEADER_CELL_SEL);
+    if (cells.length > 0) return textsOf(cells);
+  }
+  const ch = root.querySelectorAll('[role="columnheader"]');
+  if (ch.length > 0) return textsOf(ch);
+  const th = root.querySelectorAll('th');
+  if (th.length > 0) return textsOf(th);
+  return [];
+}
+
+/** 从一个表容器(<table> / role=grid / div-grid)抽出结构化表格。锚语义/ARIA 结构优先,div class 兜底。 */
 export function extractTable(root: Element): TableData {
-  const headers = extractHeaders(root);
-  const rowEls = extractRowElements(root);
-  const rows = rowEls.map(extractRowCells).filter(cells => cells.length > 0);
+  const allRows = collectRows(root);
+  let headers: string[] = [];
+  const dataRows: Element[] = [];
+  for (const row of allRows) {
+    if (isHeaderRow(row)) {
+      if (headers.length === 0) headers = rowCells(row); // 首个表头行当列名,其余表头行跳过
+    } else {
+      dataRows.push(row);
+    }
+  }
+  if (headers.length === 0) headers = standaloneHeaders(root); // 行内没标表头(如原生 thead 分离)
+  const rows = dataRows.map(rowCells).filter(cells => cells.length > 0);
   return { headers, rows };
+}
+
+/** 读 0 行时给的结构诊断串(embed 进错误消息 → 走 replay/step-failed → 背景 log-buffer → get_recent_logs)。
+ *  让下次失败不用 Carl 手抓 DOM 就能看真实结构。 */
+export function summarizeContainer(el: Element): string {
+  const desc = (e: Element): string => {
+    const cls = e.getAttribute('class');
+    return e.tagName.toLowerCase() + (cls ? '.' + cls.replace(/\s+/g, '.').slice(0, 50) : '');
+  };
+  const kids = Array.from(el.children).slice(0, 5).map(desc);
+  const firstChild = el.firstElementChild;
+  const grand = firstChild ? Array.from(firstChild.children).slice(0, 5).map(desc) : [];
+  return `诊断|标记容器=${desc(el)} 直接子×${el.children.length}=[${kids.join(', ')}] 首子的子×${firstChild?.children.length ?? 0}=[${grand.join(', ')}]`;
 }
 
 /** 翻页去重累加:按【整行文本联合】做 key,已见过的行跳过。

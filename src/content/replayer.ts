@@ -1,7 +1,7 @@
 import { findElement, extractText } from '../shared/selector';
 import { checkSafety } from '../shared/safety';
 import { frameMatches } from '../shared/frame';
-import { extractTable, dedupeAppend, findNextPageControl } from '../shared/table-extract';
+import { extractTable, dedupeAppend, findNextPageControl, summarizeContainer } from '../shared/table-extract';
 import type { ContentToBackground } from '../shared/messages';
 import type { Script, Step, ClickStep, InputStep, WaitStep, ReadTableStep } from '../shared/types';
 
@@ -77,8 +77,30 @@ async function runStep(step: Step, index: number): Promise<void> {
 
 /** DOM 读取步骤:定位标记的表 → 逐行×逐格读渲染文本 → 经典页码翻页聚合去重 → 回传给
  *  background 存 CSV。全程只读已渲染 DOM,零额外网络请求(风控最友好、无 sign)。 */
+const READ_TABLE_RENDER_TIMEOUT_MS = 10_000;
+
+/** 轮询标记容器直到它至少有 1 行数据(重 React 页首屏晚渲染)或超时。返回读到的第一版表。 */
+async function waitForRenderedRows(selector: import('../shared/types').SelectorBundle, timeoutMs: number): Promise<Element | null> {
+  const start = Date.now();
+  let last: Element | null = null;
+  while (Date.now() - start < timeoutMs) {
+    if (abortRequested) break;
+    const el = findElement(selector);
+    if (el) {
+      last = el;
+      if (extractTable(el).rows.length > 0) return el;
+    }
+    await sleep(200);
+  }
+  return last;
+}
+
 async function runReadTable(step: ReadTableStep, index: number): Promise<void> {
-  const root = await waitForElement(step.selector, STEP_TIMEOUT_MS);
+  // 先等容器出现,再等它渲染出行——sycm 这类重 React 页 1 秒就读会读到空表(2026-07-24 栽点)。
+  await waitForElement(step.selector, STEP_TIMEOUT_MS);
+  const root = await waitForRenderedRows(step.selector, READ_TABLE_RENDER_TIMEOUT_MS);
+  if (!root) throw new Error('标记的表格容器没找到（选择器没命中,或页面结构变了）');
+
   const first = extractTable(root);
   let rows = first.rows;
   const headers = first.headers;
@@ -92,6 +114,7 @@ async function runReadTable(step: ReadTableStep, index: number): Promise<void> {
     if (!next || !isInteractable(next)) break;
     clickElement(next);
     await waitForMutationQuiet(3000);
+    await waitForRenderedRows(step.selector, 5000); // 等下一页行稳定再读
     await sleep(actionGapMs());
     const rootAgain = findElement(step.selector) ?? root;
     const before = rows.length;
@@ -100,7 +123,9 @@ async function runReadTable(step: ReadTableStep, index: number): Promise<void> {
   }
 
   if (rows.length === 0) {
-    throw new Error('标记的表格里没读到任何数据行（选择器没命中,或表还没渲染）');
+    // 结构诊断进错误消息 → replay/step-failed → 背景 log-buffer → get_recent_logs 可捞,
+    // 下次失败不用 Carl 手抓 DOM 就能看真实结构。
+    throw new Error('标记的表格里没读到任何数据行（选择器命中但没解析出行）| ' + summarizeContainer(root));
   }
   send({ type: 'replay/table-data', index, headers, rows, label: step.label });
 }

@@ -55,6 +55,45 @@ describe('extractTable — ARIA grid(role=grid/row/columnheader/gridcell)', () =
   });
 });
 
+describe('extractTable — div-grid(sycm 商品排行形态:无 <table>/role,行列全是带 class 的 div)', () => {
+  // 2026-07-24 端到端栽点根因:MVP 只认标准结构 → sycm div-grid 读出 0 行。放宽后应能读。
+  const grid = frag(`
+    <div class="rank-table-container">
+      <div class="rank-table-head-row">
+        <div class="cell">商品</div><div class="cell">支付金额</div><div class="cell">转化率</div>
+      </div>
+      <div class="rank-data-row">
+        <div class="cell">连衣裙A</div><div class="cell">1,083.00</div><div class="cell">+96.20%</div>
+      </div>
+      <div class="rank-data-row">
+        <div class="cell">卫衣B</div><div class="cell">2,540.50</div><div class="cell">-3.10%</div>
+      </div>
+    </div>`);
+
+  it('div class 行/格也能读', () => {
+    expect(extractTable(grid).rows).toEqual([
+      ['连衣裙A', '1,083.00', '+96.20%'],
+      ['卫衣B', '2,540.50', '-3.10%'],
+    ]);
+  });
+
+  it('div-grid 表头行(class 含 head)被识别为列名、不混进数据行', () => {
+    const t = extractTable(grid);
+    expect(t.headers).toEqual(['商品', '支付金额', '转化率']);
+    expect(t.rows).toHaveLength(2);
+  });
+
+  it('class 含 "row" 但不是真行(如 arrow / <2 格)不会被误当数据行', () => {
+    const g = frag(`
+      <div class="grid">
+        <div class="head-row"><div class="cell">A</div><div class="cell">B</div></div>
+        <div class="data-row"><div class="cell">x</div><div class="cell">y</div></div>
+        <span class="arrow-icon">↓</span>
+      </div>`);
+    expect(extractTable(g).rows).toEqual([['x', 'y']]);
+  });
+});
+
 describe('截断值原样保留(MVP 已知局限:不去 tooltip 捞完整值)', () => {
   const table = frag(`
     <table>

@@ -1026,6 +1026,9 @@ export function handleContentMessage(msg: ContentToBackground): void {
   }
 
   if (msg.type === 'replay/step-failed') {
+    // 背景侧记一笔失败原因(含 read-table 的结构诊断)——log-buffer 只拦背景 console,
+    // content 的 console 捞不到,所以在这里 warn 让 get_recent_logs 能看到失败详情。
+    console.warn('[webxport] replay step-failed @', msg.index, ':', msg.error);
     // 尾部「关弹窗」装饰性步骤超时 ≠ run 失败：导出多半已触发，文件还在服务端生成。
     // 判死 + cancelDrain 会让 50-80s 后落地的真文件无 session 可归档（2026-07-16
     // 淘宝星河栽点）。容错 = 当作 replay 正常收尾，照常进 drain 等 trailing download。
