@@ -56,7 +56,7 @@ const onClick = (e: MouseEvent) => {
     handleStep({
       kind: 'read-table',
       selector: buildSelectorBundle(container),
-      maxPages: 20,
+      maxPages: 50,
       label: '数据表',
       recordedAt: Date.now(),
       frameUrl: location.href,

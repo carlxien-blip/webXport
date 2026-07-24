@@ -7,6 +7,7 @@ import { describe, it, expect } from 'vitest';
 import {
   extractTable, rowsToCsv, dedupeAppend, findNextPageControl, cellText, cleanTable,
   pickRichestTextContainer, buildGuideHeader, assembleRegionOutput, rowKeySignature,
+  effectiveMaxPages, truncationWarningLine,
 } from '../src/shared/table-extract';
 
 function frag(html: string): Element {
@@ -132,6 +133,27 @@ describe('🆕 默认路径:区域渲染文本 + 引导头(交 AI agent 解析,�
   it('单页不加页分隔', () => {
     expect(assembleRegionOutput('t', ['only'])).not.toContain('--- 第');
   });
+
+  it('🔴 达上限截断:传警告 → ⚠️ 警告行紧跟引导头(在数据之前)', () => {
+    const out = assembleRegionOutput('商品排行', ['p1', 'p2'], truncationWarningLine(50));
+    expect(out).toContain('⚠️ 已达最大抓取页数 50');
+    expect(out).toContain('可能还有更多数据未抓取');
+    // 警告在引导头之后、数据之前
+    const wIdx = out.indexOf('⚠️'), headIdx = out.indexOf('【商品排行】'), pIdx = out.indexOf('p1');
+    expect(headIdx).toBeLessThan(wIdx);
+    expect(wIdx).toBeLessThan(pIdx);
+  });
+
+  it('🔴 正常到底(下一页禁用/没有):不传警告 → 输出无 ⚠️(别误报)', () => {
+    // Carl 的 20 商品 2 页正是这种——翻完真到底,不该出警告。
+    expect(assembleRegionOutput('商品排行', ['p1', 'p2'])).not.toContain('⚠️');
+  });
+});
+
+describe('effectiveMaxPages — 地板 50(老脚本 baked=20 不重录也翻到 50)', () => {
+  it('undefined → 50', () => { expect(effectiveMaxPages(undefined)).toBe(50); });
+  it('🔴 baked=20(Carl 老脚本)→ 50(地板生效)', () => { expect(effectiveMaxPages(20)).toBe(50); });
+  it('baked 更大 → 用 baked', () => { expect(effectiveMaxPages(100)).toBe(100); });
 });
 
 describe('pickRichestTextContainer — 空壳/稀疏时爬到含数据文本的富容器', () => {

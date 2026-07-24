@@ -1,7 +1,7 @@
 import { findElement, extractText } from '../shared/selector';
 import { checkSafety } from '../shared/safety';
 import { frameMatches } from '../shared/frame';
-import { pickRichestTextContainer, assembleRegionOutput, findNextPageControl, summarizeContainer, firstDataRowHtml, debugNextPageCandidates, describeTableSearch, describeTablePick, rowKeySignature } from '../shared/table-extract';
+import { pickRichestTextContainer, assembleRegionOutput, findNextPageControl, summarizeContainer, firstDataRowHtml, debugNextPageCandidates, describeTableSearch, describeTablePick, rowKeySignature, effectiveMaxPages, truncationWarningLine } from '../shared/table-extract';
 import type { ContentToBackground } from '../shared/messages';
 import type { Script, Step, ClickStep, InputStep, WaitStep, ReadTableStep } from '../shared/types';
 
@@ -133,13 +133,15 @@ async function runReadTable(step: ReadTableStep, index: number): Promise<void> {
 
   // antd 分页翻页:点 .ant-pagination-next → 等【数据行真的换了】(data-row-key 集合变化)再抓;
   // 到无下一页/禁用/达 maxPages/行没变 停。多页文本按 --- 第N页 --- 拼接。
-  const maxPages = step.maxPages ?? 1;
+  // maxPages 走地板 50(老脚本 baked=20 不重录也享受 50);brokeEarly 区分"真到底"vs"达上限被截断"。
+  const maxPages = effectiveMaxPages(step.maxPages);
   let prevSig = rowKeySignature(region0);
   const seenSigs = new Set<string>([prevSig].filter(Boolean));
+  let brokeEarly = false; // true = 因真到底/行没变/中止而停(数据完整);false 到循环结束 = 达 maxPages 上限
   for (let p = 1; p < maxPages; p++) {
-    if (abortRequested) break;
+    if (abortRequested) { brokeEarly = true; break; }
     const next = findNextPageControl(document);
-    if (!next || !isInteractable(next)) { pageTrace.push('停:没有可点的下一页'); break; }
+    if (!next || !isInteractable(next)) { pageTrace.push('停:没有可点的下一页(真到底)'); brokeEarly = true; break; }
     const nextDesc = (next.getAttribute('class') || next.tagName).slice(0, 32);
     clickElement(next);
     await waitForMutationQuiet(3000);
@@ -150,19 +152,23 @@ async function runReadTable(step: ReadTableStep, index: number): Promise<void> {
     const t = regionInnerText(region);
     // 行签名变了(有 data-row-key)优先;没有 row-key 时退回整页文本比较。
     const changed = sig ? (sig !== prevSig && !seenSigs.has(sig)) : !pageTexts.includes(t);
-    if (!changed) { pageTrace.push(`点[${nextDesc}] 行没变→停(rows=${sig.split(',').filter(Boolean).length})`); break; }
+    if (!changed) { pageTrace.push(`点[${nextDesc}] 行没变→停(到底/重复,rows=${sig.split(',').filter(Boolean).length})`); brokeEarly = true; break; }
     pageTexts.push(t);
     pageTrace.push(`点[${nextDesc}] → 第${p + 1}页 rows=${sig.split(',').filter(Boolean).length}`);
     prevSig = sig;
     if (sig) seenSigs.add(sig);
   }
+  // 截断判定:循环没 break(跑满 maxPages)且此刻仍有可点的下一页 = 被上限截断,数据不全 → 大声警告。
+  const stillMore = !!findNextPageControl(document) && isInteractable(findNextPageControl(document)!);
+  const truncated = !brokeEarly && stillMore;
+  if (truncated) pageTrace.push(`⚠️ 达上限 ${maxPages} 页仍有下一页 → 数据可能不完整`);
 
   if (pageTexts.every(t => t.trim().length === 0)) {
     // 结构诊断进错误 → replay/step-failed → 背景 log-buffer → get_recent_logs 可捞。
     throw new Error('标记的表格里没读到任何渲染文本 | ' + summarizeContainer(marked) + ' | ' + describeTableSearch(marked));
   }
   const title = step.label || document.title || '数据表';
-  const text = assembleRegionOutput(title, pageTexts);
+  const text = assembleRegionOutput(title, pageTexts, truncated ? truncationWarningLine(maxPages) : undefined);
   // 诊断随成功结果回传:第一数据行 outerHTML + 「下一页」候选,帮协调者核对结构/翻页。
   send({
     type: 'replay/table-data',

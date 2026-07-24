@@ -16,7 +16,8 @@
 - **🔴 manifest 已 bump 0.3.49 → 0.3.50**。mcp-server 未碰不 publish。zip 从隔离 worktree @ 干净 commit 构建(见部署清单)。
 
 - **🩹 翻页三修(2026-07-24,核心已通富度31/真数据/1492chars,但只抓第 1 页;后台共 2 页 20 商品、该表无"每页显示"设置必须翻页)**:病灶=`findNextPageControl` 把 `span.ant-tabs-tab-next`(标签页切换箭头)误当下一页。修:①**精准锚 antd 分页** `.ant-pagination-next`(未禁用,禁用态看祖先 li 的 `.ant-pagination-disabled`/aria-disabled),取其可点 `<a>`/`<button>`;通用兜底只在**分页容器**内找(`.ant-pagination`/`[class*=paginat|pager]`/nav),**显式排除 tabs/面包屑/分页项**;②**翻页判定=行真换了**:antd 每行带 `data-row-key="商品ID"`,`rowKeySignature` 取其集合,点下一页后 `waitForRowKeysChange` 等 row-key 集合变化再抓(无 row-key 退回文本比较);按 row-key 去重防重复页;③**诊断增强** `pageDiag`(每页点了哪个控件+行数+到第几页停)+ `debugNextPageCandidates` 改列分页容器候选+标干扰项 → 背景 log → get_recent_logs。fixture:antd 分页 + tabs 干扰项 → 选分页 next 不选 tabs;禁用态→停;row-key 签名判定。
-- **验收(翻页三修后)**:`tsc` 0;`npx vitest run` **282/282**(+7:findNextPageControl 精准锚 antd/排 tabs/禁用/分页容器通用 ×4 + rowKeySignature ×3);`npm run build` 干净。
+- **🛡️ 防截断两小改(2026-07-24,翻页三修 live 通过=20 商品两页完整后,Carl 拍板发版前加)**:①**maxPages 20→50**:recorder 录制默认 50;replay 端 `effectiveMaxPages` 设**地板 50**(`Math.max(baked??50,50)`)——Carl 现有 baked=20 的老脚本不重录也享受 50。②**到顶大声警告(防 AI 把半份当全份)**:翻页因**达 maxPages 上限而停且仍有可点下一页**(`!brokeEarly && stillMore`)= 被截断 → `.txt` 引导头紧跟处插 `⚠️ 已达最大抓取页数 N,可能还有更多数据未抓取——本次数据可能不完整。`;**真到底(下一页禁用/没有/行没变)不警告**(Carl 20 商品 2 页正是这种,不误报)。区分靠 `brokeEarly` 标志。
+- **验收(防截断后)**:`tsc` 0;`npx vitest run` **287/287**(翻页三修 +7 + 防截断 +5:assembleRegionOutput 截断警告位置/正常不误报 ×2 + effectiveMaxPages 地板 ×3);`npm run build` 干净。
 
 **🔴 服务器部署步骤(待执行,等 Carl live 验 + 协调者 GO,先别跑)**:
 1. `scp webxport-0.3.50.zip root@39.105.33.77:/var/www/webxport-site/public/webxport-0.3.50.zip`

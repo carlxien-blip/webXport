@@ -421,13 +421,25 @@ export function buildGuideHeader(title: string): string {
   return `【${title}】表格原始文本(半结构化渲染文本)。请解析为结构化数据:识别表头、逐行商品(商品名+ID)、各指标的数值与环比(如 645.26 / -2.03%,"-"=无对比),忽略"流销词趋/趋势详情关注/运营策略/智能诊断建议/创建测图任务"等操作按钮噪音。`;
 }
 
-/** 组装最终产物:引导头 + 各页渲染文本(多页时页间插 `--- 第N页 ---` 分隔)。 */
-export function assembleRegionOutput(title: string, pageTexts: string[]): string {
-  const head = buildGuideHeader(title);
+/** 组装最终产物:引导头(+ 可选截断警告,紧跟引导头显眼处)+ 各页渲染文本
+ *  (多页时页间插 `--- 第N页 ---` 分隔)。 */
+export function assembleRegionOutput(title: string, pageTexts: string[], truncationWarning?: string): string {
+  const head = buildGuideHeader(title) + (truncationWarning ? '\n' + truncationWarning : '');
   const pages = pageTexts.filter(t => t != null);
   if (pages.length <= 1) return head + '\n\n' + (pages[0] ?? '');
   const body = pages.map((t, i) => `--- 第${i + 1}页 ---\n${t}`).join('\n\n');
   return head + '\n\n' + body;
+}
+
+/** 有效翻页上限:地板 50——即使脚本 baked 了更小的值(如老脚本 maxPages=20),也至少翻到 50 页,
+ *  这样存量脚本不重录也能抓更全(2026-07-24 防截断)。baked 更大则用 baked。 */
+export function effectiveMaxPages(baked?: number): number {
+  return Math.max(baked ?? 50, 50);
+}
+
+/** 达上限被截断时的警告(放引导头附近显眼处)——让无人值守的 AI 调用方一眼知道没抓全、别把半份当全份。 */
+export function truncationWarningLine(maxPages: number): string {
+  return `⚠️ 已达最大抓取页数 ${maxPages}，可能还有更多数据未抓取——本次数据可能不完整。`;
 }
 
 // ─────────────────────────────────────────────────────────────────────
