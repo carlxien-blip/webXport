@@ -7,7 +7,17 @@ export type ContentToBackground =
   | { type: 'replay/step-failed'; index: number; error: string }
   | { type: 'replay/frame-switch'; index: number }
   | { type: 'replay/complete' }
-  | { type: 'replay/table-data'; index: number; headers: string[]; rows: string[][]; label?: string }
+  | {
+      type: 'replay/table-data';
+      index: number;
+      headers: string[];
+      rows: string[][];
+      label?: string;
+      /** 诊断(get_recent_logs 可捞):第一条数据行 outerHTML(截断)+ 「下一页」候选,
+       *  让协调者看清 sycm 真实嵌套、验证清洗对不对、翻页为何没触发。 */
+      firstRowHtml?: string;
+      nextPageCandidates?: string[];
+    }
   | {
       type: 'rec/response-body';
       url: string;

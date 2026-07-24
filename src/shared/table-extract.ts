@@ -153,17 +153,51 @@ function rowKey(row: string[]): string {
   return row.join('');
 }
 
-/** 在 scope 内找「下一页」可点控件(文本含 下一页/下页/Next,可见且未禁用)。
- *  未找到 → null(无翻页)。禁用判定:disabled 属性 / aria-disabled / class 含 disabled。 */
+const NEXT_TEXT_RE = /^(下一?页|next\s*page?|next|›|»|→|>)$/i;
+const PREV_RE = /上一?页|prev|‹|«|←|</i;
+
+/** 在 scope 内找「下一页」可点控件。放宽(2026-07-24 sycm 翻页没触发):
+ *  文本正好是 下一页/下页/Next/符号,或 aria-label 含下一页/next,或 class 含 next(且文本短)。
+ *  排除「上一页/prev」、排除禁用(disabled / aria-disabled / class 含 disabled)。找不到 → null。 */
 export function findNextPageControl(scope: ParentNode): Element | null {
-  const cands = scope.querySelectorAll('a, button, li, span, [role="button"]');
+  const cands = scope.querySelectorAll('a, button, li, span, i, [role="button"], [class*="next" i]');
   for (const el of Array.from(cands)) {
-    const t = cellText(el);
-    if (!/^(下一?页|next\s*page?|next|›|»)$/i.test(t)) continue;
     if (isDisabled(el)) continue;
-    return el;
+    const t = cellText(el);
+    const aria = el.getAttribute('aria-label') ?? '';
+    const cls = el.getAttribute('class') ?? '';
+    if (PREV_RE.test(t) || /prev/i.test(cls) || PREV_RE.test(aria)) continue; // 别把「上一页」当下一页
+    const looksNext =
+      NEXT_TEXT_RE.test(t) ||
+      /下一页|next\s*page/i.test(aria) ||
+      (/(^|[\s_-])next($|[\s_-])/i.test(cls) && t.length < 12);
+    if (looksNext) return el;
   }
   return null;
+}
+
+/** 诊断:列出「像下一页」的候选(文本/class/aria/disabled),帮定位翻页为什么没触发。
+ *  返回紧凑串数组,dump 进背景日志(get_recent_logs 可捞)。 */
+export function debugNextPageCandidates(scope: ParentNode, max = 8): string[] {
+  const out: string[] = [];
+  const cands = scope.querySelectorAll('a, button, li, span, i, [role="button"], [class*="next" i], [class*="page" i]');
+  for (const el of Array.from(cands)) {
+    const t = cellText(el);
+    const cls = el.getAttribute('class') ?? '';
+    const aria = el.getAttribute('aria-label') ?? '';
+    if (!(/页|next|page|›|»|→|<|>/i.test(t) || /next|page/i.test(cls) || /页|next/i.test(aria))) continue;
+    out.push(`${el.tagName.toLowerCase()} txt="${t.slice(0, 16)}" cls="${cls.slice(0, 40)}" aria="${aria.slice(0, 16)}" disabled=${isDisabled(el)}`);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+/** 诊断:标记容器里第一条数据行的 outerHTML(截断),让人看清 sycm 真实 名-ID/数值-环比 的嵌套。 */
+export function firstDataRowHtml(root: Element, maxLen = 1600): string {
+  for (const row of collectRows(root)) {
+    if (!isHeaderRow(row)) return (row.outerHTML || '').slice(0, maxLen);
+  }
+  return '(无数据行)';
 }
 
 function isDisabled(el: Element): boolean {
@@ -198,4 +232,87 @@ function csvEscape(field: string): string {
     return '"' + field.replace(/"/g, '""') + '"';
   }
   return field;
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// 数据清洗(2026-07-24,拿 sycm 商品排行真实 CSV 当证据修毛边)。
+// 原则:检测到该形态才拆,别无脑改所有站(保通用性)。全纯函数、fixture 可测。
+//   ① 名-ID 粘一格 → 拆「商品名 / 商品ID」两列(仅当该列多数含 ID:数字)。
+//   ② 数值粘环比 → 拆「值 / 环比」两列(仅当该列多数匹配 <数值><±pct>%)。
+//   ③ 整列全空 → 丢。
+//   ④ 非数据行(不含 ID:数字 的行,如尾部按钮/诊断建议块)→ 丢(仅当整表是 ID 形态)。
+// ─────────────────────────────────────────────────────────────────────
+
+/** 「ID:数字」——阿里系商品行都带商品ID,用它认名-ID 列 + 认真数据行。 */
+const ID_RE = /ID[:：]\s*(\d+)/;
+/** 名在前、ID 在后:抓 ID 前的商品名 + ID 数字,ID 之后的 UI 噪声(较昨日同时段/流销词…)丢掉。 */
+const NAME_ID_RE = /^([\s\S]*?)ID[:：]\s*(\d+)/;
+/** 「数值 + 带符号环比%」粘一起:518.46-21.28% / 10-23.08% / 88.00+5.20%。
+ *  值不带符号(金额/次数为正),环比带 +/-;从符号处切开。 */
+const VALUE_RATIO_RE = /^([\d,]+(?:\.\d+)?)\s*([+-]\d+(?:\.\d+)?%)$/;
+
+function isMostly(col: string[], pred: (s: string) => boolean, frac = 0.5): boolean {
+  const nonEmpty = col.filter(s => s.trim() !== '');
+  if (nonEmpty.length === 0) return false;
+  return nonEmpty.filter(pred).length / nonEmpty.length >= frac;
+}
+
+function padRow(r: string[], width: number): string[] {
+  const c = r.slice();
+  while (c.length < width) c.push('');
+  return c;
+}
+
+/** 清洗结构化表 → 更干净的结构化表。检测到 sycm 形态才做对应拆分,否则(如普通表)基本原样。 */
+export function cleanTable(table: TableData): TableData {
+  const width = Math.max(table.headers.length, ...table.rows.map(r => r.length), 0);
+  if (width === 0) return table;
+  const rows = table.rows.map(r => padRow(r, width));
+  const headers = padRow(table.headers, width);
+
+  // 整表是否 ID 形态(有一列多数含 ID:数字)——决定要不要按 ID 过滤非数据行 + 拆名/ID。
+  const idShaped = rows.length > 0 && Array.from({ length: width }, (_, i) => rows.map(r => r[i]))
+    .some(col => isMostly(col, c => ID_RE.test(c)));
+
+  // ④ 非数据行过滤:ID 形态下,丢掉整行都不含 ID 的(尾部按钮/诊断建议块)。
+  const bodyRows = idShaped ? rows.filter(r => r.some(c => ID_RE.test(c))) : rows;
+
+  const outHeaders: string[] = [];
+  const outCols: string[][] = [];
+  for (let i = 0; i < width; i++) {
+    const col = bodyRows.map(r => r[i] ?? '');
+    // ③ 整列全空 → 丢
+    if (col.every(c => c.trim() === '')) continue;
+    // ① 名-ID 列 → 拆两列
+    if (idShaped && isMostly(col, c => ID_RE.test(c))) {
+      const names: string[] = [], ids: string[] = [];
+      for (const c of col) {
+        const m = c.match(NAME_ID_RE);
+        if (m) { names.push(m[1].trim()); ids.push(m[2]); }
+        else { names.push(c.trim()); ids.push(''); }
+      }
+      outHeaders.push('商品名'); outCols.push(names);
+      outHeaders.push('商品ID'); outCols.push(ids);
+      continue;
+    }
+    // ② 数值-环比列 → 拆两列
+    if (isMostly(col, c => VALUE_RATIO_RE.test(c))) {
+      const vals: string[] = [], ratios: string[] = [];
+      for (const c of col) {
+        const m = c.match(VALUE_RATIO_RE);
+        if (m) { vals.push(m[1]); ratios.push(m[2]); }
+        else { vals.push(c); ratios.push(''); }
+      }
+      const h = headers[i]?.trim() || `列${i + 1}`;
+      outHeaders.push(h); outCols.push(vals);
+      outHeaders.push(h + '环比'); outCols.push(ratios);
+      continue;
+    }
+    // 普通列 → 原样
+    outHeaders.push(headers[i]?.trim() || `列${i + 1}`);
+    outCols.push(col);
+  }
+
+  const outRows = bodyRows.map((_, r) => outCols.map(col => col[r]));
+  return { headers: outHeaders, rows: outRows };
 }

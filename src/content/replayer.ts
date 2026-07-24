@@ -1,7 +1,7 @@
 import { findElement, extractText } from '../shared/selector';
 import { checkSafety } from '../shared/safety';
 import { frameMatches } from '../shared/frame';
-import { extractTable, dedupeAppend, findNextPageControl, summarizeContainer } from '../shared/table-extract';
+import { extractTable, dedupeAppend, findNextPageControl, summarizeContainer, firstDataRowHtml, debugNextPageCandidates } from '../shared/table-extract';
 import type { ContentToBackground } from '../shared/messages';
 import type { Script, Step, ClickStep, InputStep, WaitStep, ReadTableStep } from '../shared/types';
 
@@ -127,7 +127,16 @@ async function runReadTable(step: ReadTableStep, index: number): Promise<void> {
     // 下次失败不用 Carl 手抓 DOM 就能看真实结构。
     throw new Error('标记的表格里没读到任何数据行（选择器命中但没解析出行）| ' + summarizeContainer(root));
   }
-  send({ type: 'replay/table-data', index, headers, rows, label: step.label });
+  // 诊断随成功结果一并回传:第一条数据行 outerHTML + 「下一页」候选,让协调者验证清洗/翻页。
+  send({
+    type: 'replay/table-data',
+    index,
+    headers,
+    rows,
+    label: step.label,
+    firstRowHtml: firstDataRowHtml(root),
+    nextPageCandidates: debugNextPageCandidates(document),
+  });
 }
 
 async function runClick(step: ClickStep): Promise<void> {

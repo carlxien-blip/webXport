@@ -5,7 +5,7 @@
 
 import { describe, it, expect } from 'vitest';
 import {
-  extractTable, rowsToCsv, dedupeAppend, findNextPageControl, cellText,
+  extractTable, rowsToCsv, dedupeAppend, findNextPageControl, cellText, cleanTable,
 } from '../src/shared/table-extract';
 
 function frag(html: string): Element {
@@ -136,6 +136,75 @@ describe('findNextPageControl', () => {
   });
   it('aria-disabled 的下一页 → null', () => {
     const pager = frag('<div><button aria-disabled="true">下一页</button></div>');
+    expect(findNextPageControl(pager)).toBeNull();
+  });
+});
+
+describe('cleanTable — sycm 商品排行真实毛边清洗(检测到形态才拆,保通用性)', () => {
+  // 贴近真实 sycm 输出:名+ID+UI噪音粘一格、数值+环比粘一格、空列、尾部按钮行。
+  const raw = {
+    headers: ['商品', '', '支付金额', '曝光'],
+    rows: [
+      ['香菜牛肉下酒菜零食ID:1057623142007较昨日同时段流销词', '', '518.46-21.28%', '10-23.08%'],
+      ['卫衣BID:2003较昨日同时段流销词', '', '2540.50+5.20%', '88+0.00%'],
+      ['趋势详情关注运营策略智能诊断建议激活动销', '', '', ''], // 非数据行(无 ID)
+    ],
+  };
+
+  it('① 名-ID 拆两列(丢 ID 后的 UI 噪音)', () => {
+    const t = cleanTable(raw);
+    const nameCol = t.headers.indexOf('商品名');
+    const idCol = t.headers.indexOf('商品ID');
+    expect(nameCol).toBeGreaterThanOrEqual(0);
+    expect(idCol).toBeGreaterThanOrEqual(0);
+    expect(t.rows[0][nameCol]).toBe('香菜牛肉下酒菜零食');
+    expect(t.rows[0][idCol]).toBe('1057623142007');
+    expect(t.rows[1][idCol]).toBe('2003');
+  });
+
+  it('② 数值-环比拆两列(518.46 / -21.28%,10 / -23.08%)', () => {
+    const t = cleanTable(raw);
+    const v = t.headers.indexOf('支付金额');
+    const vr = t.headers.indexOf('支付金额环比');
+    expect(t.rows[0][v]).toBe('518.46');
+    expect(t.rows[0][vr]).toBe('-21.28%');
+    const e = t.headers.indexOf('曝光');
+    const er = t.headers.indexOf('曝光环比');
+    expect(t.rows[0][e]).toBe('10');
+    expect(t.rows[0][er]).toBe('-23.08%');
+  });
+
+  it('③ 整列全空 → 丢(第二列商品图/勾选列消失)', () => {
+    const t = cleanTable(raw);
+    expect(t.headers).not.toContain('');
+    expect(t.rows.every(r => r.length === t.headers.length)).toBe(true);
+  });
+
+  it('④ 非数据行(无 ID:数字)被剔除', () => {
+    const t = cleanTable(raw);
+    expect(t.rows).toHaveLength(2); // 尾部按钮行被滤掉
+    expect(JSON.stringify(t.rows)).not.toContain('智能诊断建议');
+  });
+
+  it('🔴 通用性:普通表(无 ID、无环比粘连)基本原样,不被瞎拆', () => {
+    const plain = { headers: ['名称', '数量'], rows: [['苹果', '3'], ['梨', '5']] };
+    const t = cleanTable(plain);
+    expect(t.headers).toEqual(['名称', '数量']);
+    expect(t.rows).toEqual([['苹果', '3'], ['梨', '5']]);
+  });
+});
+
+describe('findNextPageControl — 放宽(sycm 翻页没触发的修复)', () => {
+  it('class 含 next 的图标控件(无「下一页」文本)也能识别', () => {
+    const pager = frag('<div class="pagination"><i class="prev-btn">‹</i><i class="btn-next">›</i></div>');
+    expect(findNextPageControl(pager)?.getAttribute('class')).toBe('btn-next');
+  });
+  it('aria-label=下一页 的按钮能识别', () => {
+    const pager = frag('<div><button aria-label="下一页"><svg></svg></button></div>');
+    expect(findNextPageControl(pager)?.tagName.toLowerCase()).toBe('button');
+  });
+  it('不把「上一页」误当下一页', () => {
+    const pager = frag('<div><a class="prev">上一页</a><a>1</a></div>');
     expect(findNextPageControl(pager)).toBeNull();
   });
 });

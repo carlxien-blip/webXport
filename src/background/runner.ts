@@ -6,7 +6,7 @@ import { recordRunResult } from './storage';
 import { deliverToFrame, resolveFrameId } from './inject';
 import { replayApiChain } from './api-replay';
 import { applyValuesToChains, resolveValues, detectStaleExport, isJdDownloadCenterChain, isJztReportChain, isSycmFetchDataChain, downloadCenterUrlFromSteps, pickReportDate } from './api-params';
-import { rowsToCsv } from '../shared/table-extract';
+import { rowsToCsv, cleanTable } from '../shared/table-extract';
 import { hasRequestBoundSignHeaders } from '../shared/signing';
 import { isSycmAutoUpdateLocked } from '../shared/date-mode';
 import { detectLoginExpiry } from '../shared/login-expiry';
@@ -984,9 +984,16 @@ async function dispatchReplay(tabId: number, script: Script, fromIndex: number):
 /** DOM 读取步骤回传的结构化表 → CSV → chrome.downloads(归档进 webxport/<folder>/,
  *  downloads.ts 的 onDeterminingFilename 接管前缀)。UTF-8 + BOM 让 Excel 正确识别中文。
  *  MVP 用 data: URL(商品排行这类小表足够;超大表二期改 Blob)。 */
-function saveTableCsv(msg: { headers: string[]; rows: string[][]; label?: string }): void {
+function saveTableCsv(msg: { headers: string[]; rows: string[][]; label?: string; firstRowHtml?: string; nextPageCandidates?: string[] }): void {
   if (!active) return;
-  const csv = rowsToCsv({ headers: msg.headers, rows: msg.rows });
+  // 结构诊断进背景日志(content console 捞不到,这里 log 让 get_recent_logs 能看到真实嵌套)。
+  if (msg.firstRowHtml) console.log('[webxport][read-table] 第一数据行 outerHTML:', msg.firstRowHtml);
+  if (msg.nextPageCandidates?.length) console.log('[webxport][read-table] 下一页候选:', msg.nextPageCandidates.join(' ‖ '));
+  else console.log('[webxport][read-table] 下一页候选: (无——翻页可能因此没触发)');
+  // 清洗:名-ID 拆列 / 数值-环比拆列 / 空列丢 / 非数据行滤(检测到形态才拆,不打坏通用性)。
+  const cleaned = cleanTable({ headers: msg.headers, rows: msg.rows });
+  console.log('[webxport][read-table] 清洗:', msg.rows.length, '行→', cleaned.rows.length, '行,', (msg.headers.length || (msg.rows[0]?.length ?? 0)), '列→', cleaned.headers.length, '列');
+  const csv = rowsToCsv(cleaned);
   const url = 'data:text/csv;charset=utf-8,' + encodeURIComponent('﻿' + csv);
   const d = new Date();
   const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
