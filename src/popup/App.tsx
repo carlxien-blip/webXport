@@ -1479,7 +1479,30 @@ function McpVersionMismatchBanner({ mcpState }: { mcpState: McpStateWire | null 
   );
 }
 
+/** 这条脚本是不是「读取页面数据」类(录制时标了数据表)。读 DOM 脚本身份独立、
+ *  文案自成一套(说"读取"不说"导出/下载"),别和下载脚本混用同一套结果文案。 */
+function isReadTableScript(script: Script): boolean {
+  return (script.steps ?? []).some((s) => s.kind === 'read-table');
+}
+
+/** 从 run 判断这次跑的是不是读表脚本:成功产 .txt(渲染文本)/ 失败错误串是读表专属。 */
+function isReadTableRun(run: RunResult): boolean {
+  if (run.status === 'success') return run.downloadedFiles.some((f) => /\.txt$/i.test(f));
+  return /标记的表格|没读到任何渲染文本/.test(run.error ?? '');
+}
+
 function DateModeBadge({ script }: { script: Script }) {
+  // 读表脚本读的是当前页面呈现的数据、不是按日期导出 → 不套日期标签,单独身份。
+  if (isReadTableScript(script)) {
+    return (
+      <span
+        title="读的是当前页面呈现的数据，交给 AI 解析（不是按日期导出文件）"
+        className="px-1.5 py-0.5 rounded text-[10px] border whitespace-nowrap bg-sky-50 text-sky-700 border-sky-200 flex-shrink-0"
+      >
+        📄 读取页面数据
+      </span>
+    );
+  }
   const mode = computeDateMode(script);
   const { text, tooltip, color } = dateModeLabel(mode);
   const cls =
@@ -1539,6 +1562,12 @@ function LastRunBadge({ run }: { run: RunResult }) {
 }
 
 function describeRun(run: RunResult): string {
+  // 读表脚本:说"读取",别说"导出/下载"(它产的是给 AI 的文本、不是导出文件)。
+  if (isReadTableRun(run)) {
+    if (run.status === 'success') return '读到数据 · 已交 AI 解析';
+    if (run.status === 'aborted') return '已中止';
+    return '没读到数据 · 重新标记表格再试';
+  }
   if (run.status === 'success') return `成功，${run.downloadedFiles.length} 个文件${runModeSuffix(run.mode)}`;
   if (run.status === 'aborted') return '已中止';
   return `失败 — ${humanizeError(run.error)}`;
@@ -1578,6 +1607,25 @@ function humanizeError(raw: string | undefined): string {
  *  whole error message and tells them whether the diagnostic was auto-sent. */
 function FailureDetail({ run, reportingOn }: { run: RunResult; reportingOn: boolean }) {
   if (run.status !== 'failed' || !run.error) return null;
+  // 读表脚本抓空:八成是标错了区域,让用户自己重标最快,别引导"等作者修"。
+  if (isReadTableRun(run)) {
+    return (
+      <div className="mt-1 p-2 rounded bg-amber-50 border border-amber-200 text-xs">
+        <div className="text-amber-900 leading-snug font-medium">
+          没读到数据。多半是标错了地方（标的不是表格），或者表格还没加载出来。
+        </div>
+        <div className="mt-1 text-amber-800">
+          重新录一遍、点「标记表格」把要读的表格标准一点，再跑一次。
+        </div>
+        <details className="mt-1">
+          <summary className="cursor-pointer text-neutral-400 select-none">技术细节</summary>
+          <div className="font-mono text-amber-700/80 whitespace-pre-wrap break-words leading-snug mt-1">
+            {run.error}
+          </div>
+        </details>
+      </div>
+    );
+  }
   return (
     <div className="mt-1 p-2 rounded bg-red-50 border border-red-200 text-xs">
       <div className="text-red-800 leading-snug font-medium">
@@ -2032,7 +2080,7 @@ function CopyAiPromptButton({ scripts }: { scripts: Script[] }) {
 
 function StepRow({ index, step }: { index: number; step: Step }) {
   const icon =
-    step.kind === 'click' ? '👆' : step.kind === 'input' ? '⌨️' : step.kind === 'read-table' ? '📊' : '⏱';
+    step.kind === 'click' ? '👆' : step.kind === 'input' ? '⌨️' : step.kind === 'read-table' ? '📄' : '⏱';
   return (
     <li className="border-l-2 border-neutral-200 pl-2 py-0.5">
       <div className="flex items-baseline gap-2">
@@ -2051,7 +2099,7 @@ function describeStep(step: Step): string {
   const target = humanTargetName(step.selector);
   if (step.kind === 'click') return `点击 ${target}`;
   if (step.kind === 'read-table') {
-    return `读取数据表 ${target} → CSV${step.maxPages && step.maxPages > 1 ? `（翻页最多 ${step.maxPages} 页）` : ''}`;
+    return `读取数据表 ${target} → 交 AI 解析${step.maxPages && step.maxPages > 1 ? `（翻页最多 ${step.maxPages} 页）` : ''}`;
   }
   const valuePreview = step.value.length > 30 ? step.value.slice(0, 30) + '…' : step.value;
   return `在 ${target} 输入「${valuePreview}」`;
