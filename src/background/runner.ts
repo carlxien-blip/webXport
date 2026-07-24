@@ -984,9 +984,10 @@ async function dispatchReplay(tabId: number, script: Script, fromIndex: number):
 /** DOM 读取步骤回传的结构化表 → CSV → chrome.downloads(归档进 webxport/<folder>/,
  *  downloads.ts 的 onDeterminingFilename 接管前缀)。UTF-8 + BOM 让 Excel 正确识别中文。
  *  MVP 用 data: URL(商品排行这类小表足够;超大表二期改 Blob)。 */
-function saveReadTableResult(msg: { text?: string; headers?: string[]; rows?: string[][]; label?: string; firstRowHtml?: string; nextPageCandidates?: string[] }): void {
+function saveReadTableResult(msg: { text?: string; headers?: string[]; rows?: string[][]; label?: string; firstRowHtml?: string; nextPageCandidates?: string[]; pickDiag?: string }): void {
   if (!active) return;
   // 结构诊断进背景日志(content console 捞不到,这里 log 让 get_recent_logs 能看到真实结构)。
+  if (msg.pickDiag) console.log('[webxport][read-table] 选区:', msg.pickDiag);
   if (msg.firstRowHtml) console.log('[webxport][read-table] 第一数据行 outerHTML:', msg.firstRowHtml);
   if (msg.nextPageCandidates?.length) console.log('[webxport][read-table] 下一页候选:', msg.nextPageCandidates.join(' ‖ '));
   else console.log('[webxport][read-table] 下一页候选: (无——翻页可能因此没触发)');

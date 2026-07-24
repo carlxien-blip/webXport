@@ -20,6 +20,8 @@ export type ContentToBackground =
        *  让协调者看清 sycm 真实嵌套、验证清洗对不对、翻页为何没触发。 */
       firstRowHtml?: string;
       nextPageCandidates?: string[];
+      /** 选区诊断:文本容器从哪来(标记自身/就近爬/全页扫)+ 数据行富度。 */
+      pickDiag?: string;
     }
   | {
       type: 'rec/response-body';

@@ -150,9 +150,35 @@ describe('pickRichestTextContainer — 空壳/稀疏时爬到含数据文本的�
     expect(picked.textContent).toContain('ID:1002');
   });
 
-  it('🔴 标记区已含足够数据(≥2 ID)→ 原样返回,不误爬', () => {
-    const box = frag('<div class="box"><div>甲ID:1</div><div>乙ID:2</div></div>');
+  it('🔴 标记区已含足够数据→ 原样返回,不误爬(普通表不回归)', () => {
+    const box = frag('<table><tbody><tr><td>甲</td><td>1</td></tr><tr><td>乙</td><td>2</td></tr></tbody></table>');
     expect(pickRichestTextContainer(box)).toBe(box);
+  });
+
+  it('🔴🔴 标到空壳 .ant-table + 真数据在同页【另一个】.ant-table → 全页扫兜到有 16 行那个', () => {
+    // Live 栽点:就近爬只到空壳所在 wrapper(1 候选=空壳),够不到真数据容器 → 全页 fallback。
+    const dataRows = Array.from({ length: 16 }, (_, i) =>
+      `<tr><td>商品${i}ID:${1000 + i}</td><td>645.26 -2.03%</td></tr>`).join('');
+    const page = frag(`
+      <div id="page">
+        <div class="ant-table ant-table-em">
+          <table class="ant-table-fixed">
+            <thead><tr><th>商品</th><th>金额</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div class="ant-table ant-table-real">
+          <table><thead><tr><th>商品</th><th>金额</th></tr></thead>
+          <tbody>${dataRows}</tbody></table>
+        </div>
+      </div>`);
+    document.body.appendChild(page); // ownerDocument 全页扫需要挂进 document
+    const shell = page.querySelector('.ant-table-em table.ant-table-fixed')!;
+    const picked = pickRichestTextContainer(shell);
+    expect(picked.className).toContain('ant-table-real');
+    // 读它的确是 16 行数据
+    expect(extractTable(picked).rows.length).toBe(16);
+    document.body.removeChild(page);
   });
 });
 

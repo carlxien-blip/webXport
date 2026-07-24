@@ -297,24 +297,64 @@ function csvEscape(field: string): string {
 // 下面 extractTable / cleanTable 等【结构化解析】保留作可选"结构化CSV"模式,不接默认路径。
 // ─────────────────────────────────────────────────────────────────────
 
-/** 挑「渲染文本最富」的容器:标记元素若已含足够数据行文本(≥2 个 ID:数字)就用它;
- *  否则(空壳/稀疏)往上爬(≤6 层,到 .ant-table wrapper 停),选含 ID:数字 最多的祖先。
- *  参考实验启发式「选 .ant-table 中 ID 数最多的」。非 ID 站点无更富祖先 → 原样返标记元素(不误爬)。 */
+/** 「数据行富度」信号(通用,不写死 sycm 的 ID:数字):容器里长得像数据行的数量——
+ *  重复的 `tr`/`[class*="row"]` 且 ≥2 格 计 1;`ID:数字` 每个额外加权。对任意站的"标到
+ *  空壳/装饰元素"都能拿它兜到真数据区。 */
+function dataRichness(el: Element): number {
+  let rowScore = 0;
+  for (const r of Array.from(el.querySelectorAll('tr, [class*="row" i]'))) {
+    const cells = r.querySelectorAll('td, th, [role="gridcell"], [role="cell"], [class*="cell" i], [class*="col" i]').length
+      || r.children.length;
+    if (cells >= 2) rowScore++;
+  }
+  const idBonus = (el.textContent ?? '').match(/ID[:：]\s*\d{4,}/g)?.length ?? 0;
+  return rowScore + idBonus * 2;
+}
+
+const MIN_RICH = 2;
+
+/** 挑「渲染文本最富」的容器,三层:
+ *  ① 标记元素自身就有数据(≥2 数据行富度)→ 直接读(普通表不回归);
+ *  ② 就近往上爬(≤6 层 / 到 .ant-table wrapper),找更富的祖先;
+ *  ③ 都稀疏(antd 空壳诱饵表)→ 全页面扫候选容器(.ant-table → [class*=table]/[class*=content]),
+ *     按数据行富度挑最高的那个(参考实验里"全页扫、选数据最多的"),并列偏向离标记近的。 */
 export function pickRichestTextContainer(marked: Element): Element {
-  const idCount = (el: Element) => (el.textContent ?? '').match(/ID[:：]\s*\d/g)?.length ?? 0;
-  if (idCount(marked) >= 2) return marked;
-  let best = marked, bestCount = idCount(marked);
+  if (dataRichness(marked) >= MIN_RICH) return marked;
+
+  let best = marked, bestScore = dataRichness(marked);
   let p: Element | null = marked.parentElement;
   for (let i = 0; i < 6 && p; i++) {
-    const c = idCount(p);
-    if (c > bestCount) { best = p; bestCount = c; }
-    if (/(^|\s)ant-table(\s|$)/.test(p.getAttribute('class') ?? '')) {
-      if (idCount(p) > bestCount) best = p;
-      break; // 到 antd wrapper 就停,别爬出整页
-    }
+    const s = dataRichness(p);
+    if (s > bestScore) { best = p; bestScore = s; }
+    if (/(^|\s)ant-table(\s|$)/.test(p.getAttribute('class') ?? '')) break; // 到 antd wrapper 就停
     p = p.parentElement;
   }
+  if (bestScore >= MIN_RICH) return best;
+
+  // ③ 就近爬也稀疏 → 全页面挑最富容器(治 antd 空壳诱饵表:真数据在另一个 .ant-table)
+  const doc = marked.ownerDocument;
+  if (doc) {
+    let pool = Array.from(doc.querySelectorAll('.ant-table'));
+    if (pool.length === 0) pool = Array.from(doc.querySelectorAll('[class*="table" i], [class*="content" i]'));
+    let winner: Element | null = null, winScore = 0;
+    for (const c of pool) {
+      const near = (c.contains(marked) || (best !== marked && c.contains(best))) ? 0.5 : 0; // 并列偏近
+      const total = dataRichness(c) + near;
+      if (total > winScore) { winScore = total; winner = c; }
+    }
+    if (winner && dataRichness(winner) >= MIN_RICH) return winner;
+  }
   return best;
+}
+
+/** 诊断:选区从哪来 + 富度(全页 fallback 触发时看得见),进成功结果 → 背景 log → get_recent_logs。 */
+export function describeTablePick(marked: Element): string {
+  const picked = pickRichestTextContainer(marked);
+  const kind = picked === marked ? '标记元素自身'
+    : picked.contains(marked) ? '就近爬到的祖先'
+      : '全页扫选中(标记元素稀疏)';
+  const cls = (picked.getAttribute('class') || picked.tagName.toLowerCase()).slice(0, 40);
+  return `选区=${kind}[${cls}] 数据行富度=${dataRichness(picked)}`;
 }
 
 /** 引导头:喂给调用的 agent,让它"做好心理准备"把下面的半结构化渲染文本解析成结构化数据。 */

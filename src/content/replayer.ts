@@ -1,7 +1,7 @@
 import { findElement, extractText } from '../shared/selector';
 import { checkSafety } from '../shared/safety';
 import { frameMatches } from '../shared/frame';
-import { pickRichestTextContainer, assembleRegionOutput, findNextPageControl, summarizeContainer, firstDataRowHtml, debugNextPageCandidates, describeTableSearch } from '../shared/table-extract';
+import { pickRichestTextContainer, assembleRegionOutput, findNextPageControl, summarizeContainer, firstDataRowHtml, debugNextPageCandidates, describeTableSearch, describeTablePick } from '../shared/table-extract';
 import type { ContentToBackground } from '../shared/messages';
 import type { Script, Step, ClickStep, InputStep, WaitStep, ReadTableStep } from '../shared/types';
 
@@ -144,6 +144,7 @@ async function runReadTable(step: ReadTableStep, index: number): Promise<void> {
     label: step.label,
     firstRowHtml: firstDataRowHtml(region0),
     nextPageCandidates: debugNextPageCandidates(document),
+    pickDiag: describeTablePick(marked),
   });
 }
 

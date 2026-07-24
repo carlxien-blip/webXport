@@ -2,6 +2,27 @@
 
 > 本文件 = Carl 确认过的当前状况 + 待办。规则:Buddy 每次干完活、经 Carl sign-off 后回写这里;读项目进度先读这里 + git log。
 
+## 🤝 worker 交接(2026-07-24,0.3.50 发版备料:读表卡片文案 + 全页 fallback 修复 · 已实现+测+build,🔴 暂存待部署,已 bump 0.3.50)
+
+**Carl 要发版 0.3.50(读 DOM 功能 + 新卡片文案)。文案+bump+新 fallback 修复都在 branch `feat/dom-read-table-mvp`,测全绿、build 干净、zip 已打(暂存)。🔴 停在服务器部署之前——等 Carl 重载新 dist 一次成功 live 跑通(真读到 16 行)+ 协调者核 .txt + Carl GO 才真部署。**
+
+- **读表卡片文案(`App.tsx`,先读文风 canon 语料库 `distilled-说人话.md` 后动笔·说人话·全角标点·say-human)**:①类型标签 下载类 `📅 固定日期` → 读表类 `📄 读取页面数据`(读的是当前页面呈现数据、不套日期标签,独立身份 `isReadTableScript`);②上次成功 「读到数据 · 已交 AI 解析」(不说"导出成功/已下载");③上次失败(读表)「没读到数据。多半是标错了地方(标的不是表格),或表格没加载出来。重新录一遍、点「标记表格」把要读的表格标准一点,再跑一次」——**引导用户自救重标,不是"等作者修"**(读表抓空八成标错区域);④step 显示 `📄 读取数据表 …→ 交 AI 解析`(原"→CSV"改)。下载脚本文案不动、不回归(`isReadTableRun` 从 .txt 产物/专属错误串判别,不误伤下载类)。
+- **🩹 全页 fallback 修复(Live gate 挡下:pivot 版真跑只抓到表头 0 行商品)**:根因还是 antd 空壳诱饵表——标记 `table.ant-table-fixed`(thead 有、tbody 空),真 16 行在同页**另一个** `.ant-table`;`pickRichestTextContainer` 就近爬只到空壳 wrapper(`ant-table-em`,1 候选=空壳)就停。修:重写成三层——①标记自身有数据→直接读(普通表不回归)②就近爬到富祖先→读它 ③**都稀疏→全页面扫候选容器**(`.ant-table` → `[class*=table]/[class*=content]`),按**通用「数据行富度」**(`tr`/`[class*=row]` 且 ≥2 格 的数量 + `ID:数字` 加权,**不写死 sycm 的 ID:数字**)挑最高的,并列偏向离标记近的。诊断增强 `describeTablePick`(选区从哪来+富度)→ 背景 log → get_recent_logs。
+- **验收**:`tsc -b --noEmit` **0 error**;`npx vitest run` **269/269**(新增:空壳+同页真数据表全页 fallback 兜到 16 行 / 普通表不回归 / 文案分支;结构化+文本路径原有测全留);`npm run build` 干净。**全 fixture(含 antd 空壳诱饵 + 真实 innerText),零真实站点/主账号请求。**
+- **🔴 manifest 已 bump 0.3.49 → 0.3.50**。mcp-server 未碰不 publish。zip 从隔离 worktree @ 干净 commit 构建(见部署清单)。
+
+**🔴 服务器部署步骤(待执行,等 Carl live 验 + 协调者 GO,先别跑)**:
+1. `scp webxport-0.3.50.zip root@39.105.33.77:/var/www/webxport-site/public/webxport-0.3.50.zip`
+2. 备份 `cp extension-version.json extension-version.json.bak-0349`;patch:latest→0.3.50 + downloadUrl + changelog(读 DOM 功能条目)。
+3. `pm2 restart webxport-site`。
+4. 验:`curl -sIL https://webxport.cn/webxport-0.3.50.zip`→200;`curl -sL … | shasum -a 256`==本地 zip sha;`curl -s …/extension-version.json`显示 0.3.50。
+5. `/api/rules` 不动、mcp-server 不动不 publish。
+6. `08c3a07…` 系列合 main（发版后）。
+
+**(以下为掉头前的结构化解析实现记录,函数保留作可选模式,留档)** ↓↓↓
+
+---
+
 ## 🤝 worker 交接(2026-07-24,🔀 架构掉头:DOM 读取改「抓渲染文本 → 交 AI agent 解析」· 已实现+测+build,🔴 暂存待核验,未 bump)
 
 **Carl 拍板 + 实验已证的架构掉头**:DOM 读取从「插件精解析成 CSV」改成「插件抓标记区域的渲染文本(`innerText`)+ 引导头 → 返给调用的 AI agent(Codex/ClaudeCode/WorkBuddy)自己解析」。**为什么更稳**:`innerText`=可见渲染文本、不依赖 DOM 行结构 → **一举绕开 antd 空壳表/多表骨架那个打了 5 轮的地鼠**(空壳 innerText 空、真数据行 innerText 在)。实验证据:Carl 贴的 sycm 商品排行 innerText,AI 完美读出全部商品+指标(名/ID、值/环比全分好、噪音全滤)→ 解析交用户 agent 即可,插件不硬解析。
