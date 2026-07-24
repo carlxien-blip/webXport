@@ -174,6 +174,60 @@ describe('cleanTable — sycm 商品排行真实毛边清洗(检测到形态才�
     expect(t.rows[0][er]).toBe('-23.08%');
   });
 
+  // 协调者拿真实捕获串独立验出的两种漏形态:百分比值 + 「-」环比。用真串当 fixture。
+  it('②b 值本身是百分比(转化率列 2.12%-33.12%)→ 值 2.12% + 环比 -33.12%', () => {
+    const t = cleanTable({
+      headers: ['商品', '支付转化率'],
+      rows: [
+        ['甲ID:1', '2.12%-33.12%'],
+        ['乙ID:2', '2.91%-'],   // 环比「-」= 无对比
+      ],
+    });
+    const v = t.headers.indexOf('支付转化率');
+    const vr = t.headers.indexOf('支付转化率环比');
+    expect(v).toBeGreaterThanOrEqual(0);
+    expect(vr).toBeGreaterThanOrEqual(0);
+    expect(t.rows[0][v]).toBe('2.12%');
+    expect(t.rows[0][vr]).toBe('-33.12%');
+    expect(t.rows[1][v]).toBe('2.91%');
+    expect(t.rows[1][vr]).toBe(''); // 「-」→ 空
+  });
+
+  it('②c 环比「-」(无对比):143.47- → 值 143.47 + 环比空', () => {
+    const t = cleanTable({
+      headers: ['商品', '客单价'],
+      rows: [['甲ID:1', '143.47-'], ['乙ID:2', '99.00+5.00%']],
+    });
+    const v = t.headers.indexOf('客单价');
+    const vr = t.headers.indexOf('客单价环比');
+    expect(t.rows[0][v]).toBe('143.47');
+    expect(t.rows[0][vr]).toBe('');
+    expect(t.rows[1][v]).toBe('99.00');
+    expect(t.rows[1][vr]).toBe('+5.00%');
+  });
+
+  it('②d 不回归:518.46-21.28% 与 0.00-100.00% 照旧拆对', () => {
+    const t = cleanTable({
+      headers: ['商品', '金额'],
+      rows: [['甲ID:1', '518.46-21.28%'], ['乙ID:2', '0.00-100.00%']],
+    });
+    const v = t.headers.indexOf('金额');
+    const vr = t.headers.indexOf('金额环比');
+    expect(t.rows[0][v]).toBe('518.46');
+    expect(t.rows[0][vr]).toBe('-21.28%');
+    expect(t.rows[1][v]).toBe('0.00');
+    expect(t.rows[1][vr]).toBe('-100.00%');
+  });
+
+  it('🔴 通用性:纯数字列(无尾随环比)不被误拆出空环比列', () => {
+    const t = cleanTable({
+      headers: ['商品', '数量'],
+      rows: [['甲ID:1', '10'], ['乙ID:2', '5']],
+    });
+    expect(t.headers).toContain('数量');
+    expect(t.headers).not.toContain('数量环比'); // 无环比形态 → 不拆
+  });
+
   it('③ 整列全空 → 丢(第二列商品图/勾选列消失)', () => {
     const t = cleanTable(raw);
     expect(t.headers).not.toContain('');

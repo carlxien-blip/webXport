@@ -247,9 +247,15 @@ function csvEscape(field: string): string {
 const ID_RE = /ID[:：]\s*(\d+)/;
 /** 名在前、ID 在后:抓 ID 前的商品名 + ID 数字,ID 之后的 UI 噪声(较昨日同时段/流销词…)丢掉。 */
 const NAME_ID_RE = /^([\s\S]*?)ID[:：]\s*(\d+)/;
-/** 「数值 + 带符号环比%」粘一起:518.46-21.28% / 10-23.08% / 88.00+5.20%。
- *  值不带符号(金额/次数为正),环比带 +/-;从符号处切开。 */
-const VALUE_RATIO_RE = /^([\d,]+(?:\.\d+)?)\s*([+-]\d+(?:\.\d+)?%)$/;
+/** 「数值 + 环比」粘一起。真数据两种额外形态(2026-07-24 协调者拿真串验出):
+ *    518.46-21.28% → 值 518.46 + 环比 -21.28%(金额)
+ *    0.00-100.00%  → 值 0.00   + 环比 -100.00%
+ *    2.12%-33.12%  → 值 2.12%(转化率:值本身是百分比)+ 环比 -33.12%
+ *    2.91%-        → 值 2.91%  + 环比「-」(无对比数据 → 输出空)
+ *    143.47-       → 值 143.47 + 环比「-」(无对比 → 空)
+ *  值组:数字(可带千分位/小数)+ 可选 %;环比组【必需】= 带符号百分比 或 单个「-」。
+ *  环比必需 = 保「检测到形态才拆」网关:纯数字列(无尾随环比)不会被误判可拆(保通用性)。 */
+const VALUE_RATIO_RE = /^([\d,]+(?:\.\d+)?%?)\s*([+-]\d+(?:\.\d+)?%|-)$/;
 
 function isMostly(col: string[], pred: (s: string) => boolean, frac = 0.5): boolean {
   const nonEmpty = col.filter(s => s.trim() !== '');
@@ -300,7 +306,7 @@ export function cleanTable(table: TableData): TableData {
       const vals: string[] = [], ratios: string[] = [];
       for (const c of col) {
         const m = c.match(VALUE_RATIO_RE);
-        if (m) { vals.push(m[1]); ratios.push(m[2]); }
+        if (m) { vals.push(m[1]); ratios.push(m[2] === '-' ? '' : m[2]); } // 「-」=无对比 → 空
         else { vals.push(c); ratios.push(''); }
       }
       const h = headers[i]?.trim() || `列${i + 1}`;
