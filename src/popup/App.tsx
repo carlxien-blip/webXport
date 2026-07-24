@@ -4,6 +4,7 @@ import { diagnoseScript } from './diagnose';
 import { detectMissedFires, formatExpectedTime, explainReason, type MissedFire } from '../shared/schedule-health';
 import { computeHealth, suggestFix, type ScriptHealth } from '../shared/script-health';
 import { computeDateMode, dateModeLabel } from '../shared/date-mode';
+import { isReadTableScript, isReadTableRun } from '../shared/read-table';
 import { willRunApi, loadApiRoutingFromStorage } from '../shared/api-verified-hosts';
 import { resolveExpression } from '../background/api-params';
 import type { McpStateWire } from '../shared/messages';
@@ -1479,18 +1480,6 @@ function McpVersionMismatchBanner({ mcpState }: { mcpState: McpStateWire | null 
   );
 }
 
-/** 这条脚本是不是「读取页面数据」类(录制时标了数据表)。读 DOM 脚本身份独立、
- *  文案自成一套(说"读取"不说"导出/下载"),别和下载脚本混用同一套结果文案。 */
-function isReadTableScript(script: Script): boolean {
-  return (script.steps ?? []).some((s) => s.kind === 'read-table');
-}
-
-/** 从 run 判断这次跑的是不是读表脚本:成功产 .txt(渲染文本)/ 失败错误串是读表专属。 */
-function isReadTableRun(run: RunResult): boolean {
-  if (run.status === 'success') return run.downloadedFiles.some((f) => /\.txt$/i.test(f));
-  return /标记的表格|没读到任何渲染文本/.test(run.error ?? '');
-}
-
 function DateModeBadge({ script }: { script: Script }) {
   // 读表脚本读的是当前页面呈现的数据、不是按日期导出 → 不套日期标签,单独身份。
   if (isReadTableScript(script)) {
@@ -2142,8 +2131,20 @@ function pad2(n: number): string {
 }
 
 function DiagnosisCard({ script, apiReplayEnabled }: { script: Script; apiReplayEnabled: boolean }) {
-  const d = diagnoseScript(script, apiReplayEnabled);
   const [copied, setCopied] = useState(false);
+  // 读表脚本本就无需下载链路——不套"没捕获下载链路/重录走到下载"那套下载录制警告,
+  // 它是合法的读页面数据脚本、不是坏掉的下载录制。换读表语汇。
+  if (isReadTableScript(script)) {
+    return (
+      <div className="border rounded p-3 bg-sky-50 border-sky-300 text-sky-900 flex flex-col gap-1">
+        <div className="font-medium text-sm">📄 读取页面数据的脚本</div>
+        <div className="text-xs mt-1 leading-relaxed">
+          录制时标了要读的表格。直接点「立即运行」，就把页面上看到的这些数据抓下来、交给 AI 去看。
+        </div>
+      </div>
+    );
+  }
+  const d = diagnoseScript(script, apiReplayEnabled);
   const cls =
     d.level === 'success' ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
       : d.level === 'warning' ? 'bg-amber-50 border-amber-300 text-amber-900'

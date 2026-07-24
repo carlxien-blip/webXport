@@ -155,8 +155,9 @@ describe('pickRichestTextContainer — 空壳/稀疏时爬到含数据文本的�
     expect(pickRichestTextContainer(box)).toBe(box);
   });
 
-  it('🔴🔴 标到空壳 .ant-table + 真数据在同页【另一个】.ant-table → 全页扫兜到有 16 行那个', () => {
-    // Live 栽点:就近爬只到空壳所在 wrapper(1 候选=空壳),够不到真数据容器 → 全页 fallback。
+  it('🔴🔴 标到空壳 .ant-table wrapper(富度=1,含一个表头样式行) → 全页挑到真数据那个(16 行),不短路', () => {
+    // Live 栽点复现:空壳 wrapper 富度=1(非 0,含一个表头行)——旧逻辑当它"有数据"短路只读表头。
+    // 新逻辑:antd 页始终全页挑最富 .ant-table,空壳(1) vs 真数据(16)→ 挑 16 那个。
     const dataRows = Array.from({ length: 16 }, (_, i) =>
       `<tr><td>商品${i}ID:${1000 + i}</td><td>645.26 -2.03%</td></tr>`).join('');
     const page = frag(`
@@ -173,10 +174,9 @@ describe('pickRichestTextContainer — 空壳/稀疏时爬到含数据文本的�
         </div>
       </div>`);
     document.body.appendChild(page); // ownerDocument 全页扫需要挂进 document
-    const shell = page.querySelector('.ant-table-em table.ant-table-fixed')!;
-    const picked = pickRichestTextContainer(shell);
-    expect(picked.className).toContain('ant-table-real');
-    // 读它的确是 16 行数据
+    const shellWrapper = page.querySelector('.ant-table-em')!; // ← 标到空壳 wrapper 本身(live 形态)
+    const picked = pickRichestTextContainer(shellWrapper);
+    expect(picked.className).toContain('ant-table-real'); // 不是短路选空壳
     expect(extractTable(picked).rows.length).toBe(16);
     document.body.removeChild(page);
   });

@@ -313,38 +313,34 @@ function dataRichness(el: Element): number {
 
 const MIN_RICH = 2;
 
-/** 挑「渲染文本最富」的容器,三层:
- *  ① 标记元素自身就有数据(≥2 数据行富度)→ 直接读(普通表不回归);
- *  ② 就近往上爬(≤6 层 / 到 .ant-table wrapper),找更富的祖先;
- *  ③ 都稀疏(antd 空壳诱饵表)→ 全页面扫候选容器(.ant-table → [class*=table]/[class*=content]),
- *     按数据行富度挑最高的那个(参考实验里"全页扫、选数据最多的"),并列偏向离标记近的。 */
+/** 在候选池里挑数据行富度最高的容器,并列偏向离 marked 近的(含/被含 marked)。 */
+function pickMaxRichness(pool: Element[], marked: Element): Element {
+  let winner = marked, winScore = -1;
+  for (const c of pool) {
+    const near = (c === marked || c.contains(marked) || marked.contains(c)) ? 0.5 : 0;
+    const total = dataRichness(c) + near;
+    if (total > winScore) { winScore = total; winner = c; }
+  }
+  return winner;
+}
+
+/** 挑「渲染文本最富」的容器。
+ *  🔴 antd 页:【始终】在全页 .ant-table 里挑数据行富度最高的,**绝不因标记元素富度非零就短路**
+ *     ——live 栽点:空壳表富度=1(一个表头样式行)被误当"有数据"、短路只读到表头(2026-07-24 修)。
+ *     这就是 Carl 验证过的 console 思路:querySelectorAll('.ant-table') 挑数据最多的(空壳 1 vs 真数据 16)。
+ *  非 antd 页:标记元素自身够富(≥2 数据行)→ 直接读(普通表不回归);否则就近爬 + 泛表容器兜底挑最富。 */
 export function pickRichestTextContainer(marked: Element): Element {
-  if (dataRichness(marked) >= MIN_RICH) return marked;
-
-  let best = marked, bestScore = dataRichness(marked);
-  let p: Element | null = marked.parentElement;
-  for (let i = 0; i < 6 && p; i++) {
-    const s = dataRichness(p);
-    if (s > bestScore) { best = p; bestScore = s; }
-    if (/(^|\s)ant-table(\s|$)/.test(p.getAttribute('class') ?? '')) break; // 到 antd wrapper 就停
-    p = p.parentElement;
-  }
-  if (bestScore >= MIN_RICH) return best;
-
-  // ③ 就近爬也稀疏 → 全页面挑最富容器(治 antd 空壳诱饵表:真数据在另一个 .ant-table)
   const doc = marked.ownerDocument;
-  if (doc) {
-    let pool = Array.from(doc.querySelectorAll('.ant-table'));
-    if (pool.length === 0) pool = Array.from(doc.querySelectorAll('[class*="table" i], [class*="content" i]'));
-    let winner: Element | null = null, winScore = 0;
-    for (const c of pool) {
-      const near = (c.contains(marked) || (best !== marked && c.contains(best))) ? 0.5 : 0; // 并列偏近
-      const total = dataRichness(c) + near;
-      if (total > winScore) { winScore = total; winner = c; }
-    }
-    if (winner && dataRichness(winner) >= MIN_RICH) return winner;
+  const antTables = doc ? Array.from(doc.querySelectorAll('.ant-table')) : [];
+  if (antTables.length > 0) {
+    return pickMaxRichness([marked, ...antTables], marked);
   }
-  return best;
+  if (dataRichness(marked) >= MIN_RICH) return marked; // 普通表:标到就是最富,不回归
+  const pool: Element[] = [marked];
+  let a: Element | null = marked.parentElement;
+  for (let i = 0; i < 6 && a; i++) { pool.push(a); a = a.parentElement; }
+  if (doc) for (const e of Array.from(doc.querySelectorAll('[class*="table" i], [class*="content" i]'))) pool.push(e);
+  return pickMaxRichness(pool, marked);
 }
 
 /** 诊断:选区从哪来 + 富度(全页 fallback 触发时看得见),进成功结果 → 背景 log → get_recent_logs。 */

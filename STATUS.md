@@ -8,7 +8,11 @@
 
 - **读表卡片文案(`App.tsx`,先读文风 canon 语料库 `distilled-说人话.md` 后动笔·说人话·全角标点·say-human)**:①类型标签 下载类 `📅 固定日期` → 读表类 `📄 读取页面数据`(读的是当前页面呈现数据、不套日期标签,独立身份 `isReadTableScript`);②上次成功 「读到数据 · 已交 AI 解析」(不说"导出成功/已下载");③上次失败(读表)「没读到数据。多半是标错了地方(标的不是表格),或表格没加载出来。重新录一遍、点「标记表格」把要读的表格标准一点,再跑一次」——**引导用户自救重标,不是"等作者修"**(读表抓空八成标错区域);④step 显示 `📄 读取数据表 …→ 交 AI 解析`(原"→CSV"改)。下载脚本文案不动、不回归(`isReadTableRun` 从 .txt 产物/专属错误串判别,不误伤下载类)。
 - **🩹 全页 fallback 修复(Live gate 挡下:pivot 版真跑只抓到表头 0 行商品)**:根因还是 antd 空壳诱饵表——标记 `table.ant-table-fixed`(thead 有、tbody 空),真 16 行在同页**另一个** `.ant-table`;`pickRichestTextContainer` 就近爬只到空壳 wrapper(`ant-table-em`,1 候选=空壳)就停。修:重写成三层——①标记自身有数据→直接读(普通表不回归)②就近爬到富祖先→读它 ③**都稀疏→全页面扫候选容器**(`.ant-table` → `[class*=table]/[class*=content]`),按**通用「数据行富度」**(`tr`/`[class*=row]` 且 ≥2 格 的数量 + `ID:数字` 加权,**不写死 sycm 的 ID:数字**)挑最高的,并列偏向离标记近的。诊断增强 `describeTablePick`(选区从哪来+富度)→ 背景 log → get_recent_logs。
-- **验收**:`tsc -b --noEmit` **0 error**;`npx vitest run` **269/269**(新增:空壳+同页真数据表全页 fallback 兜到 16 行 / 普通表不回归 / 文案分支;结构化+文本路径原有测全留);`npm run build` 干净。**全 fixture(含 antd 空壳诱饵 + 真实 innerText),零真实站点/主账号请求。**
+- **🩹🩹 Live 真跑二修(2026-07-24,0.3.50 fallback 版已加载但仍只出表头 → 日志定位两 bug)**:
+  - **Bug A(数据只有表头·fallback 阈值假阳性)**:日志 `选区=标记元素自身[ant-table ant-table-em] 数据行富度=1`——空壳表富度=**1**(一个表头样式行,非 0)被旧逻辑当"有数据"短路只读表头(上轮 fixture 空壳富度=0 才兜底触发、没覆盖"低但非零")。修:`pickRichestTextContainer` **antd 页【始终】全页 `.ant-table` 挑数据行富度最高的,绝不因标记富度非零就短路**(= Carl 验证过的 console 思路:空壳 1 vs 真数据 16 → 挑 16)。fixture 改成复现 live:空壳 wrapper 富度=1 + 同页真数据 16 → 断言选 16 那个、不短路;普通表不回归。
+  - **Bug B(文案第二处漏网·录制层警告套错)**:脚本详情 `DiagnosisCard` 对"没捕获下载链路"的下载录制警告,读表脚本本无需下载链路、不该显示。修:`DiagnosisCard` 对读表脚本(`isReadTableScript`)短路成读表语汇卡「📄 读取页面数据的脚本 · 直接点「立即运行」…」,不套"重录走到下载"。把 `isReadTableScript`/`isReadTableRun` 抽到 `src/shared/read-table.ts`(可单测,App.tsx 引用)。
+  - 顺带(低优先·先记别陷):`下一页候选` 日志抓到 `ant-tabs-tab-next`(标签页导航)+"首页"链接 = **翻页控件识别对 sycm 也不准**;先保证读到行,翻页后修。
+- **验收**:`tsc -b --noEmit` **0 error**;`npx vitest run` **275/275**(新增:Bug A 空壳 wrapper 富度=1 仍全页挑到真数据 16 / 普通表不回归 / Bug B `isReadTableScript`·`isReadTableRun` 判别不误伤下载脚本 ×6;结构化+文本路径原有测全留);`npm run build` 干净。**全 fixture(含 antd 空壳诱饵 富度=1 + 真实 innerText),零真实站点/主账号请求。**
 - **🔴 manifest 已 bump 0.3.49 → 0.3.50**。mcp-server 未碰不 publish。zip 从隔离 worktree @ 干净 commit 构建(见部署清单)。
 
 **🔴 服务器部署步骤(待执行,等 Carl live 验 + 协调者 GO,先别跑)**:
