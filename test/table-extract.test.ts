@@ -6,7 +6,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   extractTable, rowsToCsv, dedupeAppend, findNextPageControl, cellText, cleanTable,
-  pickRichestTextContainer, buildGuideHeader, assembleRegionOutput,
+  pickRichestTextContainer, buildGuideHeader, assembleRegionOutput, rowKeySignature,
 } from '../src/shared/table-extract';
 
 function frag(html: string): Element {
@@ -382,18 +382,70 @@ describe('cleanTable — sycm 商品排行真实毛边清洗(检测到形态才�
   });
 });
 
-describe('findNextPageControl — 放宽(sycm 翻页没触发的修复)', () => {
-  it('class 含 next 的图标控件(无「下一页」文本)也能识别', () => {
-    const pager = frag('<div class="pagination"><i class="prev-btn">‹</i><i class="btn-next">›</i></div>');
+describe('findNextPageControl — 分页容器内的通用识别(须在 pager 内,避开 tabs)', () => {
+  it('分页容器内 class 含 next 的箭头也能识别', () => {
+    const pager = frag('<div class="pagination"><a class="prev-btn">‹</a><a class="btn-next">›</a></div>');
     expect(findNextPageControl(pager)?.getAttribute('class')).toBe('btn-next');
   });
-  it('aria-label=下一页 的按钮能识别', () => {
-    const pager = frag('<div><button aria-label="下一页"><svg></svg></button></div>');
+  it('分页容器内 aria-label=下一页 的按钮能识别', () => {
+    const pager = frag('<div class="pagination"><button aria-label="下一页"><svg></svg></button></div>');
     expect(findNextPageControl(pager)?.tagName.toLowerCase()).toBe('button');
   });
-  it('不把「上一页」误当下一页', () => {
-    const pager = frag('<div><a class="prev">上一页</a><a>1</a></div>');
+  it('分页里只有「上一页」→ null(不误当下一页)', () => {
+    const pager = frag('<div class="pagination"><a class="prev">上一页</a><a>1</a></div>');
     expect(findNextPageControl(pager)).toBeNull();
+  });
+});
+
+describe('findNextPageControl — 精准锚 antd 分页,不误抓标签页切换箭头', () => {
+  it('🔴 sycm 形态:分页 .ant-pagination-next + 干扰项 ant-tabs-tab-next → 选中分页的下一页,不选标签页', () => {
+    const page = frag(`
+      <div id="page">
+        <div class="ant-tabs"><span class="ant-tabs-tab-next"><i>›</i></span></div>
+        <div class="ant-pagination">
+          <li class="ant-pagination-prev"><a>上一页</a></li>
+          <li class="ant-pagination-item">1</li>
+          <li class="ant-pagination-item">2</li>
+          <li class="ant-pagination-next"><a>下一页</a></li>
+        </div>
+      </div>`);
+    const picked = findNextPageControl(page)!;
+    expect(picked.closest('.ant-pagination-next')).not.toBeNull(); // 命中分页 next
+    expect(picked.closest('.ant-tabs')).toBeNull();                // 不是标签页
+  });
+
+  it('禁用态 .ant-pagination-next.ant-pagination-disabled → null(到底不再翻)', () => {
+    const page = frag(`
+      <div class="ant-pagination">
+        <li class="ant-pagination-item">2</li>
+        <li class="ant-pagination-next ant-pagination-disabled" aria-disabled="true"><a>下一页</a></li>
+      </div>`);
+    expect(findNextPageControl(page)).toBeNull();
+  });
+
+  it('只有标签页 ant-tabs-tab-next、没有分页 → null(不再误当下一页)', () => {
+    const page = frag('<div class="ant-tabs"><span class="ant-tabs-tab-next">›</span></div>');
+    expect(findNextPageControl(page)).toBeNull();
+  });
+
+  it('非 antd 分页容器 [class*=pagination] 内的「下一页」也能识别', () => {
+    const page = frag('<div class="my-pagination"><a class="prev">上一页</a><a class="nextbtn">下一页</a></div>');
+    expect(cellText(findNextPageControl(page)!)).toBe('下一页');
+  });
+});
+
+describe('rowKeySignature — antd data-row-key 翻页判定+去重键', () => {
+  it('取所有 data-row-key 排序拼接', () => {
+    const t = frag('<div><div data-row-key="1002">b</div><div data-row-key="1001">a</div></div>');
+    expect(rowKeySignature(t)).toBe('1001,1002');
+  });
+  it('无 data-row-key → 空串(调用方退回文本比较)', () => {
+    expect(rowKeySignature(frag('<div><div>x</div></div>'))).toBe('');
+  });
+  it('两页 row-key 不同 → 签名不同(能判定翻页真的换了行)', () => {
+    const p1 = frag('<div><div data-row-key="1">a</div><div data-row-key="2">b</div></div>');
+    const p2 = frag('<div><div data-row-key="3">c</div><div data-row-key="4">d</div></div>');
+    expect(rowKeySignature(p1)).not.toBe(rowKeySignature(p2));
   });
 });
 

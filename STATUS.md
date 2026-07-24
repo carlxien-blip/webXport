@@ -11,9 +11,12 @@
 - **🩹🩹 Live 真跑二修(2026-07-24,0.3.50 fallback 版已加载但仍只出表头 → 日志定位两 bug)**:
   - **Bug A(数据只有表头·fallback 阈值假阳性)**:日志 `选区=标记元素自身[ant-table ant-table-em] 数据行富度=1`——空壳表富度=**1**(一个表头样式行,非 0)被旧逻辑当"有数据"短路只读表头(上轮 fixture 空壳富度=0 才兜底触发、没覆盖"低但非零")。修:`pickRichestTextContainer` **antd 页【始终】全页 `.ant-table` 挑数据行富度最高的,绝不因标记富度非零就短路**(= Carl 验证过的 console 思路:空壳 1 vs 真数据 16 → 挑 16)。fixture 改成复现 live:空壳 wrapper 富度=1 + 同页真数据 16 → 断言选 16 那个、不短路;普通表不回归。
   - **Bug B(文案第二处漏网·录制层警告套错)**:脚本详情 `DiagnosisCard` 对"没捕获下载链路"的下载录制警告,读表脚本本无需下载链路、不该显示。修:`DiagnosisCard` 对读表脚本(`isReadTableScript`)短路成读表语汇卡「📄 读取页面数据的脚本 · 直接点「立即运行」…」,不套"重录走到下载"。把 `isReadTableScript`/`isReadTableRun` 抽到 `src/shared/read-table.ts`(可单测,App.tsx 引用)。
-  - 顺带(低优先·先记别陷):`下一页候选` 日志抓到 `ant-tabs-tab-next`(标签页导航)+"首页"链接 = **翻页控件识别对 sycm 也不准**;先保证读到行,翻页后修。
+  - ~~顺带(低优先):翻页控件识别对 sycm 不准~~ → **已修(见下 🩹翻页三修)**。
 - **验收**:`tsc -b --noEmit` **0 error**;`npx vitest run` **275/275**(新增:Bug A 空壳 wrapper 富度=1 仍全页挑到真数据 16 / 普通表不回归 / Bug B `isReadTableScript`·`isReadTableRun` 判别不误伤下载脚本 ×6;结构化+文本路径原有测全留);`npm run build` 干净。**全 fixture(含 antd 空壳诱饵 富度=1 + 真实 innerText),零真实站点/主账号请求。**
 - **🔴 manifest 已 bump 0.3.49 → 0.3.50**。mcp-server 未碰不 publish。zip 从隔离 worktree @ 干净 commit 构建(见部署清单)。
+
+- **🩹 翻页三修(2026-07-24,核心已通富度31/真数据/1492chars,但只抓第 1 页;后台共 2 页 20 商品、该表无"每页显示"设置必须翻页)**:病灶=`findNextPageControl` 把 `span.ant-tabs-tab-next`(标签页切换箭头)误当下一页。修:①**精准锚 antd 分页** `.ant-pagination-next`(未禁用,禁用态看祖先 li 的 `.ant-pagination-disabled`/aria-disabled),取其可点 `<a>`/`<button>`;通用兜底只在**分页容器**内找(`.ant-pagination`/`[class*=paginat|pager]`/nav),**显式排除 tabs/面包屑/分页项**;②**翻页判定=行真换了**:antd 每行带 `data-row-key="商品ID"`,`rowKeySignature` 取其集合,点下一页后 `waitForRowKeysChange` 等 row-key 集合变化再抓(无 row-key 退回文本比较);按 row-key 去重防重复页;③**诊断增强** `pageDiag`(每页点了哪个控件+行数+到第几页停)+ `debugNextPageCandidates` 改列分页容器候选+标干扰项 → 背景 log → get_recent_logs。fixture:antd 分页 + tabs 干扰项 → 选分页 next 不选 tabs;禁用态→停;row-key 签名判定。
+- **验收(翻页三修后)**:`tsc` 0;`npx vitest run` **282/282**(+7:findNextPageControl 精准锚 antd/排 tabs/禁用/分页容器通用 ×4 + rowKeySignature ×3);`npm run build` 干净。
 
 **🔴 服务器部署步骤(待执行,等 Carl live 验 + 协调者 GO,先别跑)**:
 1. `scp webxport-0.3.50.zip root@39.105.33.77:/var/www/webxport-site/public/webxport-0.3.50.zip`

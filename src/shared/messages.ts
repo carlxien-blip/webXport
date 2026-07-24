@@ -22,6 +22,8 @@ export type ContentToBackground =
       nextPageCandidates?: string[];
       /** 选区诊断:文本容器从哪来(标记自身/就近爬/全页扫)+ 数据行富度。 */
       pickDiag?: string;
+      /** 翻页诊断:每页点了哪个下一页控件、行数变化、到第几页停。 */
+      pageDiag?: string;
     }
   | {
       type: 'rec/response-body';

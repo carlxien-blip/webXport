@@ -1,7 +1,7 @@
 import { findElement, extractText } from '../shared/selector';
 import { checkSafety } from '../shared/safety';
 import { frameMatches } from '../shared/frame';
-import { pickRichestTextContainer, assembleRegionOutput, findNextPageControl, summarizeContainer, firstDataRowHtml, debugNextPageCandidates, describeTableSearch, describeTablePick } from '../shared/table-extract';
+import { pickRichestTextContainer, assembleRegionOutput, findNextPageControl, summarizeContainer, firstDataRowHtml, debugNextPageCandidates, describeTableSearch, describeTablePick, rowKeySignature } from '../shared/table-extract';
 import type { ContentToBackground } from '../shared/messages';
 import type { Script, Step, ClickStep, InputStep, WaitStep, ReadTableStep } from '../shared/types';
 
@@ -103,6 +103,22 @@ function regionInnerText(el: Element): string {
   return t && t.trim().length > 0 ? t : (el.textContent ?? '');
 }
 
+/** 点下一页后轮询,直到数据行的 data-row-key 集合【变了】(新一页渲染出来)或超时。
+ *  无 data-row-key(sig 为空)的表:等一小会兜底,由调用方退回文本比较。 */
+async function waitForRowKeysChange(selector: import('../shared/types').SelectorBundle, prevSig: string, timeoutMs: number): Promise<void> {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    if (abortRequested) break;
+    const el = findElement(selector);
+    if (el) {
+      const sig = rowKeySignature(pickRichestTextContainer(el));
+      if (!sig) { await sleep(600); return; } // 没有 row-key → 退回文本比较,略等即可
+      if (sig !== prevSig) return;
+    }
+    await sleep(200);
+  }
+}
+
 /** 🆕 默认路径(2026-07-24 架构掉头):抓标记区域渲染文本 + 引导头 → 存 .txt 交调用的 AI agent
  *  自己解析(插件不硬解析)。innerText 不依赖 DOM 行结构 → 绕开 antd 空壳/多表骨架那个坑。 */
 async function runReadTable(step: ReadTableStep, index: number): Promise<void> {
@@ -113,21 +129,32 @@ async function runReadTable(step: ReadTableStep, index: number): Promise<void> {
 
   const region0 = pickRichestTextContainer(marked); // 空壳/稀疏则爬到含数据文本的富容器
   const pageTexts: string[] = [regionInnerText(region0)];
+  const pageTrace: string[] = [`p1 rows=${rowKeySignature(region0).split(',').filter(Boolean).length}`];
 
-  // 经典页码翻页:点「下一页」→ 等重渲染 → 抓该页文本;文本与已有页相同(没翻动)→ 停。
+  // antd 分页翻页:点 .ant-pagination-next → 等【数据行真的换了】(data-row-key 集合变化)再抓;
+  // 到无下一页/禁用/达 maxPages/行没变 停。多页文本按 --- 第N页 --- 拼接。
   const maxPages = step.maxPages ?? 1;
+  let prevSig = rowKeySignature(region0);
+  const seenSigs = new Set<string>([prevSig].filter(Boolean));
   for (let p = 1; p < maxPages; p++) {
     if (abortRequested) break;
     const next = findNextPageControl(document);
-    if (!next || !isInteractable(next)) break;
+    if (!next || !isInteractable(next)) { pageTrace.push('停:没有可点的下一页'); break; }
+    const nextDesc = (next.getAttribute('class') || next.tagName).slice(0, 32);
     clickElement(next);
     await waitForMutationQuiet(3000);
-    await waitForRenderedText(step.selector, 5000);
+    await waitForRowKeysChange(step.selector, prevSig, 6000); // 等行真的换了
     await sleep(actionGapMs());
     const region = pickRichestTextContainer(findElement(step.selector) ?? marked);
+    const sig = rowKeySignature(region);
     const t = regionInnerText(region);
-    if (pageTexts.includes(t)) break; // 没翻动/到底 → 停
+    // 行签名变了(有 data-row-key)优先;没有 row-key 时退回整页文本比较。
+    const changed = sig ? (sig !== prevSig && !seenSigs.has(sig)) : !pageTexts.includes(t);
+    if (!changed) { pageTrace.push(`点[${nextDesc}] 行没变→停(rows=${sig.split(',').filter(Boolean).length})`); break; }
     pageTexts.push(t);
+    pageTrace.push(`点[${nextDesc}] → 第${p + 1}页 rows=${sig.split(',').filter(Boolean).length}`);
+    prevSig = sig;
+    if (sig) seenSigs.add(sig);
   }
 
   if (pageTexts.every(t => t.trim().length === 0)) {
@@ -145,6 +172,7 @@ async function runReadTable(step: ReadTableStep, index: number): Promise<void> {
     firstRowHtml: firstDataRowHtml(region0),
     nextPageCandidates: debugNextPageCandidates(document),
     pickDiag: describeTablePick(marked),
+    pageDiag: pageTrace.join(' | '),
   });
 }
 

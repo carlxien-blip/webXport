@@ -198,41 +198,104 @@ function rowKey(row: string[]): string {
   return row.join('');
 }
 
-const NEXT_TEXT_RE = /^(下一?页|next\s*page?|next|›|»|→|>)$/i;
-const PREV_RE = /上一?页|prev|‹|«|←|</i;
+const NEXT_TEXT_RE = /^(下一?页|next\s*page?|next|›|»|→)$/i;
+const PREV_RE = /上一?页|prev|‹|«|←/i;
 
-/** 在 scope 内找「下一页」可点控件。放宽(2026-07-24 sycm 翻页没触发):
- *  文本正好是 下一页/下页/Next/符号,或 aria-label 含下一页/next,或 class 含 next(且文本短)。
- *  排除「上一页/prev」、排除禁用(disabled / aria-disabled / class 含 disabled)。找不到 → null。 */
+/** 是不是标签页/面包屑/菜单导航(不是分页)——sycm 的 `ant-tabs-tab-next`(标签切换箭头)
+ *  被旧逻辑误当下一页(2026-07-24 栽点),显式排除。 */
+function isTabsOrNav(el: Element): boolean {
+  if (/tabs?[-_]|breadcrumb|menu-|steps?-/i.test(el.getAttribute('class') ?? '')) return true;
+  return el.closest('[class*="tabs" i], [class*="breadcrumb" i], [class*="ant-menu" i]') !== null;
+}
+
+/** 是不是「分页容器」(不是单个分页项/next/prev,不是 tabs)。 */
+function isPagerContainer(el: Element): boolean {
+  const cls = el.getAttribute('class') ?? '';
+  const looksPager = /paginat|pager/i.test(cls) || el.getAttribute('role') === 'navigation' || el.tagName === 'NAV';
+  if (!looksPager || isTabsOrNav(el)) return false;
+  if (/paginat(ion)?[-_](item|next|prev|jump|options|total|link)|pager[-_](item|next|prev)/i.test(cls)) return false; // 是"项"不是容器
+  return true;
+}
+
+/** 禁用(含祖先 ≤3 层):元素或其 li/pagination 项带 disabled / aria-disabled / .ant-pagination-disabled。
+ *  antd 禁用态挂在 li 上、可点的 a 在里面不带禁用类,所以要往上看。 */
+function isPagerDisabled(el: Element): boolean {
+  let cur: Element | null = el;
+  for (let i = 0; i < 3 && cur; i++) {
+    if (cur.hasAttribute('disabled')) return true;
+    if (cur.getAttribute('aria-disabled') === 'true') return true;
+    if (/(^|[\s_-])disabled(\b|[\s_-])|ant-pagination-disabled/i.test(cur.getAttribute('class') ?? '')) return true;
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
+/** 找「下一页」可点控件——精准锚 Ant Design 分页(`.ant-pagination`),别再误抓标签页切换箭头
+ *  (sycm 的 `ant-tabs-tab-next` 栽点)。scope 既可是 document(真实重放)也可是分页容器本身(单测)。
+ *  ① antd:`.ant-pagination-next`(未禁用,禁用态看祖先)→ 取其可点子元素(a/button)或本身;
+ *  ② 通用:候选必须【在分页容器内】,排除 tabs/面包屑/分页项;文本=下一页/下页/Next/符号 或 aria/class 含 next;
+ *     排除「上一页/prev」+ 禁用(含祖先)。找不到 → null。 */
 export function findNextPageControl(scope: ParentNode): Element | null {
-  const cands = scope.querySelectorAll('a, button, li, span, i, [role="button"], [class*="next" i]');
-  for (const el of Array.from(cands)) {
-    if (isDisabled(el)) continue;
-    const t = cellText(el);
-    const aria = el.getAttribute('aria-label') ?? '';
-    const cls = el.getAttribute('class') ?? '';
-    if (PREV_RE.test(t) || /prev/i.test(cls) || PREV_RE.test(aria)) continue; // 别把「上一页」当下一页
-    const looksNext =
-      NEXT_TEXT_RE.test(t) ||
-      /下一页|next\s*page/i.test(aria) ||
-      (/(^|[\s_-])next($|[\s_-])/i.test(cls) && t.length < 12);
-    if (looksNext) return el;
+  const scopeEl = scope instanceof Element ? scope : null;
+  // ① antd 分页(sycm 用这个):.ant-pagination-next 未禁用,取可点子元素。含 scope 自身。
+  const antNexts: Element[] = [];
+  if (scopeEl?.matches?.('.ant-pagination-next')) antNexts.push(scopeEl);
+  antNexts.push(...Array.from(scope.querySelectorAll('.ant-pagination-next')));
+  for (const li of antNexts) {
+    if (isPagerDisabled(li) || isTabsOrNav(li)) continue;
+    return (li.querySelector('a, button') as Element | null) ?? li;
+  }
+  // ② 通用:收集分页容器(含 scope 自身),在其内找 next。
+  const containers: Element[] = [];
+  if (scopeEl && isPagerContainer(scopeEl)) containers.push(scopeEl);
+  for (const p of Array.from(scope.querySelectorAll('.ant-pagination, nav[role="navigation"], [class*="paginat" i], [class*="pager" i]'))) {
+    if (isPagerContainer(p)) containers.push(p);
+  }
+  const seen = new Set<Element>();
+  for (const pager of containers) {
+    if (seen.has(pager)) continue;
+    seen.add(pager);
+    for (const el of Array.from(pager.querySelectorAll('a, button, li, span, [role="button"]'))) {
+      if (isPagerDisabled(el) || isTabsOrNav(el)) continue;
+      const t = cellText(el);
+      const aria = el.getAttribute('aria-label') ?? '';
+      const cls = el.getAttribute('class') ?? '';
+      if (PREV_RE.test(t) || /prev/i.test(cls) || PREV_RE.test(aria)) continue; // 别把「上一页」当下一页
+      const looksNext = NEXT_TEXT_RE.test(t) || /下一页|next\s*page/i.test(aria)
+        || (/(^|[\s_-])next($|[\s_-])/i.test(cls) && t.length < 12);
+      if (looksNext) return el;
+    }
   }
   return null;
 }
 
-/** 诊断:列出「像下一页」的候选(文本/class/aria/disabled),帮定位翻页为什么没触发。
+/** 页面上数据行的「行标识签名」——antd 表每行带 `data-row-key="商品ID"`,是完美的翻页判定+去重键。
+ *  取 el 内所有 data-row-key 排序拼接;无则返回 ''(调用方退回按整页文本比较)。 */
+export function rowKeySignature(el: Element): string {
+  const keys = Array.from(el.querySelectorAll('[data-row-key]'))
+    .map(r => r.getAttribute('data-row-key') || '')
+    .filter(Boolean);
+  return keys.length ? keys.slice().sort().join(',') : '';
+}
+
+/** 诊断:选中的下一页控件 + 分页容器里的候选(文本/class/disabled),帮定位翻页为什么没触发。
  *  返回紧凑串数组,dump 进背景日志(get_recent_logs 可捞)。 */
 export function debugNextPageCandidates(scope: ParentNode, max = 8): string[] {
   const out: string[] = [];
-  const cands = scope.querySelectorAll('a, button, li, span, i, [role="button"], [class*="next" i], [class*="page" i]');
-  for (const el of Array.from(cands)) {
-    const t = cellText(el);
-    const cls = el.getAttribute('class') ?? '';
-    const aria = el.getAttribute('aria-label') ?? '';
-    if (!(/页|next|page|›|»|→|<|>/i.test(t) || /next|page/i.test(cls) || /页|next/i.test(aria))) continue;
-    out.push(`${el.tagName.toLowerCase()} txt="${t.slice(0, 16)}" cls="${cls.slice(0, 40)}" aria="${aria.slice(0, 16)}" disabled=${isDisabled(el)}`);
-    if (out.length >= max) break;
+  const picked = findNextPageControl(scope);
+  out.push(picked
+    ? `✅选中下一页: ${picked.tagName.toLowerCase()} cls="${(picked.getAttribute('class') ?? '').slice(0, 40)}"`
+    : '❌没找到下一页');
+  // 分页容器里的候选(真正该看的)+ 干扰项(tabs-next 之类),各列几个。
+  for (const pager of Array.from(scope.querySelectorAll('.ant-pagination, [class*="pagination" i]')).slice(0, 2)) {
+    for (const el of Array.from(pager.querySelectorAll('a, button, li, span, [class*="next" i], [class*="prev" i]')).slice(0, max)) {
+      const t = cellText(el), cls = el.getAttribute('class') ?? '';
+      if (!(/页|next|prev|›|»|‹|«/i.test(t) || /next|prev/i.test(cls))) continue;
+      out.push(`  pager: ${el.tagName.toLowerCase()} txt="${t.slice(0, 12)}" cls="${cls.slice(0, 40)}" disabled=${isDisabled(el)}`);
+    }
+  }
+  for (const el of Array.from(scope.querySelectorAll('[class*="tabs" i][class*="next" i], .ant-tabs-tab-next')).slice(0, 2)) {
+    out.push(`  (干扰·非分页) ${el.tagName.toLowerCase()} cls="${(el.getAttribute('class') ?? '').slice(0, 40)}"`);
   }
   return out;
 }
