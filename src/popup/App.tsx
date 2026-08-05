@@ -5,6 +5,8 @@ import { detectMissedFires, formatExpectedTime, explainReason, type MissedFire }
 import { computeHealth, suggestFix, type ScriptHealth } from '../shared/script-health';
 import { computeDateMode, dateModeLabel } from '../shared/date-mode';
 import { isReadTableScript, isReadTableRun } from '../shared/read-table';
+import { isFrozenUrlErrorText } from '../shared/frozen-url';
+import { decideRunClick } from '../shared/run-gate';
 import { willRunApi, loadApiRoutingFromStorage } from '../shared/api-verified-hosts';
 import { resolveExpression } from '../background/api-params';
 import type { McpStateWire } from '../shared/messages';
@@ -426,6 +428,12 @@ export function App() {
                 );
                 if (!ok) return;
               }
+              // 已经有任务在跑：以前这里会被后台的「已有任务在运行」静默吞掉，用户
+              // 看着不动、以为坏了，跑去反复点运行、最后手动中止（生产实证）。
+              // 现在排队，但先把情况说清楚让用户自己拍——判定 + 话术在
+              // shared/run-gate.ts（撞别的脚本 vs 撞它自己是两回事，有单测锁）。
+              const gate = decideRunClick(run, id);
+              if (gate.kind === 'confirm' && !confirm(gate.message)) return;
               await runScript(id);
             } catch (e) { setError((e as Error).message); }
           }}
@@ -1576,6 +1584,12 @@ function humanizeError(raw: string | undefined): string {
   const e = raw ?? '';
   if (/5810|You must login|请先登录|-240309|登录信息已失效|登录已失效|must login/i.test(e))
     return '登录已过期 —— 去这个平台后台重新登录一次再跑就好（不是脚本坏了）';
+  // ⚠️ 必须排在下面「Chrome 中止下载」那条**前面**：真实报错串是
+  // 「下载校验失败：Chrome 中止下载：SERVER_FORBIDDEN」，含「Chrome 中止下载」，
+  // 会先被那条截走，翻成「过会儿重试」——而重试一万次都不会好（地址已作废）。
+  // 同理它也永远走不到再下面那条 403 分支。登录判定仍优先（放在本条之上）。
+  if (isFrozenUrlErrorText(e))
+    return '下载链接已失效 —— 存的是录制当天的临时链接，重试没用。重录一次，从点「生成报表」那一步开始录';
   if (/Could not establish connection|Receiving end does not exist|无法连接到目标|连不上目标|找不到 URL 匹配的 frame|showing error page/i.test(e))
     return '页面没连上 —— 刷新一下这个平台的页面再跑（常见于扩展刚更新后）';
   if (/超时未找到元素|找不到元素/.test(e))
@@ -1730,7 +1744,12 @@ function LastRunFlash({
 }
 
 function RunningBanner({ state, onAbort }: { state: Extract<RunState, { running: true }>; onAbort: () => void }) {
-  const phase = state.phase === 'draining' ? '等待下载完成' : `第 ${state.doneSteps} / ${state.totalSteps} 步`;
+  // starting = 队列位置已拿到、目标 tab 还在打开。这时候还没有可中止的会话，
+  // 中止键先禁着（给出原因），别摆一个按了没反应的按钮。
+  const starting = state.phase === 'starting';
+  const phase = state.phase === 'draining' ? '等待下载完成'
+    : starting ? '正在打开页面…'
+    : `第 ${state.doneSteps} / ${state.totalSteps} 步`;
   return (
     <div className="rounded bg-blue-50 border border-blue-200 p-2 flex items-center gap-2 text-sm">
       <span className="inline-block w-2 h-2 rounded-full bg-blue-500 animate-pulse" />
@@ -1739,11 +1758,14 @@ function RunningBanner({ state, onAbort }: { state: Extract<RunState, { running:
         <div className="text-xs text-neutral-600">
           {phase}
           {state.downloadedFiles > 0 && ` · 已下 ${state.downloadedFiles} 个文件`}
+          {state.queued > 0 && ` · 后面还有 ${state.queued} 个排队，会自动接着跑`}
         </div>
       </div>
       <button
         onClick={onAbort}
-        className="px-2 py-1 rounded bg-red-600 text-white text-xs hover:bg-red-700"
+        disabled={starting}
+        title={starting ? '页面还在打开，等它开始重放就能中止' : undefined}
+        className="px-2 py-1 rounded bg-red-600 text-white text-xs hover:bg-red-700 disabled:bg-neutral-300 disabled:cursor-not-allowed"
       >
         中止
       </button>

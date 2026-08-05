@@ -6,6 +6,7 @@ import {
 } from '../shared/signing';
 import { computeDateMode } from '../shared/date-mode';
 import { willRunApi } from '../shared/api-verified-hosts';
+import { chainUsesFrozenSignedUrl } from '../shared/frozen-url';
 
 export type DiagnosisLevel = 'success' | 'warning' | 'error';
 
@@ -60,18 +61,24 @@ export function diagnoseScript(script: Script, apiReplayEnabled: boolean): Diagn
     if (level === 'success') level = 'warning';
   }
 
-  // "Polls but no submit" with task_id / /task/ pattern in poll URLs = we
-  // almost certainly missed the submit POST during recording (our URL keyword
-  // regex didn't match the platform's naming). Without submit, api-replay
-  // falls back to chain.final.url which is the recording-day signed download
-  // URL — expired by next call. This is unrecoverable for the current script;
-  // user must re-record. Surface clearly as error, not as warning.
+  // 没有 submit = api-replay 走单步分支，直接重发录制当天那个 chain.final.url
+  // （polls 全被无视）。这时脚本会不会烂掉，看那个 URL 靠什么鉴权：
+  //   - 云存储签名地址（Signature/Expires/OSSAccessKeyId…）→ 自带有效期，过期必死，
+  //     cookie 也救不回来 = 结构上注定失败（2026-08-04 生产 9 条：sycm reportId 链、
+  //     alimama OSS Expires=2026-06-10 链，两个都栽这儿）。
+  //   - 靠 cookie 的普通 URL → 明天照样能下（抖店 / 小红书创作者中心那类单步 GET），
+  //     不能因为"有 poll 没 submit"就报警——那些 poll 本来就多是误判。
+  // 所以判据 = 无 submit 且（原有的 task_id / task 路径信号 或 final 是签名地址）。
+  // 原有信号保留，避免把它已经罩住的形态漏掉。
   const missedSubmit = script.apiChains.filter(c =>
-    !c.submit && c.polls.some(p => /task_id=|\/task\//i.test(p.url))
+    !c.submit && (
+      c.polls.some(p => /task_id=|\/task\//i.test(p.url))
+      || chainUsesFrozenSignedUrl(c)
+    )
   );
   if (missedSubmit.length > 0) {
     bullets.push(
-      '⚠️ 录制时漏抓了"创建任务"请求——会用过期的下载链接，必须重录一次'
+      '⚠️ 存的是录制当天的临时下载链接（已经或很快会失效）——重录一次，从点「生成报表」那一步开始录'
     );
     level = 'error';
   }

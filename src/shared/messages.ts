@@ -80,7 +80,10 @@ export interface McpStateWire {
   serverVersions: string[];
 }
 
-export type RunPhase = 'replay' | 'draining';
+/** 'starting' = 已经从运行队列拿到位置、但目标 tab 还在打开/加载，重放还没开始。
+ *  慢站上 openOrFocusTab + waitForTabComplete 最长能占 30s，这段以前对外报
+ *  running:false —— 横幅消失、排队数一起看不见，用户在这窗口点运行还不弹 confirm。 */
+export type RunPhase = 'starting' | 'replay' | 'draining';
 
 export type RunState =
   | { running: false }
@@ -93,6 +96,8 @@ export type RunState =
       phase: RunPhase;
       startedAt: number;
       downloadedFiles: number;
+      /** 排在这个正在跑的任务后面、还在等的个数。定时任务同刻撞车时 > 0。 */
+      queued: number;
     };
 
 export type BackgroundToPopup =

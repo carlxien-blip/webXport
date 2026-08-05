@@ -275,6 +275,24 @@ function inTabReplay(
           return { base64: b64, debug };
         }
 
+        // 发出去之前先看一眼有效期：录制当天签发的 OSS / CDN 地址带 `Expires=<epoch>`，
+        // 过期后发出去只会换回 403 / 一个几十字节的错误页，白占一次下载还要等校验超时。
+        // 只认 `?Expires=` / `&Expires=`（前面必须是 ? 或 &）——`X-Amz-Expires=3600` 是
+        // **时长**不是时刻，当绝对时间读会算成 1970 年、把好地址误判死。
+        // ⚠️ 与 shared/frozen-url.ts 的 isExpiredSignedUrl 同规则；这里是 in-tab 运行时
+        // （executeScript 序列化过去，import 不跟着走），那边是 background/popup 用。改一边必须同时改另一边。
+        const expM = chain.final.url.match(/[?&]Expires=(\d{10,13})(?:&|$)/i);
+        if (expM) {
+          const expMs = expM[1].length >= 13 ? Number(expM[1]) : Number(expM[1]) * 1000;
+          if (Number.isFinite(expMs) && expMs >= 978307200000 && expMs <= 4102444800000 && expMs < Date.now()) {
+            return {
+              error: '录制时的下载地址已过期（有效期至 ' + new Date(expMs).toISOString().slice(0, 10)
+                + '）——这是录制当天一次性签发的链接，需要重录一次',
+              debug,
+            };
+          }
+        }
+
         // 默认：URL 直接交 chrome.downloads（OSS 签名 URL / 抖店 url-signed GET）
         return { url: chain.final.url, debug };
       }

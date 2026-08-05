@@ -24,10 +24,17 @@ export function initScheduler(): void {
       chrome.alarms.clear(alarm.name);
       return;
     }
+    // 同刻到期的多个 alarm 会被 SW 唤醒后一起放出来。runScript 内部已排队（撞上就等，
+    // 前一个跑完自动接着跑），并且把「队列满 / 等待超时」这两种撞车也写进运行历史 +
+    // 上报服务器 —— 所以这里再也没有「撞锁 → 静默丢一次任务」那条路。
     try {
-      await runScript(script);
+      const result = await runScript(script);
+      if (result.status !== 'success') {
+        console.warn('[scheduler] 定时运行未成功:', script.name, result.status, result.error ?? '');
+      }
     } catch (e) {
-      console.error('[webxport] scheduled run failed:', e);
+      // runScript 正常不抛（错误都转成 RunResult），走到这儿说明是收尾阶段的意外错误。
+      console.error('[scheduler] 定时运行抛出未预期错误:', script.name, e);
     }
   });
 }

@@ -10,10 +10,12 @@ import { rowsToCsv, cleanTable } from '../shared/table-extract';
 import { hasRequestBoundSignHeaders } from '../shared/signing';
 import { isSycmAutoUpdateLocked } from '../shared/date-mode';
 import { detectLoginExpiry } from '../shared/login-expiry';
+import { detectFrozenDownloadUrl } from '../shared/frozen-url';
 import { createBackgroundTab, closeBackgroundWindowIfOwned } from './background-tab';
 import { getUpdateState } from './update-check';
 import { waitForDownloadValidation } from './downloads';
 import { isTolerableTrailingFailure, initialDrainMs, DRAIN_INITIAL_DEFAULT_MS } from '../shared/replay-tolerance';
+import { RunQueue } from './run-queue';
 import { unzipSync } from 'fflate';
 
 /** If bytes are a single-file ZIP, return that inner file. Otherwise null.
@@ -76,17 +78,39 @@ const TAB_LOAD_TIMEOUT_MS = 30_000;
 const DRAIN_AFTER_DOWNLOAD_MS = 3_000;
 
 let active: ActiveSession | null = null;
-let isRunning = false;
+/** 串行运行队列（取代原来的裸 `isRunning` 布尔锁）。撞上正在跑的就排队，
+ *  前一个结束自动接着跑——chrome.alarms 同刻放出多个 alarm 时不再丢任务。
+ *  锁的粒度是整个 runScript（不只 runScriptInner），因为收尾还要读 lastRunTabId。 */
+const runQueue = new RunQueue();
 /** 上一次跑用的 tabId——finally 里在 active 置空前存下，供包装器查「失败时 tab 停在哪」
  *  （登录过期识别要看 tab 是否跳到了登录页）。每次 run 开头重置，避免跨 run 串。 */
 let lastRunTabId: number | null = null;
+/** 「已经从队列拿到位置、但 active 还没建起来」这段的占位（openOrFocusTab +
+ *  waitForTabComplete，慢站最长 30s）。以前这段 getRunState() 报 running:false ——
+ *  横幅消失、排队数一起被藏，用户在这窗口点运行还不弹 confirm、直接静默排队。
+ *  有了它，状态从拿到队列位置那一刻就可见。 */
+let starting: { scriptId: string; scriptName: string; totalSteps: number; startedAt: number } | null = null;
 
 export function getActiveSession(): ActiveSession | null {
   return active;
 }
 
 export function getRunState(): RunState {
-  if (!active) return { running: false };
+  if (!active) {
+    // 队列位置已经拿到、tab 还在打开 —— 报「正在打开页面」而不是「没在跑」。
+    if (!starting) return { running: false };
+    return {
+      running: true,
+      scriptId: starting.scriptId,
+      scriptName: starting.scriptName,
+      doneSteps: 0,
+      totalSteps: starting.totalSteps,
+      phase: 'starting',
+      startedAt: starting.startedAt,
+      downloadedFiles: 0,
+      queued: runQueue.waiting,
+    };
+  }
   return {
     running: true,
     scriptId: active.scriptId,
@@ -96,6 +120,7 @@ export function getRunState(): RunState {
     phase: active.drainEndsAt !== null ? 'draining' : 'replay',
     startedAt: active.startedAt,
     downloadedFiles: active.downloadedFiles.length,
+    queued: runQueue.waiting,
   };
 }
 
@@ -155,6 +180,41 @@ export async function runScript(
   script: Script,
   userParams: Record<string, string> = {}
 ): Promise<RunResult> {
+  // 排队（撞上正在跑的就等，前一个结束自动接着跑）。acquire 只在「已经出事了」时抛：
+  // 队列满 / 等待超时。这两种绝不能再静默消失——落进运行历史 + 上报服务器，
+  // 用户在 popup「上次失败」、MCP get_runs 都看得见。
+  let release: () => void;
+  try {
+    release = await runQueue.acquire();
+  } catch (e) {
+    const queuedAt = Date.now();
+    const result: RunResult = {
+      startedAt: queuedAt,
+      endedAt: queuedAt,
+      status: 'failed',
+      error: (e as Error).message,
+      downloadedFiles: [],
+    };
+    await recordRunResult(script.id, result);
+    reportFailedRun(script, result).catch(() => { /* never throw from telemetry */ });
+    return result;
+  }
+  // 拿到位置就立刻挂占位：从这一刻起 getRunState() 就报「在跑」，不再有那段
+  // tab 加载期的隐身窗口。runScriptInner 建起 active 后由 active 接管显示，
+  // 它的 finally 会把占位摘掉（这里的 finally 只兜住还没进到 inner 的异常路径）。
+  starting = { scriptId: script.id, scriptName: script.name, totalSteps: script.steps.length, startedAt: Date.now() };
+  try {
+    return await runScriptWithoutQueue(script, userParams);
+  } finally {
+    starting = null;
+    release();
+  }
+}
+
+async function runScriptWithoutQueue(
+  script: Script,
+  userParams: Record<string, string> = {}
+): Promise<RunResult> {
   let result = await runScriptInner(script, userParams);
   // 激活漏斗 ③④：成功=啊哈时刻，failed=录了存了却跑不通。aborted（用户主动取消）不算漏点，不打。
   // mode（api/click）随成功埋点上报——服务器据此自动算"哪些平台 API 真跑通过"（见
@@ -172,6 +232,13 @@ export async function runScript(
     }
     const friendly = detectLoginExpiry(result.error ?? '', tabUrl, script.targetUrl);
     if (friendly) result = { ...result, error: friendly };
+    else {
+      // 死地址识别（登录判定优先，所以挂在 else 里）：无 submit 的链重放时会重发录制当天
+      // 那个一次性签名下载地址，过期后服务器直接拒——用户看到的是「过会儿重试」，可重试
+      // 一万次都不会好，唯一出路是重录。同样人话在前、原始报错保留在后。
+      const frozen = detectFrozenDownloadUrl(script, result.error ?? '');
+      if (frozen) result = { ...result, error: frozen };
+    }
     // 有新版就在失败报错末尾捎一句：失败大户是定时/MCP 用户，从不开 popup、
     // 永远看不到「有新版」横幅（2026-07 实证：alimama 26 条报错全来自旧版，
     // 0.3.46 的修复发了 4 天没一个人装上）。让更新通知走用户真会看的通道
@@ -206,8 +273,7 @@ async function runScriptInner(
   script: Script,
   userParams: Record<string, string> = {}
 ): Promise<RunResult> {
-  if (isRunning) throw new Error('已有任务在运行，等它结束再来');
-  isRunning = true;
+  // 互斥不在这一层：runScript 已经拿到 runQueue 的位置才会走到这里（串行保证 + 排队不丢）。
   lastRunTabId = null; // 每次 run 重置，避免拿到上次 run 的 tab
   const startedAt = Date.now();
   console.log(
@@ -350,7 +416,9 @@ async function runScriptInner(
     }
     if (active?.tabId != null) lastRunTabId = active.tabId; // 置空前留下 tabId，供登录过期识别查 tab
     active = null;
-    isRunning = false;
+    // 占位跟着 active 一起摘 —— 否则收尾那几十毫秒（登录过期识别 / 关兜底窗口）
+    // 横幅会闪回「正在打开页面」。
+    starting = null;
   }
 }
 
