@@ -50,6 +50,9 @@ export interface ConnectionInfo {
   connectionId: string;
   profileId: string;
   profileLabel: string;
+  /** 扩展报上来的版本号（client-hello 自 v0.3.1 起就带）；没报出来是 '?'。
+   *  version-notice 用它判断对面是不是旧扩展。 */
+  version: string;
 }
 
 export type CallOutcome =
@@ -201,6 +204,7 @@ class WSBridge {
       connectionId: c.connectionId,
       profileId: c.profileId,
       profileLabel: c.profileLabel,
+      version: c.version,
     }));
   }
 
