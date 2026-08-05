@@ -2,9 +2,280 @@
 
 > 本文件 = Carl 确认过的当前状况 + 待办。规则:Buddy 每次干完活、经 Carl sign-off 后回写这里;读项目进度先读这里 + git log。
 
-## 🤝 worker 交接(2026-07-24,0.3.50 发版备料:读表卡片文案 + 全页 fallback 修复 · 已实现+测+build,🔴 暂存待部署,已 bump 0.3.50)
+## 🤝 worker 交接(2026-08-05,✅ **0.3.51 已发布生产**:并发队列 + 下载地址失效人话 + 两个交互口子 + MCP 旧版提醒)
 
-**Carl 要发版 0.3.50(读 DOM 功能 + 新卡片文案)。文案+bump+新 fallback 修复都在 branch `feat/dom-read-table-mvp`,测全绿、build 干净、zip 已打(暂存)。🔴 停在服务器部署之前——等 Carl 重载新 dist 一次成功 live 跑通(真读到 16 行)+ 协调者核 .txt + Carl GO 才真部署。**
+**0.3.51 已上生产(Carl 拍板「扩展发版」)。构建 commit `6309ad0`,已 ff 合 main 并 push GitHub。`@webxport/mcp@0.3.6` 代码进了 git 但 🔴 没 publish(Carl 明确只选扩展这一项)。**
+
+**这一版四样**:① 定时任务同刻撞车不再静默丢(串行队列)② 录制当天冻死的下载地址报错说人话 ③ 两个交互口子(同脚本重复点弹提醒 + tab 打开阶段状态不再隐身)④ mcp-server 替旧版扩展提醒升级(服务端侧,未 publish 所以暂时没人拿得到)+ vitest 排除 mcp-server。
+
+**三个 commit(在 `release/0.3.51` 上做,已 ff 进 main)**:
+- `1765cd3` feat(mcp): 让 mcp-server 替旧版扩展提醒用户升级(含 vite.config vitest 排除)
+- `799e722` fix: 定时任务撞车不再丢 + 下载地址失效说人话 + 点运行有反馈
+- `6309ad0` chore(release): 0.3.51 ← **zip 从这个 commit 构建,构建时工作区只有 STATUS.md 未提交(纯文档,不进构建)**
+
+**为什么这么拆**:mcp-server 单独一个 commit,因为它是**独立发版的 npm 包、这次故意不 publish**,git log 里一眼看得出「码进了、包没发」。三条扩展修复合成一个 commit 是因为 `App.tsx` 里 frozen-url 的 `humanizeError` 分支和 run-gate 的 import 在**同一个 hunk**,硬拆会产出一个「用了 `decideRunClick` 却没 import」= 编译不过的中间提交,不值当。
+
+**外网验证全绿(2026-08-05)**:
+- `https://webxport.cn/webxport-0.3.51.zip` 经 301 → `webxport.kaerai.club` **200**,content-length **154164**;**外网 sha256 `7c47dc71ad3a2ec999619557d781047c4c221fc12b501f6080a58b4f50582bd5` 与本地构建产物一致,且 `cmp` 逐字节比过**(不是只比 sha)。
+- `https://webxport.cn/extension-version.json` → latest=**0.3.51**、downloadUrl=…webxport-0.3.51.zip、changelog[0]=0.3.51/2026-08-05(三条 note),changelog 共 30 条、顶层键仍是 `latest/downloadUrl/changelog` 没多没少。
+- `https://webxport.cn/` **200**;旧 `webxport-0.3.50.zip` 仍 **200**(没删,老用户下载不断)。
+- **部署前后各测一次**:`:8080` webxport-site 前 **200/146195** → 后 **200/146195**(一模一样);`:3000` karlai 前 **200/26599** → 后 **200/26599**,pid `559848` 全程没变、uptime 仍 2D、重启计数仍 0 = **根本没碰**。webxport-site pm2 重启计数 202→203、新 pid `572482`、online。
+
+**服务器上只动了两个文件**:`/var/www/webxport-site/public/webxport-0.3.51.zip`(新增)+ 同目录 `extension-version.json`(改前先备份 **`extension-version.json.bak-0350`**,备份与原文件 sha256 一致 `4308b23c…`)。改法 = 把 python 脚本 pipe 进 `python3 -` 就地 patch,**服务器上没留任何临时文件**。**`/api/rules` 未动、license DB 未碰、karl-ai 未碰、没 npm publish。**
+
+**changelog 三条(先读文风 canon 语料库 `distilled-说人话.md` 后动笔:全角标点、零 emoji、无破折号、不对冲、代价可计量)**:
+1. 多个定时脚本设在同一分钟的,以前只有一个跑得起来,其余的会被悄悄丢掉,数据缺了也不会有任何提示。有人把 4 个脚本定在同一分钟,每天有 3 份数据是缺的,自己一直不知道。现在撞上了就排队,前一个跑完自动接着跑下一个,一个都不会少。
+2. 下载链接失效时的报错以前是一句看不懂的技术错误,还顺口让你过会儿重试,可这种链接重试一万次也不会好。现在直接告诉你,脚本里存的是录制当天签发的临时链接、已经作废,要从点「生成报表」那一步重录一次。
+3. 点了「立即运行」但后台有任务在跑时,以前没有任何反应,你会以为卡住了、反复点。现在会告诉你正在跑的是哪个、后面还排着几个,这次排进去跑完自动接着跑,不用再点一次。点的正好是正在跑的那个脚本时,会先提醒你这样只会多出一份重复的文件。运行横幅在页面还没打开完的那段也不再消失。
+
+**发版前验收**:`npx vitest run` **20 文件 / 353 passed**;`npm run build` tsc 0 error、`✓ 81 modules transformed`;zip 内 `manifest.json` 实测 `"version": "0.3.51"`。真浏览器 8 个场景(新 2 + 回归 6)全过,见下面 08-04e / 08-04d 两节。
+
+**🔴 顺带清掉的历史债**:STATUS.md 里那处 7-24 未提交改动一并提交了——它删的是 0.3.50「🔴 停在服务器部署之前」那段过时抬头,而 0.3.50 早在 11 天前就上线了,留着是假真相。纯文档、零风险。
+
+**🔴 留给下一班**:① `@webxport/mcp@0.3.6` **代码在 git、包没 publish**,别以为线上 MCP 已经有版本提醒了(现在没人拿得到)。要发就是 `cd mcp-server && npm publish`,Carl 拍。② 用户更新仍是手动(popup 横幅 → 下 zip → remove 扩展再 load unpacked)。
+
+## 🤝 worker 交接(2026-08-04e,**08-04d 验出的两个口子已修 + 复验** · 既改也验,✅ 新 2 条 + 回归 6 条全过)
+
+Carl 拍板「两个口子都修,修完发版」。**改的全是队列修复的用户可见面,队列本身(`run-queue.ts`)一个字没动**——它 08-04d 已经验过了。**未 commit / 未 bump / 未打包 / 未 publish / 没碰服务器。**
+
+### 改了什么(5 个文件,全部外科手术式)
+
+| 文件 | 改动 |
+|---|---|
+| `src/shared/run-gate.ts` | **新文件**。把「点了立即运行但后台正忙」的判定 + 话术抽成纯函数 `decideRunClick(run, scriptId)`,唯一理由是**这段判定必须能单测**(background/popup 在 node 里 import 不动)。UI 只负责把 message 丢给 confirm |
+| `src/popup/App.tsx` :435 | 原地把 `if (run.running && run.scriptId !== id)` 换成 `decideRunClick`。**旧闸漏掉了「撞的就是它自己」这一支** |
+| `src/shared/messages.ts` :86 | `RunPhase` 加 `'starting'` |
+| `src/background/runner.ts` :88 / :100 / :183 / :400 | 加 `starting` 占位:`acquire()` 拿到位置就挂上,`getRunState()` 在 `active` 还没建起来时报 `phase:'starting'` **并带上 `queued`**;`runScriptInner` 的 finally 和 `runScript` 的 finally 各摘一次 |
+| `src/popup/App.tsx` RunningBanner | `starting` 阶段横幅写「正在打开页面…」;**中止键在这阶段禁用**(此时压根没有可中止的会话,`abortRun()` 会直接 return —— 摆一个按了没反应的按钮就是在撒谎),`title` 给原因 |
+| `test/run-queue.test.ts` :239 | **只放宽一条守门正则**:原来写死 `finally { release(); }` 一个语句,我往同一个 finally 里加了 `starting = null` 就被误伤。放宽成 `/finally\s*\{[^}]*\brelease\(\);/`,**锁的真性质(release 在 finally 里)一点没松** |
+
+### ① 同脚本重复点 —— 行为选了「劝退式 confirm」,不是硬拒绝
+
+**理由三条**:①**硬拒绝 = 用户点了没反应,那是同一种伤害换个样子**,而「看着没动静又点一下」正是整个队列修复要治的病根,不能用病根去治病根;② 改完日期参数想立刻重跑一次是真实需求,不该一刀切;③ 项目已有的两处闸(跨 Profile / 撞车)都是「说清楚 + 用户拍」,保持一个心智模型。
+
+**所以话术跟撞车那套完全反过来**——撞车是「劝你排」,这条是「劝你别排」:先点明它正在跑、把眼睛引到横幅上,再讲后果(多一份重复文件),最后才给「真要就点确定」。实际文案(逐字):
+
+```
+「长跑D」现在正在跑,进度看上面那条蓝色横幅。
+
+再点一次不会让它更快,只会等它跑完再原样跑一遍——多出一份重复的文件。
+
+要看这次的结果,点「取消」等横幅跑完。真要再跑一遍才点「确定」。
+```
+
+### 验收(真实输出,数字带口径)
+
+- `npx vitest run` → **20 文件 / 353 passed,零失败**。基线 19 文件 / 335(08-04d 时的实测值)→ **335 全绿无回归,新增 `test/run-gate.test.ts` 18 条**(不忙放行 / 撞别的脚本的四段话术 / 排队数 0 与 N / **话术与 08-04d 真浏览器验过的那条逐字一致** / 撞它自己走重复话术且不含「要排队吗」「不用你再点一次」/ `phase='starting'` 与 `'draining'` 同样算忙 / 5 条接线守门锁 App.tsx 与 runner.ts 真接上、旧裸判定已消失、`starting = null` 恰好两处、`queued: runQueue.waiting` 在 getRunState 里出现两次)。
+- `npm run build`(`tsc -b --noEmit && vite build`) → **tsc 0 error**,`✓ 81 modules transformed`、`✓ built in 753ms`,干净。
+- **真浏览器复验**(同 08-04d 的台子:真 Chrome **151.0.7922.76** + `--enable-unsafe-extension-debugging` + CDP `Extensions.loadUnpacked` + Playwright `connect_over_cdp`):**新 2 条 + 回归 6 条,8/8 PASS**。
+
+| 场景 | 结果 | 硬证据 |
+|---|---|---|
+| **N1【新】正在跑时点它自己** | ✅ | 弹出重复话术(逐字见上);**选取消 → `queued` 仍为 0、一条 run 都不产**;再点一次坚持确定 → `queued:1`;最终 D 落库 **2 次**(D#1 + 坚持排上的那 1 次,取消那次零产出) |
+| **N2【新】tab 打开阶段的窗口期** | ✅ | 慢站 13s 才 complete。窗口内 `{"running":true,"phase":"starting","queued":0}`,横幅 `正在运行:慢站S ⏎ 正在打开页面… ⏎ 中止`,**`abortDisabled=true` + title「页面还在打开,等它开始重放就能中止」**;**就在这窗口里点别的脚本 → 真的弹出 confirm 了**(旧行为是静默排队),排上后 `queued:1` 且横幅变 `正在打开页面… · 后面还有 1 个排队,会自动接着跑`;S(`21:05:51.199→21:06:07.752`)跑完 **2ms** 后 C 接上 |
+| 回归1【核心】真 alarms 同刻 | ✅ | 两条 alarm `scheduledTime` 都是 `1785902940000`;B `21:09:00.001→21:09:09.651`,A `21:09:09.653→21:09:19.443`;B 跑的整段观测到 `queued=1` |
+| 回归2/3 撞别的脚本 + 排队数 | ✅ | 撞车文案未漂(四个关键短语全在);二次撞车报「后面还排着 1 个」;`queued` 0/1/2 三态 + 横幅「后面还有 N 个排队」+ 单调递减到 0 |
+| 回归4 取消 | ✅ | C 无新增 run(2→2)、`queued` 保持 0、横幅不提排队、ErrorBar 空串 |
+| 回归5 中止 | ✅ | D 记为 `{"status":"aborted","error":"用户中止"}`,排队的 C 仍自动跑完(2→3) |
+| 回归6 console | ✅ | 159 行后台 console 全量留档。**0 exception / 0「已有任务在运行」/ 0 Uncaught / 0 TypeError**。唯一 error 级仍是 mcp-bridge 扫 `ws://127.0.0.1:7654~7659`(验证机没起 MCP server)= 环境噪音 |
+
+### 🔴 明确没验到的(和 08-04d 那份一样,这轮没有新增覆盖)
+
+队列满(`MAX_QUEUED_RUNS=5`)/ 20 分钟等待超时 / **MV3 SW 被回收丢队列** / 真实电商平台的成功导出 + 队列 / MCP 侧并发。夹具跑法同 08-04d(本机 churn 页 + 非 input 元素秒失败,**每次 run 终态都是 failed/aborted,没有一次真导出成功**);popup 以 tab 打开;license 走本机 HTTPS 打桩。
+
+**另外这轮新引入一条已知取舍**:`starting` 阶段(最长 30s)**不能中止**。是刻意的——那段还没有会话可中止,给个禁用+原因,好过给个按了没反应的按钮。要让它能中止得往 `doRun`/`runApiReplay` 里加 abort 检查,属于另一件事,没做。
+
+### ⚠️ 工作区并发
+
+`api-replay.ts` / `diagnose.ts` / `vite.config.ts` / `frozen-url.ts` / `mcp-server/*`(08-04b/c 那两轮)的未提交改动**一个字没动**;`App.tsx` 里 `humanizeError` 的 `isFrozenUrlErrorText` 分支仍在 `Chrome 中止下载` 那条**前面**(:1591 vs :1599),位置没挪。复验完重跑 `npm run build`,**产物与真跑的 dist 逐字节一致**。
+
+**产物存档**:`/private/tmp/webxport-queue-verify-2026-08-04/pass3/`(19 张截图 + `console-full3.txt` + `report3.json` 逐场景断言原始值);可复跑脚本 `drive3.py`(`WXQ_ONLY=n1` 可只跑 N1)+ `servers.py`。最直观的一张 = `pass3/n2-02-starting-queued.png`(横幅「正在打开页面… · 后面还有 1 个排队」+ 中止键灰掉)。
+
+**结论:这版可以发版。** 剩下就是 bump + 打包 + 上线那几步,等 Carl 拍。
+
+## 🤝 worker 交接(2026-08-04d,**并发队列修复的真 Chrome 验收** · 只验证零改码,✅ 六条全过)
+
+**这是给「2026-08-04 定时任务撞车丢任务修复」补的真浏览器闸**——supersede 那节「🔴 还剩什么没做 ③ 未在真浏览器验过」。**本轮零功能改动、零 commit、零 bump、零打包、没碰服务器。**
+
+**跑法(必须写清楚,因为环境有坑)**:Google Chrome **151.0.7922.76**(真 Chrome,不是 Playwright 自带 Chromium)。**Chrome 151 已彻底废掉 `--load-extension`**(加 `--disable-features=DisableLoadExtensionCommandLineSwitch` 也没用,实测扩展列表空),唯一能装 dev build 的路 = 用 `--enable-unsafe-extension-debugging` 起 Chrome + CDP `Extensions.loadUnpacked`,再让 Playwright `connect_over_cdp` 接上去驱动。**下次谁再验扩展先看这条,别在 `--load-extension` 上耗时间。** 后台 console 用第二路 CDP 直连 SW target 订 `Runtime.consoleAPICalled` / `Log.entryAdded` / `Runtime.exceptionThrown` 全量捞(Playwright 不暴露 SW console)。
+
+**六条验收结果(逐条,真点击 + DOM/数值断言 + 截图)**:
+
+| # | 场景 | 结果 | 硬证据 |
+|---|---|---|---|
+| 1 | **【核心】两个定时脚本同一分钟触发,两个都跑完** | ✅ 过 | **真 `chrome.alarms`**(popup 发真 `script/update` → 真 `scheduleScript`):两条 alarm `scheduledTime` **都是 1785900180000**(20:23:00.000)。定时B **20:23:00.004→20:23:10.289**,定时A **20:23:10.292→20:23:20.637**——**两个都有 run 记录、零丢失、串行零重叠**(后者 start 比前者 end 晚 3ms)。B 跑的整段里连续 10 个 1s 采样都读到 **`RunState.queued === 1`** = **A 是在排队,不是"迟到"也不是被丢** |
+| 2 | 跑着时手动点另一个脚本 → confirm 弹窗 | ✅ 过 | 实际文案(逐字):`「长跑D」正在运行中。\n\n这次会排在它后面,等它跑完自动接着跑(不用你再点一次)。\n\n要排队吗?` 第二次撞车时文案带排队数:`「长跑D」正在运行中,后面还排着 1 个。…` |
+| 3 | banner 排队数正确 + 随队列变化 | ✅ 过 | 读的是**真 RunningBanner 节点** + 同时对 `script/run-state` 的 `queued` 做数值断言:0 个排队→`queued:0` 且 banner 不提排队;排 1 个→`queued:1` + `正在运行:长跑D · 第 0 / 2 步 · 后面还有 1 个排队,会自动接着跑`;排 2 个→`queued:2` + `后面还有 2 个排队`;随队列消耗 2→1→0 单调递减 |
+| 4 | confirm 里选「取消」 | ✅ 过 | C **没有新增任何 run 记录**(取消前后都是 1 条)、`queued` 保持 0、banner 不显示排队、popup 无 ErrorBar(结束时 ErrorBar 文本为空串);D 不受影响照常跑完 |
+| 5 | 前一个出错/中止,队列不堵死 | ✅ 过 | ①**出错**:本轮所有 run 都是 `failed`(夹具故意失败),后面排队的照跑不误——场景1/3 的串行链就是"错了也接着跑"的实证;②**中止**:点 banner「中止」→ D 记为 `{"status":"aborted","error":"用户中止"}`,**排在后面的 C 仍自动跑完并留下新 run 记录** |
+| 6 | console 全程无报错 | ✅ 过 | 两轮共 214 行后台 console 全量留档。**0 个 exception、0 处「已有任务在运行」、0 个 Uncaught/Unhandled/TypeError**。唯一 error 级条目 = `WebSocket connection to ws://127.0.0.1:7654~7659 failed`(mcp-bridge 扫本地 MCP server 端口,验证机没起 server)= **环境噪音,与本次改动无关**。warning 只有三类:`replay step-failed`(夹具故意的)、`[rules-loader] remote rules failed validation`(打桩服务器返回体不合校验,harness 产物)、以及**本次新加的 `[scheduler] 定时运行未成功: 定时B同刻 failed …`——正是它该干的活** |
+
+**关键 console 片段(定时撞车那一刻,原文)**:
+```
+276.81s [log] [webxport] runScript start: 定时B同刻 …
+284.13s [log] [webxport] runScript done: failed 目标元素不是输入控件 files: 0
+284.13s [warn] [scheduler] 定时运行未成功: 定时B同刻 failed 目标元素不是输入控件
+284.13s [log] [webxport] runScript start: 定时A同刻 …      ← 同一毫秒接力,队列自动放行
+290.79s [log] [webxport] runScript done: failed …
+```
+
+**🔴 怎么绕开"没有电商平台账号"这件事(如实交代,别当成跑通了真导出)**:目标页 = 本机 `http://127.0.0.1:8899` 的一张自写页面,里面一个 `setInterval` 永不停歇改 DOM(让 `mutation-quiet` wait 步骤跑满 `timeoutMs` = **run 时长可精确编排**),外加一个 `<div id="notaninput">`(input 步骤秒抛 `目标元素不是输入控件` → 立刻结束这次 run,不用等 20s drain)。**所以本轮每一次 run 的终态都是 `failed`/`aborted`,没有一次真导出成功。** 队列只关心"撞上了会不会排队、会不会丢",这跟导出成不成功无关;但**"真实平台导出成功后的收尾链路 + 队列"这条组合没验到**。
+
+**harness 的其他等价替代(都不是原生形态,列清楚)**:① popup 是以 tab 方式打开 `chrome-extension://…/src/popup/index.html`(Playwright 点不了工具栏图标)——React 组件/交互/dialog 全是真的,差别只在宿主窗口;② license / 遥测走 `--host-resolver-rules` 把 `webxport.cn` 指到本机 HTTPS 打桩服务器(否则假 token 会被真服务器 401 → clearAuth → 撞登录墙);③ 脚本是直接种进 `chrome.storage.local` 的夹具,不是录制出来的。**以上都只碰浏览器侧配置和夹具数据,一行功能代码没改。**
+
+**🔴 明确没验到的(别当验过)**:
+1. **队列满(`MAX_QUEUED_RUNS=5`)那条路**——只有单测,浏览器里没造出 6 个并发。
+2. **排队等待超时(`QUEUE_WAIT_TIMEOUT_MS=20min`)那条路**——同上,没等 20 分钟。
+3. **MV3 SW 被回收导致内存里的队列丢失**——上一节自己列的已知边界,本轮没测。本轮 run 最长 28s、SW 一直被 chrome.* 调用喂活;**真实导出常 2~5 分钟,排队者在长任务期间被回收的风险没被证伪**。
+4. **真实电商平台的成功导出 + 队列**(见上)。
+5. mcp-server 侧 `run_script` 并发(MCP 没有 confirm 闸,靠后台队列兜)——没接 MCP server 测。
+
+**💡 顺手发现的两个小口子(不阻塞发版,记档给 Carl 拍要不要修)**:
+1. **同一个脚本再点一次不弹 confirm**:`App.tsx` 的闸是 `run.running && run.scriptId !== id`——正在跑的就是这个脚本时**直接静默排一次重复的 run**。旧行为是可见地报错。低危,但"用户以为没反应又点一下"正是这次要治的病根,值得考虑改成也弹。
+2. **`getRunState()` 有一段"看不见"的窗口**(读码发现,本轮没实际撞上,因为本机页面秒开):`runScript` 先 `acquire()`,但 `active` 要等 `doRun` 里 `openOrFocusTab` + `waitForTabComplete`(最长 30s)之后才赋值。这段时间 `getRunState()` 返回 `{running:false}` → banner 消失、`queued` 也跟着看不见,而且此时手动点运行**不会弹 confirm、直接静默排队**。banner 那半是旧有行为(不是本次引入),但排队数被一起藏起来是新表现。慢站(第一次打开生意参谋/京东后台)上更容易看见。
+
+**⚠️ 工作区并发提醒**:本轮验证期间工作区里还有**别人(2026-08-04c frozen-url 那轮 + mcp-server 改动)未提交的改动**(`api-replay.ts` / `diagnose.ts` / `vite.config.ts` / `shared/frozen-url.ts` / `mcp-server/*`)。我验完后重跑 `npm run build`,**产物与我真跑的 dist 逐字节一致** → **我验的就是当前工作区的完整状态**;但请注意**我只验了队列这一块,那几处并发改动不在本轮验收范围内**。
+
+**产物存档(截图 39 张 + 全量 console + 逐场景 JSON 断言 + 可复跑脚本)**:`/private/tmp/webxport-queue-verify-2026-08-04/`
+- `pass2/p2-03.png` = 定时撞车现场(banner:`正在运行:定时B同刻 · 第 0/2 步 · 后面还有 1 个排队,会自动接着跑`,列表里 A/B 都写着「每天 20:23」)
+- `pass2/p1-00~02-queued{0,1,2}.png` = 排队数 0/1/2 三态;`pass1/31-after-abort.png` = 中止后;`pass1/20-cancel-no-queue.png` = 取消后不留脏
+- `pass1/console-full.txt` + `pass2/console-full2.txt` = 后台 console 全量;`report.json` / `report2.json` = 逐场景断言原始值
+- `drive.py` / `drive2.py` / `cdplog.py` / `servers.py` = 可原样复跑(需先起 `servers.py`)
+
+**结论:队列修复本身可以发版。** 剩下的是上面「没验到」的 5 条 + 两个小口子,都属于"要不要现在做"的判断,不是拦发版的缺陷。
+
+## 🤝 worker 交接(2026-08-04c,「录制当天冻死的下载地址」兜底层 · 已实现+测+build,🔴 未 bump/未打包/未 commit)
+
+**修的是什么(生产实证,30 天 9 条)**:API 重放下载失败——`下载校验失败:Chrome 中止下载:SERVER_FORBIDDEN`(6 条,含 0.3.50)、`服务器返回 .html(期望 .zip)` / `期望 .zip 但文件只有 46 字节`(3 条)。
+
+**根因(定死了,附证据行)**:`api-replay.ts:245` 的 `if (!chain.submit)` 走单步分支,**明确无视所有 polls**(`:246` 注释原文 "false-positive polls ignored"),然后 `:279` 把**录制当天抓到的 `chain.final.url` 原样交给 chrome.downloads**。而那往往是平台一次性签发的 OSS/S3 地址(带 `Signature=`+`Expires=`),隔天必 403。
+- 样本一 sycm:poll 是 `queryDownloadUrl.json?reportId=4671087`(**能换新地址的那一步**),但因为没 submit **根本没被执行**;真正下载的是冻死的 OSS 地址。
+- 样本二 alimama 万相台:final = `...oss-accelerate.aliyuncs.com/...?Expires=1781058757`(2026-06-10),签名早过期。
+- **`confidence` 与参数化无关**(`api-capture.ts:452-457` 只判链路形状):`medium` + 有 polls ⟺ **没识别出 submit** = 本 bug 的签名。`detectParams`(`api-params.ts:29`)只参数化**日期**,别的一律冻成字面量;`isSignatureParam:263` 还**故意**不替换 `Expires/Signature`(改了破签名)——设计正确,但没人负责「那这地址就是死的」。
+
+**Carl 拍板**:兜底层(说人话 + 提前判死)现在做;**根因层 R1(无 submit 时把 poll 跑起来换新地址)不做**——要真账号 live 验证,单独排期。
+
+**改了 5 个文件,全部外科手术式:**
+
+| 文件 | 位置 | 改了什么 |
+|---|---|---|
+| `src/shared/frozen-url.ts` | 全文(新,~100 行) | 纯函数模块,仿 `login-expiry.ts`:`isExpiredSignedUrl` / `chainUsesFrozenSignedUrl` / `frozenUrlChains` / `looksLikeFrozenUrlFailure` / `isFrozenUrlErrorText` / `detectFrozenDownloadUrl` |
+| `src/popup/diagnose.ts` | :9 import、:71-80 | `missedSubmit` 判据放宽:`!submit && (原有 task_id//task/ 信号 ‖ chainUsesFrozenSignedUrl)`;文案改成「存的是录制当天的临时下载链接……从点『生成报表』那一步开始录」 |
+| `src/background/api-replay.ts` | :282-296(单步分支 return 之前) | 发出前预检 `Expires` 已过期 → 直接返明确 error,不白占一次下载 + 60s 校验等待。**inTabReplay 体内,规则字面复制、零 import**(受 `no-cross-context-imports.test.ts` 约束) |
+| `src/popup/App.tsx` | :8 import、:1592-1596 | `humanizeError` 新分支 |
+| `src/background/runner.ts` | **:13 import、:211-217** | `detectLoginExpiry` 之后的 `else` 挂一次 `detectFrozenDownloadUrl`。**只动这两处,并发队列改动一个字没碰** |
+
+**🔑 分支顺序是硬约束(协调者指出、已独立核实)**:真实报错串 `下载校验失败:Chrome 中止下载:SERVER_FORBIDDEN` 含「Chrome 中止下载」,会被 `App.tsx` 原 `:1596` 那条**先截走**,翻成「下载没完成——过会儿重试」;原 `:1598` 的 403 分支**永远不触发**。另两条(`服务器返回 .html` / `只有 46 字节`)则一路落到**默认兜底**「导出没成功」。所以新分支插在**登录分支之后、「Chrome 中止下载」分支之前**——已写成测试断言,且先断言「两条都匹配同一个串」证明顺序是硬约束不是巧合。**扫源码时必须剥注释**:本次修复的注释里就写着「Chrome 中止下载」,不剥会扫到注释、断言变假(第一版测试就栽了这个,已修)。
+
+**为什么不误伤**:`chainUsesFrozenSignedUrl` 要求**无 submit** 且 **final 是云存储签名地址**。只满足前者不算(抖店 `a_bogus` / 小红书创作者中心那类单步 GET 靠 cookie/页面重签,现在跑得好好的,且它们的 poll 本来就多是误判);只满足后者也不算(有 submit 的链每次重放现取新地址)。`X-Amz-Expires=3600` 是**时长不是时刻**,正则用 `[?&]Expires=` 卡住,不会把好地址误判成 1970 年过期。
+
+**验证(真实执行输出)**:
+- `npx vitest run --dir test` → **19 文件 / 335 passed**,零失败。基线 = 本轮动手前的 **18 文件 / 300**(与上一节一致)→ **300 全绿无回归,新增 35 条**(`test/frozen-url.test.ts`)。含:有效期判定(过期/未来/`X-Amz-Expires` 不误读/13 位毫秒/年份越界)、两个真实样本形态命中 + 抖店单步与健康多步链**不**命中、三条真实生产报错串(含 click fallback 包一层)全认得 + 登录/submit 403/裸 SERVER_FORBIDDEN/下载超时/拉到旧数据**不**误伤、人话在前+原始串保留、**humanizeError 分支顺序 4 条**、diagnose 放宽后两样本命中且不误报 + 原有 task_id 判据没丢。
+- `npx vitest run`(全量,含另一个 worker 的 `mcp-server/test/`) → `1 failed | 19 passed`。**那条失败不是本轮的**:`mcp-server/test/version-notice.test.js` 是 08-04b 那位 worker 新加的 `node:test` 文件(`git status` 显示 `?? mcp-server/test/`),vitest 默认 include 捞到但解析不出 suite。它自己用 `node --test` 跑是 18 passed。**我没碰 mcp-server/**。
+- `npm run build` → tsc **0 error**;vite `✓ 80 modules transformed`(基线 79,+1 = 新增的 `frozen-url.ts`)、`✓ built in 628ms`,干净。
+- 全为纯逻辑单测,**零真实站点、零主账号请求、零生产服务器接触**。
+
+**🔴 已知边界 / 留 Carl 拍**:
+1. **人话没进运行历史**:`recordRunResult` 在 `runScriptInner` 内部就落库了(`:299/:309/…`),而人话是在外层 `runScriptWithoutQueue` 加的 → **只到 MCP 返回值和即时返回那条路**,popup 历史卡片里存的仍是原始串。这是 `detectLoginExpiry` 一直以来就有的性质,不是本轮新增。popup 那一侧由 `humanizeError` 新分支单独覆盖(判据只看报错串)。要根治得把落库点挪到人话之后——**没做**,属于另一件事。
+2. **popup 侧判据比 runner 侧宽**:历史卡片拿不到脚本结构,只能看报错串(`下载校验失败` + 服务器拒绝特征)。理论上「有 submit 的链、live 取到新地址后仍被 403」会被说成「链接已失效」。实际概率低(submit/poll 刚刚成功=会话是活的),且登录分支排在它前面。**记档,有反例再收窄。**
+3. **根因层 R1 没做**(Carl 拍的):现在的效果是「**把死地址说清楚 + 提前判死**」,不是「自动救活」。存量坏脚本仍需用户重录。R1(无 submit 时跑 poll 换新地址)是唯一能救**存量已录脚本**的路子(submit 从没被抓到过,录制侧怎么改都救不了老脚本),估 S~M + **必须真账号验证**。
+4. **未发版**:`manifest.json` 没动(仍 0.3.50),没打包、没 commit。
+
+## 🤝 worker 交接(2026-08-04b,MCP server 向 AI agent 提示「扩展版本太旧」· 已实现+测+build,🔴 未 publish/未 commit)
+
+**要解决的死循环**:生产诊断显示**六成报错来自没升级的旧扩展**(0.3.23/0.3.39/0.3.40/0.3.44),而这些 bug 全修好了(有个匿名用户卡在 5 月的 0.3.23,每天定时跑、每天失败,连续一个多月)。可扩展里「有新版」的提示只挂在 **popup 横幅**上,而失败大户恰恰是**定时/MCP 用户——从不开 popup**;`runner.ts:208` 那句「失败末尾捎一句有新版」本身是 0.3.47+ 才有的代码,**旧版用户永远收不到**。写在客户端的任何提示都掉进同一个坑。破局点 = `mcp-server` 独立发版(npm,`npx` 直接拿最新),**新版 MCP server 可以识别旧扩展,把提醒写进 agent 看得见的地方**。
+
+**🔑 调查结论(本任务的真难点,结论是好消息)**:**扩展的版本号早就在握手里,不需要任何扩展侧改动。**
+- 通信 = 扩展**主动外连** `ws://127.0.0.1:7654-7659`;server 先发 `webxport-server-hello`,扩展回 **`webxport-client-hello`,payload 里就带 `version: chrome.runtime.getManifest().version`**。
+- **逐个解包已发布 zip 核实**(不是看源码推断):`0.3.1 / 0.3.9 / 0.3.20 / 0.3.22 / 0.3.23 / 0.3.39 / 0.3.40 / 0.3.44 / 0.3.47 / 0.3.50` **十个版本的构建产物里全都带 `version:`** —— 即**自 0.3.1 起无一例外**,四个报错大户全覆盖。
+- `ws-bridge.ts` 一直把它收进 `ExtensionConn.version`(:140 `version: msg.version || '?'`),**只是从没往外露过**。所以本轮只需在 `ConnectionInfo` 上多露一个字段,**零扩展侧改动、零新 RPC**——不存在「新加 RPC 旧版不响应」的问题。
+- 最新版号**不写死**,运行时拉 `https://webxport.cn/extension-version.json`(只读 GET 公开静态文件,**没碰生产服务器/webxport-site**)。
+
+**改了什么(mcp-server 4 个文件 + 根 vitest 配置 1 处)**:
+
+| 文件 | 改动 |
+|---|---|
+| `mcp-server/src/version-notice.ts` | **新文件**。版本比较 / 分级 / 文案渲染 / 拉 extension-version.json(带缓存,永不抛错)/ session 节流 |
+| `mcp-server/src/ws-bridge.ts` | `ConnectionInfo` 加 `version` 字段 + `listConnections()` 带上它(**只此 2 处**) |
+| `mcp-server/src/index.ts` | `CallToolRequestSchema` handler:成功/失败两路统一收口,末尾把提醒**附成独立的第二个 text block** |
+| `mcp-server/package.json` | 版本 **0.3.5 → 0.3.6**;加 `"test": "npm run build && node --test test/*.test.js"` |
+| `vite.config.ts` | 加 `test.exclude: [...configDefaults.exclude, 'mcp-server/**']`(defineConfig 改从 `vitest/config` 取,插件/build 行为不变)|
+
+**🩹 补一刀(coordinator 实测揪出)**:上面那个 `mcp-server/test/*.test.js` 用的是 node 内置 runner,但**文件名落在根 vitest 的默认 include 里**,于是 `npx vitest run` 把它捞进去、解析不出 suite → **断言全过但整个命令报红**(`Test Files 1 failed | 19 passed (20)`)。这种「失败原因跟你要改的东西毫无关系」的噪音最费下一个人的时间。修法取**最小且正确**的一条:根 vitest 配置把 `mcp-server/**` 排除——mcp-server 是独立发版的 npm 包、有自己的 `npm test`,**本来就不该被扩展侧的 vitest 接管**(顺带以后往 mcp-server 加测试也不会再撞)。没改名躲 glob(靠文件名躲太脆),没动任何其他测试设置。
+
+**为什么附成独立 text block 而不是塞进 JSON**:工具返回结构五花八门(`list_scripts` 返数组、`run_script` 返对象),往里塞字段会污染 agent 解析;独立 block 对 agent 一样可见,且不动任何现有返回契约。
+
+**触发策略(刻意不每次都刷)+ 理由**:
+- **每个 MCP session 主动提醒一次**(第一次工具调用),不管成功失败 —— 保证一定送达,又不刷屏。
+- **严重级额外在「本次调用失败」时再提**,上限 **3 次**/session。理由:失败那一刻正是用户在意、agent 最该说出口的时刻(那位每天失败的 0.3.23 用户就靠这条被捞出来);加上限是防 agent 疯狂重试把上下文刷爆。
+- **轻微落后只提一次**,不跟失败挂钩。
+- **分级**:`≤ 0.3.44` = severe(点名「已知会静默丢数据」,语气重,要求 agent 转达);`0.3.45~最新-1` = mild(一句话轻提);版本比线上新(本地开发版)= 不提醒。
+- **降级**:拉不到 extension-version.json → 静默不提醒、不抛错;扩展报 `'?'` → 出一条通用提醒(「无法确认版本…最新是 X」);**一个扩展都没连 → 不提醒**(那是连接问题不是版本问题,且此路径不打网络)。
+
+**验证(真实执行输出,不是「逻辑上应该没问题」)**:
+- `npm test`(= `npm run build && node --test test/*.test.js`)→ **tsc 0 error;18/18 passed,1 个测试文件**(`mcp-server/test/version-notice.test.js`)。覆盖:四个报错大户版本全判 severe / 0.3.45 判 mild / 0.3.50 判 current / 比线上新不提醒 / 提醒文案含当前版本+最新版本+下载 URL+三步更新步骤 / severe 才喊「静默丢数据」/ 无 downloadUrl 不吐 null / 缓存只打一次网络 / HTTP 错误·畸形 JSON·网络抛错三种都返回 null / session 只提一次 / severe 失败上限 3 次 / mild 不追加 / 多 Chrome 取最旧 / `'?'` 优雅降级 / 零连接不提醒且不打网络。
+- **端到端真跑**(scratchpad 脚本,起真的 `node dist/index.js` + 假扩展走真 WS 握手 + 真 MCP stdio JSON-RPC `tools/call`)→ **4/4 PASS**:`0.3.23`→2 个 block 第二个是 severe 全文;`0.3.44`(边界)→severe;`0.3.49`→mild 一句话;`0.3.50`→**只有 1 个 block,零提醒**。bridge stderr 实证 `registered conn=fake-c profile=(未命名) v0.3.23`,证明版本号真的从握手流到了提醒。最新版号 `0.3.50` 是**真的从 webxport.cn 拉下来的**,没写死。
+- `npm pack --dry-run` → **8 个文件**,含 `dist/version-notice.js`,**`test/` 不进包**。
+- **测试零真实站点、零主账号请求、零生产服务器写入**(只读 GET 公开的 extension-version.json)。
+
+**🔴 红线遵守情况**:**没 `npm publish`**(发版是 Carl 的决定,已 bump 到 0.3.6 待发);没碰生产服务器、没碰 webxport-site;**没碰 `runner.ts`/`scheduler.ts`/`run-queue.ts`**(mtime 实证:三者停在 19:16–19:17,本轮改动全在 19:56–20:00),上一轮未提交的并发队列修复原封不动;零扩展侧改动;没建新抽象层。
+
+**🔴 还剩什么留 Carl 拍**:
+1. **发不发 `@webxport/mcp@0.3.6`** —— 提醒要生效必须 publish(用户 `npx` 才能拿到)。这是本功能唯一的最后一步。
+2. **文案口径**:severe 那句「定时任务撞在同一时刻会被悄悄丢弃」描述的是**上一轮刚修、尚未发版**的队列 bug。若 0.3.51(含队列修复)先发,这句话仍成立(说的是旧版的问题);但若 Carl 想让口径更准,可在发版时微调 `renderNotice` 的 severe 文案。
+3. **严重级阈值 `SILENT_DATA_LOSS_THROUGH = '0.3.44'` 写在 `version-notice.ts` 顶部常量**,以后若又出「必须强制升级」的版本,改这一个常量即可。
+
+## 🤝 worker 交接(2026-08-04,定时任务撞车丢任务修复 · 已实现+测+build,🔴 未 bump/未发版/未 commit)
+
+**修的是什么(生产实证的真 bug)**:`runner.ts` 原来只有一个全局布尔锁 `isRunning`,撞上就 `throw '已有任务在运行,等它结束再来'`;而 `scheduler.ts` 的 `try/catch` 把这个错当普通失败**吞掉**——不重排、不通知、不留痕。chrome.alarms 在 SW 唤醒后会把**同刻到期的 alarm 一起放出来**,有用户把 4 个脚本设在同一分钟(00:25–00:33),于是**每天 3 个任务静默消失**。诊断库 jdsz.jd.com 那簇 `poll exhausted` / `aborted by user`(30 天 17 条)就是这么来的——`aborted by user` 不是随手取消,是用户看着不动、跑去 popup 反复点运行(日志里「已有任务在运行」一分钟刷 6 次)、最后手动中止。
+
+**改法 = 布尔锁换串行队列(撞上就排队,前一个结束自动接着跑)。改动 5 处、全部外科手术式:**
+
+| 文件 | 位置 | 改了什么 |
+|---|---|---|
+| `src/background/run-queue.ts` | 全文(新文件,上一轮 worker 写好没接线) | `RunQueue`:串行链 + 队列上限 5 + 等待超时 20min;本轮只修了一处质量问题(见下) |
+| `src/background/runner.ts` | :17 / :80-83 / :103 | import `RunQueue`;模块级 `const runQueue`;`getRunState()` 带上 `queued` |
+| `src/background/runner.ts` | :163-187 | `runScript` 外层 `acquire()` → `finally release()`;acquire 抛错(队列满/等待超时)**落 `recordRunResult` + `reportFailedRun`**,不再静默 |
+| `src/background/runner.ts` | :244、原 finally | 删掉裸锁 `isRunning`(三处:声明/判抛/finally 复位) |
+| `src/background/scheduler.ts` | :27-38 | 不再只 `console.error` 吞掉;非 success 的定时结果 `console.warn` 留声,并注明「撞锁静默丢」那条路已不存在 |
+| `src/shared/messages.ts` | :97 | `RunState` running 分支加 `queued: number` |
+| `src/popup/App.tsx` | :429-439 / :1753 | 手动点运行撞上正在跑 → confirm 明说「排在它后面、自动接着跑」;RunningBanner 显示「后面还有 N 个排队」 |
+
+**🔑 锁的粒度从 `runScriptInner` 提到 `runScript`**:收尾阶段(登录过期识别、`closeBackgroundWindowIfOwned`)要读模块级 `lastRunTabId`,旧锁没罩住这段 = 已存在的串数据竞态,一并堵上。
+
+**对 `run-queue.ts` 的质量判断**:思路对(串行链 + 双兜底),没推翻。**改了一处真问题**——`pending` getter 注释写「正在等待 + 正在跑的总数」,但 `queued--` 在轮到自己开跑时就执行了,实际只数等待者,注释与行为不符。改法:**getter 更名 `waiting` + 注释改对**(该文件当时零调用方,改名零成本;popup 的「后面还有 N 个」正是要「不含正在跑的那个」这个语义)。其余复核过、无需动:链子用 `prev.then(()=>mine,()=>mine)` 两路都接=**不断链**;超时路径 `done()` 让位=不堵后面;`release` 有 `released` 幂等标志;队列满在 `queued++` 之前判=不漏计。
+
+**第 4 条(用户手动点运行)的判断 = 排队,但必须先说清楚。** 理由:直接拒绝 = 用户这次导出就是没发生、还得记得回来再点一次,跟我们正在修的「静默丢任务」是同一种伤害,只是换成可见的。用户点运行的**意图是「这份数据要导出来」**,不是「现在这一秒必须开始」,排队才是他真正要的。所以取「排队 + 前置 confirm」:`App.tsx:432` 复用该 handler 里**已有的跨 Profile confirm 形态**(零新组件),明说「『X』正在运行中,这次会排在它后面,跑完自动接着跑(不用你再点一次)」,用户自己拍等还是不跑;再加 `RunningBanner` 常驻显示排队数,等待期间有持续反馈。**这两条合起来正是「看着不动 → 以为坏了 → 手动中止」那条链的断点。**
+
+**第 5 条(alarm 时间抖动)= 判断不加。** 理由三条:① 队列已经是**确定性**修复(撞车零丢失),抖动只是把撞车概率降低的**概率性**缓解,叠上去不增加任何正确性;② 抖动会破坏「我设 00:25 就 00:25 跑」的契约,而 `scheduleScript` 用的是 `periodInMinutes: 24*60`,抖动会**逐日累积漂移**;③ 属于「为做而做」的复杂度。**结论:不加,理由记档,以后要加得先有新证据。**
+
+**验证(真实执行输出)**:
+- `npx vitest run test/run-queue.test.ts` → **13 passed(单文件)**。含:A 在跑时 B、C 同刻触发 → **三个最终都执行、串行、顺序=到达顺序**(逐段断言 B/C 既没被拒也没插队);run 抛错 → 不断链、后面照跑;run 卡死超等待上限 → 等待者放弃**并让位**、队列不永久堵死、卡死者结束后队列仍可用;队列满 → 明确抛错且**已排上的一个不少地跑完**;`waiting` 语义锁;`release` 幂等。另 6 条**接线守门**(锁死队列真接进 runner/scheduler——上一轮就是写好没接线):断言 runner import+`acquire()`、裸锁「已有任务在运行」/`let isRunning` **已不存在**、`finally { release(); }` 在位、acquire 的 catch 里有 `recordRunResult`+`reportFailedRun`、scheduler 旧的「只 console.error」形态已消失、`RunState` 带 `queued`。
+- `npx vitest run`(**全量**) → **18 个测试文件 / 300 passed**,零失败。基线是本轮动手前实测的 **17 文件 / 287 passed**(与上一节交接声称的 287 一致,已抽查核实)→ **287 全绿无回归,新增 13 条**。
+- `npm run build`(= `tsc -b --noEmit && vite build`) → **tsc 0 error**;vite `✓ 79 modules transformed`、`✓ built in 620ms`,干净。
+- 全部为纯逻辑单测,**零真实站点、零主账号请求、零生产服务器接触**。
+
+**🔴 还剩什么没做(留 Carl 拍)**:
+1. **未发版**:`manifest.json` 版本**没动**(仍 0.3.50),没打包、没 commit。这是定时任务用户的静默丢数据修复,建议下一班车带上。
+2. **mcp-server 不用改**:`rpcGetRunStatus` 直接透传 `getRunState()`,`queued` 字段自动带出去 → AI agent 也能看见排队;协议没变、**不需要 bump/publish**(0.3.5 不动)。
+3. **未在真浏览器验过**:改动含 popup 交互(confirm + banner 排队数)。按「交互验收必须真浏览器点过」的纪律,**发版前应让 Carl 或一个 worker 加载 dev build 真点一遍**:两个脚本设同一分钟看是否都跑完 + 跑着时手点另一个脚本看 confirm 文案 + banner 排队数。本轮只做到单测层。
+4. **MV3 SW 生命周期是已知边界**:队列在模块级内存里,service worker 被回收就没了(旧的 `isRunning` 也一样,不是新增风险)。排队者靠正在跑的那个持续调 chrome.* 保活;真被回收则该次排队丢失。要根治得把队列持久化进 storage——**没做,超出本次范围**,记档待有证据再说。
+
+## 🤝 worker 交接(2026-07-24,✅ 0.3.50 已发布生产:「读取页面数据」DOM 读表功能上线)
+
+**0.3.50 已上生产(Carl 拍板「推」)。DOM 读表功能(抓区域渲染文本 innerText + 引导头 → 交 AI agent 解析,含 antd 分页翻页最多 50 页 + 到顶截断警告 + 读表卡片文案)全部上线。构建 commit `63c2fcf`,已合 main 并 push GitHub。**
+
+**外网验证全绿(2026-07-24)**:`https://webxport.cn/webxport-0.3.50.zip` 经 301 → kaerai.club **200**,content-length 152209,**外网 sha256 `9ed7e8e9200cc7e65038079f634ba6c441f661cc0a388593177b6906ffd53c4a` 与本地构建逐字节一致**;`extension-version.json` latest=**0.3.50**、downloadUrl=…webxport-0.3.50.zip、changelog[0]=0.3.50/2026-07-24(读取页面数据功能 + 读表文案两条 note)。服务器只动 zip + extension-version.json(改前备份 `extension-version.json.bak-0349`);pm2 restart webxport-site。**`/api/rules` 未动、mcp-server 未改未 publish(0.3.5 不变)、license DB 未碰。** `63c2fcf` 已 ff 合 main + push `carlxien-blip/webXport`(`f3c1e5e..63c2fcf`)。用户更新=手动(popup 横幅→下 zip→remove 扩展再 load unpacked)。
+
+**功能全链路(6 轮 live 打磨,commit 序 75fe542→…→63c2fcf)**:标记表(浮窗📄标记表格 / 优先 .ant-table wrapper)→ 抓 innerText(pickRichestTextContainer 全页挑最富 .ant-table,治空壳诱饵表)→ antd 分页翻页(findNextPageControl 精准锚 .ant-pagination-next 排 tabs;rowKeySignature 按 data-row-key 判翻页真换行)→ 引导头 + 多页 --- 第N页 --- 拼接 + 达 50 页上限的 ⚠️ 截断警告 → 存 .txt(复用返回文件路径机制,mcp-server 没动)。结构化 CSV 路径(cleanTable 名-ID/值-环比拆列)保留作可选、不接默认。诊断 pickDiag/pageDiag/firstRowHtml/nextPageCandidates → get_recent_logs。**287 测试绿。**
+
+**🔴 待办(不做,留 Carl 拍)**:mcp-server `run_script` 工具描述加一句「read-table 类脚本返回原始表格文本文件,需 agent 自行解析」——要 bump+publish mcp-server,没动。
+
+**(以下为 0.3.50 各轮实现记录,留档)** ↓↓↓
+
+---
+
+### 〔实现记录〕0.3.50 发版备料:读表卡片文案 + 全页 fallback 修复
 
 - **读表卡片文案(`App.tsx`,先读文风 canon 语料库 `distilled-说人话.md` 后动笔·说人话·全角标点·say-human)**:①类型标签 下载类 `📅 固定日期` → 读表类 `📄 读取页面数据`(读的是当前页面呈现数据、不套日期标签,独立身份 `isReadTableScript`);②上次成功 「读到数据 · 已交 AI 解析」(不说"导出成功/已下载");③上次失败(读表)「没读到数据。多半是标错了地方(标的不是表格),或表格没加载出来。重新录一遍、点「标记表格」把要读的表格标准一点,再跑一次」——**引导用户自救重标,不是"等作者修"**(读表抓空八成标错区域);④step 显示 `📄 读取数据表 …→ 交 AI 解析`(原"→CSV"改)。下载脚本文案不动、不回归(`isReadTableRun` 从 .txt 产物/专属错误串判别,不误伤下载类)。
 - **🩹 全页 fallback 修复(Live gate 挡下:pivot 版真跑只抓到表头 0 行商品)**:根因还是 antd 空壳诱饵表——标记 `table.ant-table-fixed`(thead 有、tbody 空),真 16 行在同页**另一个** `.ant-table`;`pickRichestTextContainer` 就近爬只到空壳 wrapper(`ant-table-em`,1 候选=空壳)就停。修:重写成三层——①标记自身有数据→直接读(普通表不回归)②就近爬到富祖先→读它 ③**都稀疏→全页面扫候选容器**(`.ant-table` → `[class*=table]/[class*=content]`),按**通用「数据行富度」**(`tr`/`[class*=row]` 且 ≥2 格 的数量 + `ID:数字` 加权,**不写死 sycm 的 ID:数字**)挑最高的,并列偏向离标记近的。诊断增强 `describeTablePick`(选区从哪来+富度)→ 背景 log → get_recent_logs。
