@@ -2,6 +2,98 @@
 
 > 本文件 = Carl 确认过的当前状况 + 待办。规则:Buddy 每次干完活、经 Carl sign-off 后回写这里;读项目进度先读这里 + git log。
 
+## 🤝 worker 交接(2026-08-06k,✅ **0.3.53 已发布生产**:失败真上报 + 空文件校验挂上 click 路径)
+
+**0.3.53 已上生产。构建 commit `362dbcb`,已 ff 合 main 并 push GitHub(`0baee0d..362dbcb`)。mcp-server 一个字没动、没 publish(线上 0.3.6 仍是最新)。服务器平台名单 / `/api/rules` / license DB 这次全没碰,只动了 public/ 下两个文件。**
+
+**这一版把 08-06i + 08-06j 两节的东西一次发出去**(内容全文见下面那两节,这里只记发版事实)。
+
+**三个 commit(在 `release/0.3.53` 上做,已 ff 进 main)**
+- `0c2079b` fix(runner): 导出失败真上报到服务器,界面不再说没发出去的诊断已发回
+- `58c77fb` fix(downloads): click 路径也校验空文件,0 字节不再冒充成功
+- `362dbcb` chore(release): 0.3.53 ← **zip 从这个 commit 构建**(构建时工作区只有 STATUS.md 未提交,纯文档不进构建)
+
+**怎么拆的**:两笔改动在 `runner.ts` 里交错,按文件拆不开 → 先把「0 字节校验」那部分从工作树临时摘掉、提交上报那笔,再原样恢复提交第二笔。中间那个 commit 单独验过 `tsc -b --noEmit` 0 error + 既有 24 文件 / 458 条全过;恢复后逐文件 `cmp` 确认与拆分前的工作树**逐字节一致**,两个 commit 合起来的 diffstat 与原始 diff 完全相同。
+
+**发版前验收**:`npx vitest run` **25 文件 / 497 条全过**(基线同为 25 / 497,本版没加新测试,08-06i/j 已加过);`npm run build` = tsc 0 error、`✓ 81 modules transformed`、`✓ built in 708ms`;zip 内 manifest 实测 0.3.53、21 个文件(与 0.3.52 同结构)。
+
+**外网验证全绿(2026-08-06)**
+- `https://webxport.cn/webxport-0.3.53.zip` 经 301 → `webxport.kaerai.club` **200**,content-length **156419**;外网 sha256 `11c9805db65ffed45efe8bf7733531a9a569c24b92e759cf9fbe2c787ece7e9a` 与本地构建产物一致,且 **`cmp` 逐字节比过**;zip 内 `manifest.json` = `"version": "0.3.53"`。
+- `https://webxport.cn/extension-version.json` → latest=**0.3.53**、downloadUrl=…webxport-0.3.53.zip、changelog[0]=0.3.53/2026-08-06(**两条 note**),changelog **31→32** 条、顶层键仍是 `latest/downloadUrl/changelog` 没多没少、条目键 `version/releasedAt/notes` 与历史一致。**历史 31 条逐字未变**(与 `.bak-0352` 逐条 json 比过,零差异)。改法:先在本地拿生产文件跑一遍同一个脚本,`diff` 确认只有三处变化(latest / downloadUrl / 新增条目),再上服务器执行,事后外网拉回的文件与本地演练产物 **`cmp` 一致**。
+- 旧 `webxport-0.3.52.zip` / `0.3.51.zip` 仍 **200**(没删);`webxport.cn/` 跟随 301 后 **200**。
+- **部署前后各测**:`:8080` webxport-site **200/146781 → 200/146781**(一模一样);`:3000` karlai **200/30552 → 200/30552**,pid `587697` 全程没变、uptime 没变、重启计数仍 **0** = **根本没碰**。webxport-site pm2 重启计数 205→**206**(一次),末次 pid `588846` online。
+
+**服务器上动了什么(只这两样)**
+| 文件 | 动作 | 备份 |
+|---|---|---|
+| `/var/www/webxport-site/public/webxport-0.3.53.zip` | 新增(scp) | — |
+| 同目录 `extension-version.json` | 就地 patch(python 脚本 pipe 进 `python3 -`,服务器不留临时文件;文件属主 `501 staff` 保持不变) | **`extension-version.json.bak-0352`**(与原文件 sha256 一致 `8cb011a5…`) |
+
+**changelog 两条(先读文风 canon 语料库 `distilled-说人话.md` 后动笔:全角标点、零 emoji、无破折号、不对冲、代价可计量)**
+1. 以前有一类导出失败,作者这边根本收不到,界面上还是那句诊断已自动发回作者。走点击重放的脚本失败时一条都没上报,平台还没适配、或者你自己选了点击重放,走的都是这条路。8 月 6 日有个用户失败了一次,服务器上零记录,报错是什么、停在第几步、哪个平台,全丢了,只能回头再问他一遍。现在这条路的失败也会连着报错发回来。那句话也改成按实情说:一小时内同样的失败已经报过一次会被去重挡掉,这种时候明说没重复上报,不再冒充已经发出去了。
+2. 空文件检查挂到了点击重放这条路上。以前只有走接口重放的平台会查下载下来的文件是不是 0 字节,点击重放只要过程中抓到了文件就算成功,平台丢回来一个 0 字节的空文件照样报成功,你打开才发现里面什么都没有。现在这条路也查,只查 0 字节这一项,而且要这次下的文件全是空的才判失败,只要有一个文件有内容就仍然算成功。格式对不对不查是有意的:这条路拿不到这次该是什么格式,查了就是靠猜,反而会把正常文件误杀。
+
+### 🔴 留给下一班 · 「已发回作者」那句话还剩两处不准(Carl 知情,本版**故意**不修)
+
+同一个洞(失败落库点没打 `reported` 标)在 0.3.53 之后还剩两个实例。**别当成新 bug 重新查一遍,也别顺手改**,修法都已经写好在下面:
+
+1. **京准通(jzt)专用流的失败仍然不上报** —— `runner.ts` jzt 分支现在是 `if (result.status === 'success') reportSuccessfulRun(...)`,**没有 else**(0.3.53 发版时在 `runner.ts:347` 一带)。这是洞 A 的**第三个实例**:0.3.52 之前是 click 分支,0.3.53 补了 click 和 API,jzt 这条专用流还空着。后果 = 京准通用户失败时,**服务器上收不到任何诊断**,而界面上 `reported` 是 undefined,仍然会说「✓ 诊断已自动发回作者」。修法与 click 分支一模一样:补 `if (result.status === 'failed')` → `const reported = await reportFailedRun(script, result).catch(() => false)` → 写进 `tagged` 再 `recordRunResult`。
+2. **定时任务被付费墙拦下写的那条 `blocked` 记录**,`reported` 是 undefined,界面同样会说「已发回作者」。⚠️ **别图省事给它打 `reported: false`** —— `false` 现在只对应固定文案「1 小时内同样的失败已经报过一次,不重复上报」,用在付费墙拦截上就是换个说法接着骗人。**正解是这条记录根本不显示诊断状态行**(它本来就不该进诊断库),要在 `App.tsx` 的失败卡片上给 blocked 这一类单独判掉,不是改 `script-health.ts` 里 `diagnosticNotice` 的回落分支。
+
+`diagnosticNotice` 的函数注释里已经把这两条逐条记了(`src/shared/script-health.ts`),改之前先读那段。
+
+**其他留给下一班**
+- 用户更新仍是手动(popup 横幅 → 下 zip → remove 扩展再 load unpacked)。
+- 08-06h 那条 1688 真实环境验证仍未销案:572299496@qq.com 更新到 0.3.53 后跑一次,既能验 `dateType` 联动,也是 **click 路径失败上报的真实环境首验**(他 08-06 17:33 那次失败就是这条路丢的现场)。
+
+---
+
+## 🤝 worker 交接(2026-08-06j,**08-06i 的两处 review 收口**:那句谎修满 + 分母不变量焊死 · ✅ 已随 0.3.53 发版)
+
+**收口一 · 「已发回作者」那句谎修满(不再只修 click 一条路)**
+- 08-06i 只在 click 分支拿了 `reportFailedRun` 的真实返回值,**API 那几条还是 fire-and-forget**,`reported` 保持 undefined → `diagnosticNotice` 回落到「✓ 诊断已自动发回作者」。而 API 路径**同样有「1 小时内同样的失败不重复上报」那道闸**,被去重挡掉照样对用户说已发回 —— 同一个谎,换了条路。
+- 现在 `runner.ts` **四个失败落库点全部打标**,写法一致:`await reportFailedRun(script, result).catch(() => false)` → 写进 `result.reported` → 再 `recordRunResult`。四处 = ① 排队失败(队列满/等待超时) ② API 分支 ③ click 分支 ④ 兜底 catch。异常一律按**没发出去**算(`catch(() => false)`),宁可少说一句别说假的。
+- 🔴 **`reported === undefined` 现在还剩谁在走**(逐条数过,不是推断):① 打标之前的老运行记录;② **京准通(jzt)专用流的失败——它压根没调 `reportFailedRun`**(`runner.ts` jzt 分支只有 `if (success) reportSuccessfulRun`,是洞 A 的第三个实例);③ scheduler 付费墙拦下时直接写进历史的那条(本来就不该进诊断库)。**②③ 在界面上仍会说「已发回作者」= 已知的、剩下的那半句不准**;按红线本轮没碰,修法写在 `script-health.ts` 的 `diagnosticNotice` 注释里(给②补上报、给③显式打 false,别改回落分支)。**要不要现在补,Carl / 协调方拍。**
+
+**收口二 · `emptyDownloadFailure` 的分母不变量(1 行,焊在纯函数里)**
+- 规则写的是「**所有文件**都空才判失败」,但调用处先 `.filter(id => id >= 0)`。今天 `noteDownload` 全仓只有 `downloads.ts` 一个调用点、id 必有值,**但没有任何东西守着这个不变量**:哪天多一个不传 id 的调用点,规则就退化成「所有**拿得到 id 的**文件都空」→「一个有内容但 id 未知 + 一个 0 字节」被判失败,正是最想避免的那种误杀。
+- 修法:`emptyDownloadFailure(checks, totalFiles = checks.length)` 加一条 `checks.length !== totalFiles → null`,**不变量焊在纯函数里所以可单测**;调用处传 `all.length`(全部文件数)而不是过滤后的 `ids.length`。老的单参调用行为不变。
+
+**测试**:`test/click-path-guards.test.ts` 31 → **39 条**(+8):分母不变量 5 条(2 空缺 id 跳过 / 分母对得上才判 / 不传分母兼容 / 空数组带分母);上报收口 3 条(全仓 `reportFailedRun` 调用必须一个不落地 `await` 且 `.catch(() => false)`、不许再出现 fire-and-forget 写法;**串起来那条**:同一个失败报两次,第二次被闸挡掉 → `diagnosticNotice` 不再说「已发回作者」)。
+**真实输出**:`npx vitest run`(仓库根)= **25 文件 / 497 条全过**(基线 25 / 489,本次 +8 条,没加新文件)。`npm run build` = 0 error,`✓ built in 963ms`。
+**反向验证**:回退 `runner.ts` → 红 8 条(两处收口的结构锁全红);**只删掉 `emptyDownloadFailure` 里分母那一行** → 精确红 2 条(就是新加的两条 id 缺失用例),复原后 39 条全绿。
+
+**红线**:只碰了这两处;没 commit、没 bump、没打包、没 publish、没碰生产服务器。
+
+---
+
+## 🤝 worker 交接(2026-08-06i,**click 路径两个洞已修**:失败零上报 + 下载不校验 · ✅ 已随 0.3.53 发版)
+
+**一句话**:0.3.52 之后真实用户验证暴露的两个洞都在 **click 重放**这条路上——① click 失败**根本不上报**,界面还告诉用户「已上报」;② 0.3.52 那批下载护栏**一个都没挂在 click 上**。两个都修了,并且 click 这边**只加 0 字节这一项检查**,克制是刻意的。
+
+**洞 A · click 失败零上报(`runner.ts` click 分支)**
+- API 分支是 `if(成功){...} else { reportFailedRun }`,click 分支只有 `if(成功)`,**没有 else** → 服务器上一片空白(实证:1688 用户 `572299496@qq.com` 08-06 17:33 那次 click 失败,生产库零记录,整个现场丢了)。
+- 修法:click 分支补 `if (status === 'failed')` → `await reportFailedRun(...)`,并把**真实上报结果**写进 `result.reported`(`shared/types.ts` 新增字段)。`aborted` 不报——用户自己掐的不是 bug,跟上面 `pingUsageEvent` 的口径一致。
+- `reportFailedRun` 返回值由 `void` 改 `boolean` = **这次真发出去了吗**(false 的三种:上报开关关着 / 没有错误串 / 1 小时内同样的失败已报过)。它内部的 fetch 本来就是 fire-and-forget,所以这个 `await` 只等本地 storage,**不等网络**。
+- 界面那句假话:`App.tsx` 失败卡片原来只看 `reportFailures` 开关就说「✓ 诊断已自动发回作者」。现在走 `script-health.ts` 新增的 `diagnosticNotice(run, reportingOn)`:**明确没发出去(reported=false)绝不说已发回**,改说「1 小时内同样的失败已经报过一次,不重复上报」。`reported === undefined`(老记录 / API 分支)维持原文案——API 那条路一直在正常上报,不能把它也说成没发。**给 API 分支也打这个标 = 3 行的后续,本轮按红线没碰。**
+- 顺带:`// Legacy click replay for scripts recorded before v0.2` 这句注释是错的(`shouldTryApi` 为 false 的全走这条:未验证平台 / 用户选 click / 全局关 API replay)。**正因为它看着像没人走的死路,这两个洞才一直没被发现**,注释已改对,并有单测锁住这句不许回来。
+
+**洞 B · 下载校验挂上 click(`runner.ts` click 分支 + `downloads.ts`)**
+- `waitForDownloadValidation` 原来只有三个调用点(API 重放 / 京东下载中心 / 京准通),click 一个都不调 —— 它判成功的唯一依据是「过程中抓到了至少一个文件」,**空文件照样算成功**,而未适配平台的用户全走这条。
+- 修法:`noteDownload` 多收一个 download id(`downloads.ts` 传 `item.id`,session 里与 downloadedFiles 同序);click 跑完成功时按 id 回查,`emptyDownloadFailure()` 收口判定。
+- 🔴 **只做 0 字节,扩展名一项完全不做**:click 没有 chain、拿不到「期望是什么格式」,做扩展名检查就是靠猜(读表脚本的 `.txt`、平台随手换格式,全会被误杀)。0 字节是无歧义的——不管期望什么格式,0 字节都不可能是有效数据。
+- 三条防误杀的硬规则:① 只认 `empty === true`(真查到一条已完成、大小为 0 的记录);超时 / 查不到 / 大小未知一律不算,**等超时也不判失败**(上限 15s)。② **所有文件都空**才判失败——只要有一个文件有内容,这次导出就是拿到数据了。③ `checkItem` 的扩展名 / 小文件那些判定在 click 路径不作数(expectedExt 传空串,结果里只看 `empty`)。
+- 已知漏判(刻意接受):0 字节的 `.html/.xml` 在 `checkItem` 里先被硬错扩展名分支截走、不打 `empty` 标,click 路径就放过了——按「宁可漏判」的口径不动。
+
+**测试(新增 `test/click-path-guards.test.ts`,31 条)**:0 字节 × 5 种扩展名打标 + **「有内容的文件绝不打 empty 标」**;`emptyDownloadFailure` 的判定 12 条,其中 **8 条是不误杀**(正常单文件 / 多文件全有内容 / 一空一有内容 / 超时 / 查不到 / 扩展名不符 / 空数组 / 读表 txt + xlsx 混合);`reportFailedRun` 四态(首次 true 且真发一次请求、1 小时去重 false 且不再发、无错误串 false、开关关掉 false——用 chrome.storage + fetch 桩真跑);`diagnosticNotice` 四态;runner.ts click 分支结构锁 6 条。另改 1 行既有断言:`test/stale-delivery.test.ts` 把 `noteDownload(filename, deliveredName)` 的精确匹配放宽成 `noteDownload(filename, deliveredName[,)]`(第三个参数是本次加的 download id,只锁 deliveredName 排第二位)。
+
+**真实输出**:`npx vitest run`(仓库根)= **25 文件 / 489 条全过**(基线 24 / 458,本次 +1 文件 +31 条)。`npm run build`(= `tsc -b --noEmit && vite build`)= 0 error,`✓ built in 1.00s`。
+**反向验证**(逐个 `git stash` 掉源码改动再跑新测试,证明测试真在测新逻辑):回退 `runner.ts` → 红 5 条(结构锁全红);回退 `downloads.ts` → 红 16 条(`emptyDownloadFailure is not a function` + `empty` 标全丢);回退 `platform-report.ts` → 红 4 条(返回值全是 undefined);回退 `script-health.ts` → 红 4 条(`diagnosticNotice is not a function`)。全部 `stash pop` 复原,复原后再跑仍是 25 / 489。
+
+**本轮红线遵守**:没重构 `doRun`、没动队列、没动 API 分支已经在跑的逻辑(那条分支一个字没改);没 commit、没 bump、没打包、没 publish、没碰生产服务器。**发版由 Carl 拍。**
+
+---
+
 ## 🤝 worker 交接(2026-08-06h,✅ **0.3.52 已发布生产** + **服务器平台名单加了 1688**)
 
 **0.3.52 已上生产(Carl 拍板「发版 + 服务器名单加 1688」)。构建 commit `51e3b30`,已 ff 合 main 并 push GitHub(`665ea8f..51e3b30`)。mcp-server 一个字没动、没 publish(线上 0.3.6 仍是最新)。**
@@ -868,6 +960,9 @@ Carl 拍板「两个口子都修,修完发版」。**改的全是队列修复的
 
 ## 待办 / 下一步
 
+- [ ] 🔴 **京准通(jzt)专用流的失败补上报**(0.3.53 故意没修)。`runner.ts` jzt 分支只有 `if (success) reportSuccessfulRun`,没有 else = 洞 A 的第三个实例:京准通用户失败时服务器收不到诊断,界面还说「诊断已发回作者」。修法照 click 分支抄。详见顶部 08-06k 交接节。
+- [ ] 🔴 **定时任务被付费墙拦下的那条 `blocked` 记录别再说「已发回作者」**(0.3.53 故意没修)。⚠️ 不能简单打 `reported: false`(那句文案是「1 小时内已报过」,用在这儿等于换个说法继续骗人);正解 = 这条记录不显示诊断状态行,改 `App.tsx` 失败卡片单独判掉 blocked,别动 `diagnosticNotice` 的回落分支。详见顶部 08-06k 交接节。
+- [ ] 1688 用户(572299496@qq.com)更新到 0.3.53 后跑一次:同时验 `dateType` 联动(0.3.52 遗留)+ **click 路径失败上报的真实环境首验**(他 08-06 17:33 那次丢掉的现场就是这条路)。
 - [ ] ✅(发版完成,验证残留)淘宝星河用户(1191147400@qq.com)更新 0.3.48 后跑一次现有脚本 = 3001 放行路径真实环境首验;栽了拉新诊断包看 `poll req:` breadcrumb。想要日期滚动 → 重录一次(form body 参数 0.3.48 起可认)。
 - [x] ~~下版发版班车 7 笔 commit~~ → **0.3.48 已发(2026-07-16)**,全部上车,见顶部交接节。
 - [ ] Carl 复核:「No current window」兜底采用最小化窗口,半夜定时任务会静默开窗,接受否?
