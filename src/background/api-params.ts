@@ -648,6 +648,8 @@ export function applyValuesToChains(
     arr.push(p);
     bodyByChain.set(p.chainIndex, arr);
   }
+  // 收敛条件用：哪些 chain 的 submit body 里真的落了日期 patch（见下面第 3 步）。
+  const bodiesWithDatePatch = new Set<number>();
   for (const [ci, ps] of bodyByChain) {
     const chain = out[ci];
     if (!chain.submit?.bodyText) continue;
@@ -659,6 +661,7 @@ export function applyValuesToChains(
       const patched = applyFormBodyPatches(chain.submit.bodyText, ps, values);
       if (patched !== chain.submit.bodyText) {
         chain.submit = { ...chain.submit, bodyText: patched };
+        bodiesWithDatePatch.add(ci);
       }
       continue;
     }
@@ -675,6 +678,7 @@ export function applyValuesToChains(
       for (const ptr of p.paths) {
         if (ptr.startsWith(FORM_PATH_PREFIX)) continue;
         setByPointer(body, ptr, inj);
+        bodiesWithDatePatch.add(ci);
       }
     }
     chain.submit = { ...chain.submit, bodyText: JSON.stringify(body) };
@@ -694,6 +698,8 @@ export function applyValuesToChains(
       urlByReq.set(key, arr);
     }
   }
+  // 收敛条件用：哪些 (chain, submit|final) 的 URL 里真的落了日期 patch（见下面第 3 步）。
+  const urlsWithDatePatch = new Set<string>();
   for (const [key, mutations] of urlByReq) {
     const [ciStr, target] = key.split('::') as [string, 'submit' | 'final'];
     const ci = parseInt(ciStr, 10);
@@ -718,6 +724,7 @@ export function applyValuesToChains(
     for (const [qp, ms] of byParam) {
       const orig = url.searchParams.get(qp);
       if (orig === null) continue;
+      urlsWithDatePatch.add(key);
       ms.sort((a, b) => b.patch.start - a.patch.start);
       let next = orig;
       for (const m of ms) {
@@ -730,23 +737,38 @@ export function applyValuesToChains(
     chain[target] = { ...req, url: url.toString() };
   }
 
-  // 3. 单天范围联动修复——平台前端常根据「选了几天」动态改一个 `timeUnit` /
-  //    `granularity` 字段（小红书千帆：多天 SUMMARY、单天 DAY）。录制时是多天，
-  //    body 里固化了 SUMMARY；AI 想拉单天数据时不联动改它，服务器会忽略
-  //    startDate/endDate 自己返 yesterday。这里做的事就一件：发现 begin==end
-  //    时，把 body 里所有"看着像粒度"的字段值从 SUMMARY/WEEK/MONTH 等切到 DAY。
-  if (isSingleDayRange(params, values)) {
-    for (let ci = 0; ci < out.length; ci++) {
-      const chain = out[ci];
-      if (!chain.submit?.bodyText) continue;
-      let body: unknown;
-      try { body = JSON.parse(chain.submit.bodyText); } catch { continue; }
-      const flipped: string[] = [];
-      shrinkGranularityInPlace(body, '', flipped);
-      if (flipped.length > 0) {
-        console.log(`[api-params] chain ${ci} single-day → flipped granularity:`, flipped.join('; '));
-        chain.submit = { ...chain.submit, bodyText: JSON.stringify(body) };
-      }
+  // 3. 「模式标记 × 日期区间」联动修复——平台前端在改日期的同时会改一个跟区间
+  //    耦合的**模式标记**：小红书千帆放 submit body（`timeUnit`：多天 SUMMARY /
+  //    单天 DAY），1688 生意参谋放下载 URL 的 query（`dateType`：单天 day /
+  //    7 天 recent7 / 30 天 recent30）。录制时冻住的是录制那次的标记；AI 换了
+  //    日期跨度而标记不动 → 两者自相矛盾 → 平台忽略日期、返空或返文本。
+  //
+  //    🔴 收敛条件（防误伤，唯一开关）：只在**同一个 body / 同一个 URL 里既落了
+  //    日期 patch、又有模式标记**时才动手。只有日期没标记 → 不动；只有标记但日期
+  //    没被 patch 到这里 → 不动。行为与改造前对齐：千帆的 begin/end 就 patch 在
+  //    那个 body 里，所以老路径照旧命中。
+  const range = rangeInfo(params, values);
+  for (const ci of bodiesWithDatePatch) {
+    const chain = out[ci];
+    if (!chain.submit?.bodyText) continue;
+    let body: unknown;
+    try { body = JSON.parse(chain.submit.bodyText); } catch { continue; }
+    const flipped: string[] = [];
+    rewriteModeMarkersInPlace(body, '', range, flipped);
+    if (flipped.length > 0) {
+      console.log(`[api-params] chain ${ci} body 模式标记联动 (${describeRange(range)}):`, flipped.join('; '));
+      chain.submit = { ...chain.submit, bodyText: JSON.stringify(body) };
+    }
+  }
+  for (const key of urlsWithDatePatch) {
+    const [ciStr, target] = key.split('::') as [string, 'submit' | 'final'];
+    const ci = parseInt(ciStr, 10);
+    const req = out[ci][target];
+    if (!req) continue;
+    const rewritten = rewriteModeMarkersInUrl(req.url, range);
+    if (rewritten) {
+      console.log(`[api-params] chain ${ci} ${target} URL 模式标记联动 (${describeRange(range)}):`, rewritten.flipped.join('; '));
+      out[ci][target] = { ...req, url: rewritten.url };
     }
   }
 
@@ -754,14 +776,16 @@ export function applyValuesToChains(
 }
 
 // ─────────────────────────────────────────────────────────────────────
-// 单天范围联动（granularity 字段自动收缩）
+// 模式标记 × 日期区间联动（原「单天 granularity 收缩」的通用版）
 // ─────────────────────────────────────────────────────────────────────
 
 /** 哪些 param.name 算「区间起点 / 终点」。case-insensitive 匹配。 */
 const BEGIN_NAME_PATTERNS = [/^begin(_date)?$/i, /^start(_date)?$/i, /^(date_)?from$/i, /^date_start$/i];
 const END_NAME_PATTERNS = [/^end(_date)?$/i, /^(date_)?to$/i, /^until$/i, /^date_end$/i];
 
-/** body 里哪些字段名算「时间粒度」字段。保守一点，只匹配明显语义。 */
+/** 哪些字段名 / query key 算「模式标记」。保守一点，只匹配明显语义。
+ *  故意**不收** `period` / `cycle` 这类泛名——它们在业务字段里太常见，
+ *  加进来会把词表收缩（SUMMARY→DAY）的误伤面一起放大。 */
 const GRANULARITY_KEY_PATTERNS = [
   /^time[_-]?unit$/i,         // xhs 千帆 timeUnit
   /^date[_-]?unit$/i,
@@ -770,6 +794,8 @@ const GRANULARITY_KEY_PATTERNS = [
   /^granularity$/i,
   /^interval$/i,
   /^time[_-]?range[_-]?type$/i,
+  /^date[_-]?type$/i,         // 1688 生意参谋 dateType=day / recent7 / recent30
+  /^date[_-]?range[_-]?type$/i,
 ];
 
 /** 「比 DAY 更粗」的粒度值——单天范围下要被收缩。
@@ -783,7 +809,22 @@ const SHRINK_TO_DAY: Record<string, string> = {
   YEAR: 'DAY', year: 'day',
 };
 
-function isSingleDayRange(params: ApiParam[], values: Record<string, string>): boolean {
+/** 「带天数的相对区间标记」：recent30 / last7 / near30。N = 含首尾的天数
+ *  （1688 实测：recent30 ↔ 2026-07-07|2026-08-05、recent7 ↔ 2026-07-30|2026-08-05）。 */
+const RELATIVE_SPAN_RE = /^(recent|last|near)(\d{1,4})$/i;
+
+interface RangeInfo {
+  /** begin === end（字符串相等，沿用改造前的判据，不要求可解析） */
+  singleDay: boolean;
+  /** 区间实际天数（含首尾）；begin/end 缺失或非 YYYY-MM-DD 时为 null */
+  spanDays: number | null;
+}
+
+function describeRange(r: RangeInfo): string {
+  return r.spanDays !== null ? `span=${r.spanDays}d` : r.singleDay ? 'single-day' : 'span=?';
+}
+
+function rangeInfo(params: ApiParam[], values: Record<string, string>): RangeInfo {
   let beginVal: string | undefined;
   let endVal: string | undefined;
   for (const p of params) {
@@ -792,13 +833,43 @@ function isSingleDayRange(params: ApiParam[], values: Record<string, string>): b
     if (BEGIN_NAME_PATTERNS.some(re => re.test(p.name))) beginVal = v;
     else if (END_NAME_PATTERNS.some(re => re.test(p.name))) endVal = v;
   }
-  return beginVal !== undefined && endVal !== undefined && beginVal === endVal;
+  if (beginVal === undefined || endVal === undefined) return { singleDay: false, spanDays: null };
+  let spanDays: number | null = null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(beginVal) && /^\d{4}-\d{2}-\d{2}$/.test(endVal)) {
+    const b = Date.UTC(+beginVal.slice(0, 4), +beginVal.slice(5, 7) - 1, +beginVal.slice(8, 10));
+    const e = Date.UTC(+endVal.slice(0, 4), +endVal.slice(5, 7) - 1, +endVal.slice(8, 10));
+    const diff = Math.round((e - b) / 86_400_000);
+    if (diff >= 0) spanDays = diff + 1;
+  }
+  return { singleDay: beginVal === endVal, spanDays };
 }
 
-function shrinkGranularityInPlace(node: unknown, path: string, flipped: string[]): void {
+/** 给一个模式标记值算出「跟当前区间匹配」的新值；返回 null = 不动。
+ *  两条规则，互斥：
+ *   ① 相对区间标记（recent30）→ 按实际天数改写；1 天写成 day（1688 目标页
+ *      用的就是 dateType=day，没有 recent1）。
+ *   ② 词表粒度（SUMMARY/WEEK/…）→ 只在单天时收缩到 DAY，与改造前逐字一致。
+ *  反向（录的是 day、要拉多天）**故意不处理**：从 "day" 推不出该平台多天用
+ *  recentN 还是 week，瞎猜比不动更危险。 */
+function rewriteModeValue(v: string, range: RangeInfo): string | null {
+  const rel = RELATIVE_SPAN_RE.exec(v);
+  if (rel) {
+    if (range.spanDays === null) return null;
+    if (range.spanDays === 1) {
+      const day = /^[A-Z]+$/.test(rel[1]) ? 'DAY' : 'day';
+      return day === v ? null : day;
+    }
+    const next = `${rel[1]}${range.spanDays}`;
+    return next === v ? null : next;
+  }
+  if (range.singleDay && SHRINK_TO_DAY[v] !== undefined) return SHRINK_TO_DAY[v];
+  return null;
+}
+
+function rewriteModeMarkersInPlace(node: unknown, path: string, range: RangeInfo, flipped: string[]): void {
   if (Array.isArray(node)) {
     for (let i = 0; i < node.length; i++) {
-      shrinkGranularityInPlace(node[i], `${path}/${i}`, flipped);
+      rewriteModeMarkersInPlace(node[i], `${path}/${i}`, range, flipped);
     }
     return;
   }
@@ -807,18 +878,35 @@ function shrinkGranularityInPlace(node: unknown, path: string, flipped: string[]
     for (const k of Object.keys(obj)) {
       const v = obj[k];
       const childPath = `${path}/${encodePointerSegment(k)}`;
-      if (
-        typeof v === 'string' &&
-        GRANULARITY_KEY_PATTERNS.some(re => re.test(k)) &&
-        SHRINK_TO_DAY[v] !== undefined
-      ) {
-        obj[k] = SHRINK_TO_DAY[v];
-        flipped.push(`${childPath}: "${v}"→"${SHRINK_TO_DAY[v]}"`);
-        continue;
+      if (typeof v === 'string' && GRANULARITY_KEY_PATTERNS.some(re => re.test(k))) {
+        const next = rewriteModeValue(v, range);
+        if (next !== null) {
+          obj[k] = next;
+          flipped.push(`${childPath}: "${v}"→"${next}"`);
+          continue;
+        }
       }
-      shrinkGranularityInPlace(v, childPath, flipped);
+      rewriteModeMarkersInPlace(v, childPath, range, flipped);
     }
   }
+}
+
+/** URL query 里的模式标记联动。返回 null = 一个字没改（调用方就不碰 URL，
+ *  避免无谓的 URL 归一化重编码）。 */
+function rewriteModeMarkersInUrl(rawUrl: string, range: RangeInfo): { url: string; flipped: string[] } | null {
+  let url: URL;
+  try { url = new URL(rawUrl); } catch { return null; }
+  const flipped: string[] = [];
+  for (const [k, v] of [...url.searchParams]) {
+    if (isSignatureParam(k)) continue;
+    if (!GRANULARITY_KEY_PATTERNS.some(re => re.test(k))) continue;
+    const next = rewriteModeValue(v, range);
+    if (next === null) continue;
+    url.searchParams.set(k, next);
+    flipped.push(`${k}: "${v}"→"${next}"`);
+  }
+  if (flipped.length === 0) return null;
+  return { url: url.toString(), flipped };
 }
 
 // ─────────────────────────────────────────────────────────────────────

@@ -21,6 +21,12 @@ const SEED_API_DOMAINS = [
   'jinritemai.com',
   'jd.com',
   'bigseller.com',
+  // 1688 生意参谋（sycm.1688.com / work.1688.com）：一步直下 GET，日期在 query
+  // （dateRange=begin|end + 耦合的 dateType），无 submit / 无 poll、无签名 TTL，
+  // 靠 cookie 鉴权 —— API replay 是它最稳的路。⚠️ 运行时名单由服务器
+  // `/api/replay-routing` 下发并**整体覆盖**这里的种子，服务器名单没加之前，
+  // 本条只在离线 / 首次 / 拉取失败时兜底生效。
+  '1688.com',
 ];
 
 // 路径级排除：已验证域名下、确认 API 跑不通的报表（覆盖域名匹配）。

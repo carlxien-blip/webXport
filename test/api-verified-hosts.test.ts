@@ -20,6 +20,13 @@ describe('isApiVerifiedHost', () => {
     expect(isApiVerifiedHost('https://compass.jinritemai.com/shop/overview')).toBe(true);
   });
 
+  it('1688 生意参谋两个子域 → true（2026-08-06 加种子；此前走「新平台候选」= click）', () => {
+    expect(isApiVerifiedHost('https://sycm.1688.com/ms/home/home')).toBe(true);
+    expect(isApiVerifiedHost('https://work.1688.com/home/index.htm')).toBe(true);
+    // 后缀匹配不能把 not1688.com 这种带进来
+    expect(isApiVerifiedHost('https://not1688.com/x')).toBe(false);
+  });
+
   it('compass 视频导出路径 → 被排除 → false（只能走 click）', () => {
     expect(isApiVerifiedHost('https://compass.jinritemai.com/shop/video/cooperate?x=1')).toBe(false);
     expect(isApiVerifiedHost('https://compass.jinritemai.com/shop/video/overview')).toBe(false);
