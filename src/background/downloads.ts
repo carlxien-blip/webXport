@@ -22,7 +22,10 @@ export function initDownloads(): void {
     // no extension. Use the chain's recorded filename to recover the real extension —
     // but only if Chrome's name has no extension. (Runner may have passed an explicit
     // filename, e.g. when it unwrapped a zip → xlsx; trust that over the recording.)
-    let origBase = item.filename.split(/[/\\]/).pop() ?? item.filename;
+    // 平台自己给的名字（Content-Disposition），改名前先留一份 —— runner 的
+    // 「拉到旧数据」检测只认它当证据（请求 URL / 录制文件名都证明不了这次拿到了什么）。
+    const deliveredName = item.filename.split(/[/\\]/).pop() ?? item.filename;
+    let origBase = deliveredName;
     if (!extractExt(origBase) && session.mode === 'api' && session.script.apiChains?.length) {
       const chainIdx = session.downloadedFiles.length;
       // Runner-set override (e.g. unzipped xlsx) wins over the chain's recorded filename
@@ -53,7 +56,7 @@ export function initDownloads(): void {
     const filename = `${ROOT_FOLDER}/${sub}/${newBase}`;
     console.log('[webxport] redirecting download to:', filename);
     suggest({ filename, conflictAction: 'uniquify' });
-    noteDownload(filename);
+    noteDownload(filename, deliveredName);
   });
 }
 

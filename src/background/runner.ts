@@ -5,7 +5,7 @@ import type { ContentToBackground, RunState } from '../shared/messages';
 import { recordRunResult } from './storage';
 import { deliverToFrame, resolveFrameId } from './inject';
 import { replayApiChain } from './api-replay';
-import { applyValuesToChains, resolveValues, detectStaleExport, isJdDownloadCenterChain, isJztReportChain, isSycmFetchDataChain, downloadCenterUrlFromSteps, pickReportDate } from './api-params';
+import { applyValuesToChains, resolveValues, detectStaleExport, detectStaleDelivery, isJdDownloadCenterChain, isJztReportChain, isSycmFetchDataChain, downloadCenterUrlFromSteps, pickReportDate } from './api-params';
 import { rowsToCsv, cleanTable } from '../shared/table-extract';
 import { hasRequestBoundSignHeaders } from '../shared/signing';
 import { isSycmAutoUpdateLocked } from '../shared/date-mode';
@@ -64,6 +64,10 @@ interface ActiveSession {
   mode: 'click' | 'api';
   /** Per-chain filename overrides (e.g. after unzip). Indexed by chain position. */
   apiFilenameOverrides: string[];
+  /** 平台**自己给的**下载文件名（Chrome 从 Content-Disposition 拿到、被我们改名前的
+   *  那个），与 downloadedFiles 同序。这是「拉到旧数据」检测唯一有效的证据源
+   *  —— 请求 URL 和录制文件名都证明不了这次真拿到了什么。 */
+  deliveredNames?: string[];
   /** AI 传的（或 default 解析后的）日期值——下载 archive 时用这些做文件名
    *  日期标签，比 todayLocal() 更准（拉历史数据时归档名应该是数据日期）。 */
   resolvedParamValues?: Record<string, string>;
@@ -168,9 +172,10 @@ export function getActiveReplayForTab(tabId: number): { script: Script; fromInde
   };
 }
 
-export function noteDownload(filename: string): void {
+export function noteDownload(filename: string, deliveredName?: string): void {
   if (!active) return;
   active.downloadedFiles.push(filename);
+  (active.deliveredNames ??= []).push(deliveredName ?? '');
   if (active.drainEndsAt !== null) {
     active.drainEndsAt = Date.now() + DRAIN_AFTER_DOWNLOAD_MS;
   }
@@ -513,6 +518,8 @@ async function runApiReplay(
 
   const errors: string[] = [];
   const pendingValidations: Promise<void>[] = [];
+  /** 第 k 次排队的下载属于第几条 chain（用来把平台给的文件名对回 chain）。 */
+  const queuedChainIdx: number[] = [];
 
   for (let i = 0; i < chainsToReplay.length; i++) {
     const chain = chainsToReplay[i];
@@ -558,11 +565,23 @@ async function runApiReplay(
       }
     }
 
-    // 静默坑兜底：API replay 抓到「旧任务」时文件名/URL 里的日期跟请求的不沾
-    // （京东 submit 不回 taskId、重放 poll 旧 taskId 的场景）。判定 stale → 当本 chain
-    // 失败，触发上层 fallback 到 click replay，并把失败上报服务器——不再静默存旧数据。
+    // 静默坑兜底：API replay 抓到「旧任务」时日期跟请求的不沾（京东 submit 不回
+    // taskId、重放 poll 旧 taskId 的场景）。判定 stale → 当本 chain 失败，触发上层
+    // fallback 到 click replay，并把失败上报服务器——不再静默存旧数据。
     // 天猫 sycm：文件名是生成时间戳、数据日期只在文件内 → stale 检测必然误报，跳过。
-    const stale = isSycmFetchDataChain(chain) ? null : detectStaleExport(resolvedValues, filename + ' ' + (urlForDownload ?? ''));
+    //
+    // 🔴 证据只用**产物那一侧**（2026-08-06 修）：这里唯一算数的是
+    // `urlForDownload`，且**仅限多步链**——那条 URL 是平台在 poll 响应里给我们的
+    // （它指向哪个任务的文件由平台决定）。以前还把 `filename`（= 录制时的
+    // `chain.downloadFilename`）和单步链**我们自己替换出来的 URL** 一起喂进去，
+    // 两样都不是证据：替换后的 URL 必然含请求日期 → 提前 return null（日期写在
+    // URL 里的平台这道保护永久失效）；录制文件名带的是录制那天的日期 → 拿它判会
+    // 每次换日期都误报。单步链在这一步没有任何产物侧证据，改到下载后用平台真给的
+    // 文件名判（见下面 detectStaleDelivery）。
+    const isMultiStepChain = !!chain.submit || chain.polls.length > 0;
+    const stale = (isSycmFetchDataChain(chain) || !isMultiStepChain)
+      ? null
+      : detectStaleExport(resolvedValues, urlForDownload ?? '');
     if (stale) {
       console.warn('[api-replay] chain', i + 1, 'STALE: 文件日期', stale.found.join('/'), '≠ 请求', stale.requested.join('/'));
       // 两种 stale 成因，分流上报：
@@ -587,6 +606,9 @@ async function runApiReplay(
       : urlForDownload!;
     try {
       const downloadId = await chrome.downloads.download({ url: downloadUrl, filename, conflictAction: 'uniquify' });
+      // 下载按 chain 顺序排队，downloads.ts 的 onDeterminingFilename 也按到达顺序
+      // 写 deliveredNames —— 记下顺序好在下面把「平台给的文件名」对回是哪条 chain。
+      queuedChainIdx.push(i);
       console.log('[api-replay] chain', i + 1, 'queued download id=', downloadId, filename, result.base64 ? '(base64)' : '(url)');
       const expectedExt = extractExt(filename);
       const chainNo = i + 1;
@@ -612,6 +634,26 @@ async function runApiReplay(
   // as files) would be reported as "success" because we returned before the
   // bytes landed.
   await Promise.all(pendingValidations);
+
+  // 「拉到旧数据」第二道（也是唯一证据可靠的一道）：拿**平台自己给的文件名**判。
+  // 只有下载真的发生了才有这个证据，所以放在 validations 之后。天猫自定义取数那类
+  // （文件名 = 生成时间戳）照旧跳过。判据本身宁可漏判不可误判，见 detectStaleDelivery。
+  const delivered = active?.deliveredNames ?? [];
+  for (let k = 0; k < delivered.length; k++) {
+    const ci = queuedChainIdx[k];
+    if (ci === undefined) continue;
+    const chain = chainsToReplay[ci];
+    if (!chain || isSycmFetchDataChain(chain)) continue;
+    const stale = detectStaleDelivery(resolvedValues, delivered[k]);
+    if (!stale) continue;
+    console.warn('[api-replay] chain', ci + 1, 'STALE(delivered):', delivered[k], '≠ 请求', stale.requested.join('/'));
+    const incompleteRecording = !chain.submit && chain.polls.length === 0;
+    errors.push(
+      incompleteRecording
+        ? `chain ${ci + 1} [日期不符] 平台给回来的是 ${stale.found.join('/')} 的数据，不是你要的 ${stale.requested.join('/')}（文件名 ${delivered[k]}）。这个平台的下载接口没按指定日期出数据——若它有「先生成报表、再下载」两步，把「生成」那步也录进去重录一次或许能解。`
+        : `chain ${ci + 1} 拉到旧数据：平台给的文件是 ${stale.found.join('/')} 的数据 ≠ 请求 ${stale.requested.join('/')}（文件名 ${delivered[k]}，平台异步导出/反爬，API 路抓到了旧任务）`
+    );
+  }
 
   return {
     startedAt,

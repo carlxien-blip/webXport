@@ -983,6 +983,63 @@ export function detectStaleExport(
   return null;
 }
 
+/** 从**平台给的文件名**里抠日期 token。比 extractDatesNormalized 多认 `_` 分隔
+ *  （Shopee `...2026_05_13-2026_05_16.csv`），且与 filename-date.ts 同样的优先级：
+ *  带分隔符的形式优先，抠不到才退到紧凑 8 位。只给 detectStaleDelivery 用，
+ *  不动 extractDatesNormalized（detectStaleExport 还在用它）。 */
+function datesInDeliveredName(name: string): string[] {
+  const out: string[] = [];
+  const ok = (y: string, m: string, d: string) =>
+    +y >= 2020 && +y <= 2030 && +m >= 1 && +m <= 12 && +d >= 1 && +d <= 31;
+  for (const m of name.matchAll(/(?<!\d)(\d{4})[-_/](\d{2})[-_/](\d{2})(?!\d)/g)) {
+    if (ok(m[1], m[2], m[3])) out.push(`${m[1]}-${m[2]}-${m[3]}`);
+  }
+  if (out.length > 0) return out;
+  for (const m of name.matchAll(/(?<!\d)(\d{4})(\d{2})(\d{2})(?!\d)/g)) {
+    if (ok(m[1], m[2], m[3])) out.push(`${m[1]}-${m[2]}-${m[3]}`);
+  }
+  return out;
+}
+
+/** 「拉到旧数据」检测——**证据只用产物那一侧**：平台自己给的下载文件名
+ *  （Chrome 从 Content-Disposition 拿到、还没被我们改名前的那个）。
+ *
+ *  为什么不能用请求 URL / 录制文件名当证据（2026-08-06 定性）：
+ *   - **替换后的 URL** 必然含我们请求的日期 → `detectStaleExport` 的
+ *     「found 里有一个等于 requested 就放行」提前 return null → 日期写在 URL 里的
+ *     平台，这个保护等于没有；
+ *   - **录制时的文件名**（`chain.downloadFilename`）带的是**录制那天**的日期，
+ *     它证明不了这次拿到了什么。拿它当证据 = 每次换日期跑都报「旧数据」。
+ *     真实反例：1688 用户 08-05 那次，录制名写着 2026-05-30_2026-05-30，
+ *     但平台**真给的**文件名是 `..._2026-08-04_2026-08-04.xls`（= 请求的 end_date），
+ *     那次其实拿对了数据 —— 按录制名判就是一次误报。
+ *
+ *  🔴 判据（宁可漏判，不可误判，四道闸全过才报）：
+ *   ① 平台文件名里得有 **≥2 个日期 token**——只有一个多半是「生成时间戳」
+ *      （天猫自定义取数就是这种），不是数据区间；
+ *   ② 任一日期正好等于我们请求的某个日期 → 放行；
+ *   ③ 任一日期落在请求区间 [最早, 最晚] 之内 → 放行（30 天区间里平台用中间某天命名）；
+ *   ④ **每一个**日期都比请求的最早日期还旧 → 才判 stale。比请求**更新**的日期
+ *      （生成时间戳）永远不算 —— 与 detectStaleExport 同一条老规矩。 */
+export function detectStaleDelivery(
+  resolvedValues: Record<string, string>,
+  deliveredName: string
+): { requested: string[]; found: string[] } | null {
+  const requested = [...new Set(Object.values(resolvedValues).filter((v) => /^\d{4}-\d{2}-\d{2}$/.test(v)))].sort();
+  if (requested.length === 0) return null;
+  // ≥2 个 token 按**原始个数**算：`..._2026-05-30_2026-05-30.xls` 是一对起止
+  // （去重后只剩一个），仍然是数据区间，不是生成时间戳。
+  const raw = datesInDeliveredName(deliveredName || '');
+  if (raw.length < 2) return null;
+  const found = [...new Set(raw)];
+  if (found.some((d) => requested.includes(d))) return null;
+  const lo = requested[0];
+  const hi = requested[requested.length - 1];
+  if (found.some((d) => d >= lo && d <= hi)) return null;
+  if (found.every((d) => d < lo)) return { requested, found };
+  return null;
+}
+
 // ─── 京东商智下载中心异步导出：识别 + 取下载中心 URL + 取报表日期（纯函数，可单测） ───
 
 /** 京东商智下载中心模式：submit 在 szgateway.jd.com + poll 是 /downloadCenter/getFileLink。
