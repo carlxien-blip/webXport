@@ -139,7 +139,9 @@ describe('调用点结构锁（runner.ts / downloads.ts）', () => {
   it('downloads.ts 把平台给的原始文件名交给 noteDownload', () => {
     const c = code(DOWNLOADS);
     expect(c).toMatch(/const deliveredName = item\.filename\.split/);
-    expect(c).toMatch(/noteDownload\(filename, deliveredName\)/);
+    // 第三个参数是 2026-08-06 补的 download id（click 路径回查 0 字节用），
+    // 这里只锁「deliveredName 排第二位」，别把后面加参数一起锁死。
+    expect(c).toMatch(/noteDownload\(filename, deliveredName[,)]/);
     // 归档改名逻辑仍然基于 origBase（不许被顺手改掉）
     expect(c).toMatch(/let origBase = deliveredName/);
   });

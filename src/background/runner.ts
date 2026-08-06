@@ -13,7 +13,7 @@ import { detectLoginExpiry } from '../shared/login-expiry';
 import { detectFrozenDownloadUrl } from '../shared/frozen-url';
 import { createBackgroundTab, closeBackgroundWindowIfOwned } from './background-tab';
 import { getUpdateState } from './update-check';
-import { waitForDownloadValidation } from './downloads';
+import { waitForDownloadValidation, emptyDownloadFailure } from './downloads';
 import { isTolerableTrailingFailure, initialDrainMs, DRAIN_INITIAL_DEFAULT_MS } from '../shared/replay-tolerance';
 import { RunQueue } from './run-queue';
 import { unzipSync } from 'fflate';
@@ -68,12 +68,20 @@ interface ActiveSession {
    *  那个），与 downloadedFiles 同序。这是「拉到旧数据」检测唯一有效的证据源
    *  —— 请求 URL 和录制文件名都证明不了这次真拿到了什么。 */
   deliveredNames?: string[];
+  /** chrome.downloads 的 id，与 downloadedFiles 同序（拿不到时 -1）。
+   *  click 路径跑完按它回查「文件是不是 0 字节」——那条路没有 chain、没有期望格式，
+   *  只做这一项检查。 */
+  downloadIds?: number[];
   /** AI 传的（或 default 解析后的）日期值——下载 archive 时用这些做文件名
    *  日期标签，比 todayLocal() 更准（拉历史数据时归档名应该是数据日期）。 */
   resolvedParamValues?: Record<string, string>;
 }
 
 const RUN_TIMEOUT_MS = 5 * 60_000;
+/** click 路径跑完回查「文件是不是 0 字节」的等待上限。走到这里下载基本都完成了
+ *  （drain 窗口在最后一个文件之后还等了 3s），给点余量就够；等超时也**不判失败**，
+ *  只是这次不做这项检查。 */
+const CLICK_EMPTY_CHECK_TIMEOUT_MS = 15_000;
 const TAB_LOAD_TIMEOUT_MS = 30_000;
 // After replay/complete, keep active session alive for trailing async downloads
 // (e.g. Xiaohongshu/Taobao back-end "submit task → poll → COS download" pattern).
@@ -172,10 +180,11 @@ export function getActiveReplayForTab(tabId: number): { script: Script; fromInde
   };
 }
 
-export function noteDownload(filename: string, deliveredName?: string): void {
+export function noteDownload(filename: string, deliveredName?: string, downloadId?: number): void {
   if (!active) return;
   active.downloadedFiles.push(filename);
   (active.deliveredNames ??= []).push(deliveredName ?? '');
+  (active.downloadIds ??= []).push(downloadId ?? -1);
   if (active.drainEndsAt !== null) {
     active.drainEndsAt = Date.now() + DRAIN_AFTER_DOWNLOAD_MS;
   }
@@ -402,6 +411,27 @@ async function runScriptInner(
     // 未验证平台、用户显式选 click、全局关掉 API replay，都在这儿跑。
     result = await doRun(script, startedAt);
     result = { ...result, mode: 'click' };
+    // 下载内容校验挂到 click 路径（0.3.52 之前 waitForDownloadValidation 只有 API /
+    // 京东下载中心 / 京准通三个调用点，click 一个都没有，而未适配平台的用户全走这条；
+    // 它判成功的唯一依据是「过程中抓到了至少一个文件」，空文件照样算成功）。
+    // 🔴 **只做 0 字节这一项**：click 没有 chain、拿不到「期望是什么格式」，扩展名检查
+    // 在这儿只能靠猜 —— 宁可漏判不可误判。且要**所有文件都是空的**才判失败。
+    if (result.status === 'success') {
+      const all = active?.downloadIds ?? [];
+      const ids = all.filter(id => id >= 0);
+      if (ids.length > 0) {
+        const checks = await Promise.all(
+          ids.map(id => waitForDownloadValidation(id, '', CLICK_EMPTY_CHECK_TIMEOUT_MS))
+        );
+        // 分母传**全部文件数**，不是「查得到 id 的那些」——有文件拿不到 id 就证不了
+        // 「全都空」，emptyDownloadFailure 会整项跳过（不变量焊在那个函数里，有单测）。
+        const emptyReason = emptyDownloadFailure(checks, all.length);
+        if (emptyReason) {
+          console.warn('[webxport] click 路径：下载的文件全是 0 字节 → 判失败');
+          result = { ...result, status: 'failed', error: emptyReason };
+        }
+      }
+    }
     console.log('[webxport] runScript done:', result.status, result.error ?? '', 'files:', result.downloadedFiles.length);
     if (result.status === 'failed') {
       // 这条分支以前根本不存在 —— click 失败在服务器上一片空白（2026-08-06 实证：

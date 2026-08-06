@@ -56,7 +56,9 @@ export function initDownloads(): void {
     const filename = `${ROOT_FOLDER}/${sub}/${newBase}`;
     console.log('[webxport] redirecting download to:', filename);
     suggest({ filename, conflictAction: 'uniquify' });
-    noteDownload(filename, deliveredName);
+    // download id 也记下来：click 路径跑完要按 id 回查「这文件是不是 0 字节」
+    // （那条路没有 apiChains、拿不到期望格式，只做这一项）。
+    noteDownload(filename, deliveredName, item.id);
   });
 }
 
@@ -77,6 +79,10 @@ function extractExt(name: string): string {
 export interface DownloadValidation {
   ok: boolean;
   reason?: string;
+  /** 「确认是 0 字节」——只有真查到一条已完成、大小确实为 0 的记录才为 true。
+   *  超时 / 查不到 / 大小未知一律不打这个标。click 路径只认它（见
+   *  `runner.ts` click 分支：那条路拿不到期望格式，扩展名一项不做）。 */
+  empty?: boolean;
 }
 
 /** Hard-error extensions: virtually never legitimate for data exports.
@@ -153,6 +159,26 @@ export function waitForDownloadValidation(
   });
 }
 
+/** click 路径专用的收口：一次 run 下了 n 个文件，把 n 个校验结果收拢成
+ *  「要不要判这次失败」。命中返回给用户看的那句话，不命中返回 null。
+ *
+ *  🔴 两条都是「宁可漏判不可误判」的直接体现：
+ *   ① 只认 `empty === true`（确认查到一条已完成、大小为 0 的记录）。超时 / 查不到 /
+ *      大小未知都不算，扩展名那些判定在这条路上一概不看（click 拿不到期望格式）。
+ *   ② **所有文件都空**才判失败。只要有一个文件有内容，这次导出就是拿到数据了。
+ *
+ *  `totalFiles` = 这次 run 一共下了几个文件（默认 = 查了几个）。**分母必须是全部文件，
+ *  不是「查得到 download id 的那些」**：少查一个就证不了「全都空」，整项跳过。
+ *  今天 `noteDownload` 全仓只有 downloads.ts 一个调用点、id 必然有值，但这个不变量得有
+ *  东西守着——哪天多一个不传 id 的调用点，规则会悄悄退化成「拿得到 id 的都空就判失败」，
+ *  于是「一个有内容但 id 未知 + 一个 0 字节」被判失败，正好是最想避免的那种误杀。 */
+export function emptyDownloadFailure(checks: DownloadValidation[], totalFiles = checks.length): string | null {
+  if (checks.length === 0) return null;
+  if (checks.length !== totalFiles) return null;
+  if (!checks.every(v => v.empty === true)) return null;
+  return checks[0].reason ?? '下载下来的文件是空的（0 字节），平台这次没给出数据。';
+}
+
 export function checkItem(item: chrome.downloads.DownloadItem, expectedExtRaw: string): DownloadValidation {
   if (item.state === 'interrupted') {
     return { ok: false, reason: `Chrome 中止下载：${item.error || 'unknown'}` };
@@ -178,6 +204,7 @@ export function checkItem(item: chrome.downloads.DownloadItem, expectedExtRaw: s
   if (size === 0) {
     return {
       ok: false,
+      empty: true,
       reason:
         `下载下来的文件是空的（0 字节${expectedExt ? `，期望 ${expectedExt}` : ''}），平台这次没给出数据。` +
         `先自己在这个平台后台手动导出同一天试试：手动也是空的，就是平台这天没数据；` +
