@@ -83,6 +83,33 @@ const HARD_ERROR_EXTS = new Set(['.xml', '.html', '.htm']);
 /** Binary export formats. If file ends in one of these but is suspiciously
  *  small (< 1KB), it's almost certainly an error payload masquerading. */
 const BINARY_EXPECTED_EXTS = new Set(['.xlsx', '.xls', '.pdf', '.zip']);
+/** 表格类导出互认组：平台给的实际格式和录制时那次不一样，但**仍然是真数据**。
+ *  真实存在的差异（别误杀）：
+ *   - 录制时抓到 .xlsx、平台后来改吐 .xls（1688 生意参谋就是 .xls）；
+ *   - 万相台把 xlsx 打成 .zip；runner 解包后又变回 .xlsx（`runner.ts` 的 apiFilenameOverrides）；
+ *   - 平台按 csv 出数据、录制名却是 .xlsx。
+ *  组内互换一律放行，组外（.txt/.json/.html 这些）才拦。 */
+const SPREADSHEET_EXTS = new Set(['.xlsx', '.xls', '.xlsm', '.csv', '.zip']);
+/** 文本类：几乎只在平台回错误信息（或空响应）时出现，Chrome 按 MIME 命名成这个。 */
+const TEXT_PAYLOAD_EXTS = new Set(['.txt', '.json']);
+
+/** 期望扩展名统一成 `.xxx` 小写形式。
+ *  调用方给的形式不统一：`runner.ts:948`（京准通）传的是不带点的 `'csv'`，
+ *  另外两处传 `extractExt()` 的 `.xlsx`。不归一化就会把京准通每次都误判成扩展名不符。 */
+function normalizeExt(ext: string): string {
+  const e = (ext || '').trim().toLowerCase();
+  if (!e) return '';
+  return e.startsWith('.') ? e : '.' + e;
+}
+
+/** 实际扩展名与期望不同，但属于合法差异吗？ */
+function isAcceptableExtSwap(expectedExt: string, actualExt: string): boolean {
+  if (SPREADSHEET_EXTS.has(expectedExt) && SPREADSHEET_EXTS.has(actualExt)) return true;
+  // 京准通：urlCsv 那条路已经先探过内容确认是 CSV（`runner.ts` 的 looksCsv），
+  // 平台按 text/plain 发时 Chrome 会把它命名成 .txt，内容仍是真数据，别误杀。
+  if (expectedExt === '.csv' && actualExt === '.txt') return true;
+  return false;
+}
 
 export function waitForDownloadValidation(
   id: number,
@@ -123,11 +150,15 @@ export function waitForDownloadValidation(
   });
 }
 
-function checkItem(item: chrome.downloads.DownloadItem, expectedExt: string): DownloadValidation {
+export function checkItem(item: chrome.downloads.DownloadItem, expectedExtRaw: string): DownloadValidation {
   if (item.state === 'interrupted') {
     return { ok: false, reason: `Chrome 中止下载：${item.error || 'unknown'}` };
   }
+  const expectedExt = normalizeExt(expectedExtRaw);
   const actualExt = extractExt(item.filename.split(/[/\\]/).pop() ?? '');
+  // fileSize 拿不到时 Chrome 给 -1（不是 0）。-1 = 不知道，不能当空文件判死；
+  // 退到 bytesReceived 再看一眼，两个都不知道就跳过大小这两条检查。
+  const size = item.fileSize >= 0 ? item.fileSize : (item.bytesReceived ?? -1);
   if (HARD_ERROR_EXTS.has(actualExt)) {
     const overrode = expectedExt && expectedExt !== actualExt;
     return {
@@ -137,8 +168,37 @@ function checkItem(item: chrome.downloads.DownloadItem, expectedExt: string): Do
         : `下载到 ${actualExt} 文件——多半是服务器错误页（录制时可能就已经失败）`,
     };
   }
-  if (BINARY_EXPECTED_EXTS.has(expectedExt) && item.fileSize > 0 && item.fileSize < 1000) {
-    return { ok: false, reason: `期望 ${expectedExt} 但文件只有 ${item.fileSize} 字节，多半是错误响应` };
+  // 空文件一律判失败，不看扩展名。
+  // 老写法是 `item.fileSize > 0 && item.fileSize < 1000`，0 字节 `0 > 0` 为假直接放行，
+  // 于是「平台没给数据」这种最该报错的情况反而记成 success（2026-08-06 生产实证：
+  // 1688 用户拉单日拿到 0 字节 .txt，webXport 报成功，他折腾两天才反馈）。
+  if (size === 0) {
+    return {
+      ok: false,
+      reason:
+        `下载下来的文件是空的（0 字节${expectedExt ? `，期望 ${expectedExt}` : ''}），平台这次没给出数据。` +
+        `先自己在这个平台后台手动导出同一天试试：手动也是空的，就是平台这天没数据；` +
+        `手动能导出，就是脚本录的那条路失效了，重录一次。`,
+    };
+  }
+  // 实际扩展名和期望的不是一回事 = 平台返回的不是数据文件（最常见是回了一段 text/plain
+  // 错误信息，Chrome 按 MIME 存成 .txt）。表格类互换（.xlsx/.xls/.csv/.zip）不算，见
+  // isAcceptableExtSwap，那些是真实存在的合法差异。
+  const swapOk = isAcceptableExtSwap(expectedExt, actualExt);
+  const mismatched = !!expectedExt && !!actualExt && actualExt !== expectedExt && !swapOk;
+  // 期望扩展名拿不到时（比如下载 URL 末段没有后缀）也认一条窄的：拿到的是文本类。
+  const textPayload = TEXT_PAYLOAD_EXTS.has(actualExt) && actualExt !== expectedExt && !swapOk;
+  if (mismatched || textPayload) {
+    return {
+      ok: false,
+      reason:
+        `下载下来的是 ${actualExt} 文件${expectedExt ? `，不是期望的 ${expectedExt}` : ''}（${size >= 0 ? size : '未知'} 字节），` +
+        `平台返回的多半是一段错误信息，不是数据。` +
+        `先自己在这个平台后台手动导出一次：手动能拿到文件，就重录一次脚本；手动也拿不到，多半是登录态过期或者这个日期平台没数据。`,
+    };
+  }
+  if (BINARY_EXPECTED_EXTS.has(expectedExt) && size > 0 && size < 1000) {
+    return { ok: false, reason: `期望 ${expectedExt} 但文件只有 ${size} 字节，多半是错误响应` };
   }
   return { ok: true };
 }
