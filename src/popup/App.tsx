@@ -251,6 +251,7 @@ export function App() {
         <Header />
         <TrialExpiredWall
           email={auth.email}
+          hasSchedules={scripts.some(s => !!s.schedule.timeOfDay)}
           onPurchase={() => chrome.tabs.create({ url: URLS.purchase })}
           onLogout={async () => {
             await logout();
@@ -1582,6 +1583,12 @@ function runModeSuffix(mode: RunResult['mode']): string {
  *  这种鬼话直接糊用户脸上。 */
 function humanizeError(raw: string | undefined): string {
   const e = raw ?? '';
+  // ⚠️ 必须排在最前面：付费墙拦下的定时任务（license.ts 的 checkScheduledRun）写进
+  // 运行历史的那串本来就是人话，原样透出去。不拦的话，「登录已失效」会被下面第一条
+  // 翻成「去平台后台重新登录」（说的却是 webXport 自己的登录），试用到期那条更是直接
+  // 掉进兜底的「作者已收到诊断」——用户永远不知道定时任务为什么停了。
+  // 这个短语在 license.ts 三条文案里都有，test/schedule-paywall.test.ts 锁住不许漂。
+  if (/定时任务这次没跑/.test(e)) return e;
   if (/5810|You must login|请先登录|-240309|登录信息已失效|登录已失效|must login/i.test(e))
     return '登录已过期 —— 去这个平台后台重新登录一次再跑就好（不是脚本坏了）';
   // ⚠️ 必须排在下面「Chrome 中止下载」那条**前面**：真实报错串是
@@ -1590,6 +1597,10 @@ function humanizeError(raw: string | undefined): string {
   // 同理它也永远走不到再下面那条 403 分支。登录判定仍优先（放在本条之上）。
   if (isFrozenUrlErrorText(e))
     return '下载链接已失效 —— 存的是录制当天的临时链接，重试没用。重录一次，从点「生成报表」那一步开始录';
+  // 下载校验拦下的「空文件 / 拿到的不是数据文件」（downloads.ts checkItem）。放在网络类
+  // 分支之前：这两种情况重试没用，用户该做的是手动导一次、确认到底是平台没数据还是脚本失效。
+  if (/文件是空的|不是期望的 \.|平台返回的多半是一段错误信息/.test(e))
+    return '平台这次没给出数据文件 —— 先自己在平台后台手动导出同一天试试：手动也拿不到就是平台这天没数据，手动能拿到就重录一次脚本';
   if (/Could not establish connection|Receiving end does not exist|无法连接到目标|连不上目标|找不到 URL 匹配的 frame|showing error page/i.test(e))
     return '页面没连上 —— 刷新一下这个平台的页面再跑（常见于扩展刚更新后）';
   if (/超时未找到元素|找不到元素/.test(e))
@@ -2507,10 +2518,14 @@ function LoginWall({ onLogin }: { onLogin: () => void }) {
 
 function TrialExpiredWall({
   email,
+  hasSchedules,
   onPurchase,
   onLogout,
 }: {
   email: string;
+  /** 名下有定时脚本时才提一句——这面墙是到期用户唯一会看到的界面，
+   *  定时任务停了必须在这儿说清楚，不然就是「莫名其妙不工作了」。 */
+  hasSchedules: boolean;
   onPurchase: () => void;
   onLogout: () => void;
 }) {
@@ -2523,6 +2538,11 @@ function TrialExpiredWall({
           继续使用请 <strong className="text-neutral-700">¥49.9 终身买断</strong>
           <br />一次付费，所有功能永久解锁
         </p>
+        {hasSchedules && (
+          <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-2 mt-2.5 leading-relaxed">
+            你的定时任务也停了。买断之后它们会自己接着跑，不用你重新设置。
+          </p>
+        )}
       </div>
       <button
         onClick={onPurchase}

@@ -78,6 +78,33 @@ export async function isMcpAllowed(): Promise<boolean> {
   return s.kind === 'active';
 }
 
+/** 定时任务闸。判定和 MCP 完全一样（只认 active），所以上面那套宽容原样继承：
+ *  服务器不可达 / 5xx / 429 时用旧缓存放行 7 天，绝不能因为我们的机器抖一下
+ *  就把付费用户的定时导出全停掉。
+ *
+ *  话为什么写在这儿：定时任务没有界面，这串字就是用户唯一看得到的解释，
+ *  跟判定放一个家，测试能一起锁住（popup 那面墙用户不一定会去开）。 */
+export async function checkScheduledRun(): Promise<{ ok: true } | { ok: false; message: string }> {
+  const s = await getLicenseStatus();
+  if (s.kind === 'active') return { ok: true };
+  if (s.kind === 'unactivated') {
+    return {
+      ok: false,
+      message: 'webXport 还没登录，定时任务这次没跑。打开插件登录回来，明天它会自己接着跑，不用你重新设置。',
+    };
+  }
+  if (s.kind === 'invalid') {
+    return {
+      ok: false,
+      message: `定时任务这次没跑，${s.reason}。在插件里登录回来，明天它会自己接着跑，不用你重新设置。`,
+    };
+  }
+  return {
+    ok: false,
+    message: '7 天试用已经结束，定时任务这次没跑。打开 webXport 插件，¥49.9 买断之后，明天它会自己接着跑，不用你重新设置。',
+  };
+}
+
 type FetchResult =
   | { kind: 'ok'; active: ServerLicense | null }
   | { kind: 'unauthorized' }

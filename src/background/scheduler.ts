@@ -1,6 +1,8 @@
-import { listScripts, getScript } from './storage';
+import { listScripts, getScript, recordRunResult } from './storage';
 import { runScript } from './runner';
 import { getProfile } from './profile';
+import { checkScheduledRun } from './license';
+import type { RunResult } from '../shared/types';
 
 const PREFIX = 'webxport:';
 
@@ -22,6 +24,34 @@ export function initScheduler(): void {
     if (profile.id && script.ownerProfileId && script.ownerProfileId !== profile.id) {
       console.log('[scheduler] skip cross-profile alarm', id, 'owner=', script.ownerProfileLabel);
       chrome.alarms.clear(alarm.name);
+      return;
+    }
+    // 付费墙第三扇门（2026-08-06 补）：popup 到期后整个 UI 换成锁屏、MCP 在
+    // mcp-bridge 的 dispatch 拦，只有定时这扇门一直没锁——生产库里真有试用到期的
+    // 用户还在天天跑存量脚本。判定直接复用 license.ts，它自带的宽容一条都没绕：
+    // 服务器不可达 / 5xx / 429 会用旧缓存放行 7 天，我们的机器抖一下不该停掉
+    // 付费用户的定时导出。
+    const gate = await checkScheduledRun();
+    if (!gate.ok) {
+      console.warn('[scheduler] license 没过，跳过本次定时运行:', script.name, gate.message);
+      // 静默不跑比不锁更糟（用户只会觉得「定时任务莫名其妙坏了」）——写进运行历史，
+      // 跟所有别的失败走同一条通道：popup 的「上次失败」+ MCP get_runs。
+      // 同一条理由不重复占位：历史只留 10 条，天天记一模一样的会把真正的
+      // 成功/失败记录挤没。
+      const at = Date.now();
+      const last = script.runs?.[0]; // 老脚本可能没有 runs 字段，别在这儿抛
+
+      if (!(last && last.status === 'failed' && last.error === gate.message)) {
+        const blocked: RunResult = {
+          startedAt: at,
+          endedAt: at,
+          status: 'failed',
+          error: gate.message,
+          downloadedFiles: [],
+        };
+        await recordRunResult(script.id, blocked);
+      }
+      // alarm 不清：用户买断/登录回来之后第二天自己就恢复了，不用他重设定时。
       return;
     }
     // 同刻到期的多个 alarm 会被 SW 唤醒后一起放出来。runScript 内部已排队（撞上就等，
