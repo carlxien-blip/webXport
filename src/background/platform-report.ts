@@ -107,20 +107,26 @@ export async function setApiReplayEnabled(enabled: boolean): Promise<void> {
 
 /** Fire after a failed API replay run. Best-effort; never throws.
  *  Sanitizes chain so query/body values are stripped — only keys + structure travel.
- *  Throttled by (script.id, error-prefix) for 1 hour to avoid spam. */
+ *  Throttled by (script.id, error-prefix) for 1 hour to avoid spam.
+ *
+ *  返回值 = **这次真的发出去了吗**。false 的三种：上报开关关着 / 没有错误串 /
+ *  1 小时内同样的失败已经报过（去重）。popup 失败卡片上「诊断已发回作者」那句话认它——
+ *  以前那句只看开关，click 路径压根没调这个函数，用户看到的是假的。
+ *  注意 true = 请求已发出：末尾的 fetch 故意不 await（诊断上报绝不能拖住一次 run），
+ *  所以网络层失败不会翻回 false。 */
 export async function reportFailedRun(
   script: Script,
   result: RunResult
-): Promise<void> {
+): Promise<boolean> {
   const settings = await readSettings();
-  if (!settings.reportFailures) return;
-  if (!result.error) return;
+  if (!settings.reportFailures) return false;
+  if (!result.error) return false;
 
   let domain: string;
   try {
     domain = new URL(script.targetUrl).hostname.toLowerCase();
   } catch {
-    return;
+    return false;
   }
 
   // Throttle: same script + same error prefix within 1 hour → skip
@@ -128,7 +134,7 @@ export async function reportFailedRun(
   const throttleId = script.id + '::' + errKey;
   const now = Date.now();
   const throttle = await readThrottle();
-  if (throttle[throttleId] && now - throttle[throttleId] < FAILURE_THROTTLE_MS) return;
+  if (throttle[throttleId] && now - throttle[throttleId] < FAILURE_THROTTLE_MS) return false;
   throttle[throttleId] = now;
   // prune entries older than 24h
   for (const [k, ts] of Object.entries(throttle)) {
@@ -166,6 +172,7 @@ export async function reportFailedRun(
   }).catch(() => {
     // Silent failure — diagnostics report should never block runs.
   });
+  return true;
 }
 
 /** 「新平台候选」诊断上报（ADR-006）。非白名单平台 run 完后**无论成败**都调一次，

@@ -119,6 +119,24 @@ function formatRelativeAgo(ts: number, now: number): string {
 }
 
 /** 失效类别 → 给用户的修复建议 */
+/** 失败卡片底下那句「诊断上报」状态。
+ *  🔴 **只有真发出去了才敢说已发回作者**——这句以前只看 reportFailures 开关，
+ *  而 click 路径压根没调上报（2026-08-06 实证：那个 1688 用户 17:33 的 click 失败，
+ *  生产库里零记录），用户看到的是假的。
+ *  `run.reported === undefined` 现在还剩三种（2026-08-06 二修后逐条数过 runner.ts 的
+ *  失败落库点，API / click / 排队失败 / 兜底 catch 四处都打标了）：
+ *   ① 打标之前存下来的老运行记录；
+ *   ② 京准通(jzt)专用流的失败 —— 它**压根没调 reportFailedRun**（洞 A 的第三个实例，
+ *      按红线本轮没碰，修它要在 runner.ts jzt 分支补上报）；
+ *   ③ scheduler 付费墙拦下时直接写进历史的那条（本来就不该进诊断库）。
+ *  ②③ 在这条分支上仍然会说「已发回作者」——**是已知的、剩下的那半句不准**，
+ *  修法是给它们也打标（或让 ③ 显式打 false），别改这里的回落。 */
+export function diagnosticNotice(run: RunResult, reportingOn: boolean): string {
+  if (!reportingOn) return '⚠ 诊断上报关闭中，作者看不到这次失败（设置里可开启）';
+  if (run.reported === false) return '⚠ 这次诊断没发出去：1 小时内同样的失败已经报过一次，不重复上报';
+  return '✓ 诊断已自动发回作者，会跟进规则修复';
+}
+
 export function suggestFix(kind: FailureKind): string {
   switch (kind) {
     case 'auth_expired':

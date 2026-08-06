@@ -200,9 +200,10 @@ export async function runScript(
       error: (e as Error).message,
       downloadedFiles: [],
     };
-    await recordRunResult(script.id, result);
-    reportFailedRun(script, result).catch(() => { /* never throw from telemetry */ });
-    return result;
+    const reported = await reportFailedRun(script, result).catch(() => false);
+    const stamped = { ...result, reported };
+    await recordRunResult(script.id, stamped);
+    return stamped;
   }
   // 拿到位置就立刻挂占位：从这一刻起 getRunState() 就报「在跑」，不再有那段
   // tab 加载期的隐身窗口。runScriptInner 建起 active 后由 active 接管显示，
@@ -382,20 +383,36 @@ async function runScriptInner(
         // 没能 fallback，整次 run 视为 API 模式失败
         result = { ...result, mode: 'api' };
       }
+      if (result.status !== 'success') {
+        // 拿真实上报结果(同 click 分支)：这条路也有「1 小时内同样的失败不重复上报」那道闸，
+        // 被去重挡掉却对用户说「诊断已发回作者」，跟 click 那个谎是同一个，只是换了条路。
+        // 异常一律按「没发出去」算（catch(() => false)），宁可少说一句也别说假的。
+        result = { ...result, reported: await reportFailedRun(script, result).catch(() => false) };
+      }
       await recordRunResult(script.id, result);
       if (result.status === 'success') {
         reportSuccessfulRun(script.targetUrl).catch(() => { /* never throw from telemetry */ });
         reportSuccessRunForResolution(script.targetUrl).catch(() => { /* never throw from telemetry */ });
-      } else {
-        reportFailedRun(script, result).catch(() => { /* never throw from telemetry */ });
       }
       return result;
     }
 
-    // Legacy click replay for scripts recorded before v0.2 (no apiChains).
+    // Click replay。**不是**「v0.2 之前录的老脚本」的遗留路径（旧注释这么写，害它看着
+    // 像没人走的死路，下面两个洞才一直没人发现）：`shouldTryApi` 为 false 的全落这条——
+    // 未验证平台、用户显式选 click、全局关掉 API replay，都在这儿跑。
     result = await doRun(script, startedAt);
     result = { ...result, mode: 'click' };
     console.log('[webxport] runScript done:', result.status, result.error ?? '', 'files:', result.downloadedFiles.length);
+    if (result.status === 'failed') {
+      // 这条分支以前根本不存在 —— click 失败在服务器上一片空白（2026-08-06 实证：
+      // 1688 用户 17:33 那次 click 失败，生产库零上报，整个现场丢了）。
+      // await 拿真实结果：reportFailedRun 里有「上报开关关了 / 1 小时内同样的失败已报过」
+      // 两道闸，跳过了就不能对用户说「已发回作者」（那句假话是同一个洞的另一半）。
+      // 它内部的 fetch 是 fire-and-forget，所以这个 await 只等本地 storage，不等网络。
+      // aborted 不报：用户自己掐的不是 bug，跟上面 pingUsageEvent 的口径一致。
+      const reported = await reportFailedRun(script, result).catch(() => false);
+      result = { ...result, reported };
+    }
     await recordRunResult(script.id, result);
     if (result.status === 'success') {
       reportSuccessfulRun(script.targetUrl).catch(() => { /* never throw from telemetry */ });
@@ -410,11 +427,12 @@ async function runScriptInner(
       error: (e as Error).message,
       downloadedFiles: active ? [...active.downloadedFiles] : [],
     };
-    await recordRunResult(script.id, result);
     // 之前这条路径（reload 超时 / tab 连不上等「重放还没开始就抛错」）只存本地、
     // 不上报——Carl 在服务器上完全看不到。补上报，堵住诊断盲区。
-    reportFailedRun(script, result).catch(() => { /* never throw from telemetry */ });
-    return result;
+    const reported = await reportFailedRun(script, result).catch(() => false);
+    const stamped = { ...result, reported };
+    await recordRunResult(script.id, stamped);
+    return stamped;
   } finally {
     if (active?.drainTimer !== null && active?.drainTimer !== undefined) {
       clearTimeout(active.drainTimer);

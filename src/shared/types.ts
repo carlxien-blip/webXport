@@ -77,6 +77,11 @@ export interface RunResult {
    *  - 'click_fallback': API replay 失败回退到 click 成了——参数化日期实际上没生效
    *  v0.3 引入；老 run 没这个字段，前端 / MCP 当 undefined 处理。 */
   mode?: 'api' | 'click' | 'click_fallback';
+  /** 这次失败的诊断**真的发回服务器了吗**。popup 失败卡片上「✓ 诊断已自动发回作者」
+   *  那句话只认它——以前只看 reportFailures 开关，而 click 路径压根没调上报，
+   *  用户看到的是假的（2026-08-06 实证：1688 用户那次 click 失败生产库里零记录）。
+   *  `undefined` = 老记录 / 还没打这个标的路径，按老行为显示。 */
+  reported?: boolean;
 }
 
 // v0.2: API chain capture/replay types.

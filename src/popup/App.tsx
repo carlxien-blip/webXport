@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Script, RunResult, ApiChain, ApiParam, CapturedRequest, Step, SelectorBundle } from '../shared/types';
 import { diagnoseScript } from './diagnose';
 import { detectMissedFires, formatExpectedTime, explainReason, type MissedFire } from '../shared/schedule-health';
-import { computeHealth, suggestFix, type ScriptHealth } from '../shared/script-health';
+import { computeHealth, suggestFix, diagnosticNotice, type ScriptHealth } from '../shared/script-health';
 import { computeDateMode, dateModeLabel } from '../shared/date-mode';
 import { isReadTableScript, isReadTableRun } from '../shared/read-table';
 import { isFrozenUrlErrorText } from '../shared/frozen-url';
@@ -1649,9 +1649,7 @@ function FailureDetail({ run, reportingOn }: { run: RunResult; reportingOn: bool
         <div className="text-neutral-500 mt-1">失败在第 {run.failedAtStep + 1} 步</div>
       )}
       <div className="mt-1 text-neutral-600">
-        {reportingOn
-          ? '✓ 诊断已自动发回作者，会跟进规则修复'
-          : '⚠ 诊断上报关闭中，作者看不到这次失败（设置里可开启）'}
+        {diagnosticNotice(run, reportingOn)}
       </div>
       <details className="mt-1">
         <summary className="cursor-pointer text-neutral-400 select-none">技术细节</summary>
