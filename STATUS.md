@@ -2,6 +2,307 @@
 
 > 本文件 = Carl 确认过的当前状况 + 待办。规则:Buddy 每次干完活、经 Carl sign-off 后回写这里;读项目进度先读这里 + git log。
 
+## 🤝 worker 交接(2026-08-06h,✅ **0.3.52 已发布生产** + **服务器平台名单加了 1688**)
+
+**0.3.52 已上生产(Carl 拍板「发版 + 服务器名单加 1688」)。构建 commit `51e3b30`,已 ff 合 main 并 push GitHub(`665ea8f..51e3b30`)。mcp-server 一个字没动、没 publish(线上 0.3.6 仍是最新)。**
+
+**这一版四批**(下面 08-06d/e/f/g 四节的东西一次发出去):① 下载校验护栏(0 字节 / 扩展名不符必失败)② 模式标记 × 日期区间联动通用化 + 1688 进已验证平台 ③ 定时任务 license 闸 ④ stale 检测改用产物侧证据。
+
+**五个 commit(在 `release/0.3.52` 上做,已 ff 进 main)**
+- `edc5c0f` feat(license): 定时任务也过付费闸,试用到期不再照跑
+- `e007ac5` fix(downloads): 空文件和扩展名不符一律判失败,不再冒充成功
+- `049d087` fix(api-params): 模式标记跟着日期区间联动,1688 进已验证平台
+- `bac7cf0` fix(runner): 拉到旧数据的检测改用产物侧证据
+- `51e3b30` chore(release): 0.3.52 ← **zip 从这个 commit 构建**(构建时工作区只有 STATUS.md 未提交,纯文档不进构建)
+
+**为什么这么拆**:四批里有两个文件被两批人同时改过(`downloads.ts` = ①+④,`api-params.ts` = ②+④),按文件拆不开 → 用 `git apply --cached` **按 hunk 拆**(hunk 边界天然不重叠)。每个中间 commit 都单独验过 `tsc -b --noEmit` 干净 + 该批测试通过,没留下编译不过的中间提交。
+
+**外网验证全绿(2026-08-06)**
+- `https://webxport.cn/webxport-0.3.52.zip` 经 301 → `webxport.kaerai.club` **200**,content-length **156077**;**外网 sha256 `780864f58ca52db61cbedb3af6b3b205fa0bec6b8f25dfdb809c8700e3398a9c` 与本地构建产物一致,且 `cmp` 逐字节比过**;zip 内 `manifest.json` = `"version": "0.3.52"`,21 个文件(与 0.3.51 同结构)。
+- `https://webxport.cn/extension-version.json` → latest=**0.3.52**、downloadUrl=…webxport-0.3.52.zip、changelog[0]=0.3.52/2026-08-06(**四条 note**),changelog **30→31** 条、顶层键仍是 `latest/downloadUrl/changelog` 没多没少、条目键 `version/releasedAt/notes` 与历史条目一致。**历史 31 条逐字未变**(拿 `.bak-0351` 的 [0:3] 和新文件的 [1:4] `diff` 过,零差异)。
+- 旧 `webxport-0.3.51.zip` 仍 **200**(没删,老用户下载不断);`webxport.cn/` 跟随 301 后 **200**。
+- **部署前后各测**:`:8080` webxport-site **200/146781 → 200/146781 → 200/146781**(发版后、站点重建后各一次,一模一样);`:3000` karlai **200/28131 → 200/28131**,pid `581733` 全程没变、uptime 仍 4h、重启计数仍 **0** = **根本没碰**。webxport-site pm2 重启计数 203→**205**(两次:改 version json 一次、站点重建一次),末次 pid `585578` online。
+
+**服务器上动了什么(只这几样)**
+| 文件 | 动作 | 备份 |
+|---|---|---|
+| `/var/www/webxport-site/public/webxport-0.3.52.zip` | 新增(scp) | — |
+| 同目录 `extension-version.json` | 就地 patch(python 脚本 pipe 进 `python3 -`,服务器不留临时文件) | **`extension-version.json.bak-0351`**(与原文件 sha256 一致 `1d55ff3d…`) |
+| `/var/www/webxport-site/lib/replay-routing.ts` | 种子名单加一行 `"1688.com"` | **`lib/replay-routing.ts.bak-20260806`**(diff 只有新增 3 行 = 1 行值 + 2 行注释) |
+| `/var/www/webxport-site/.next` | `npm run build` 重建(exit 0,无 SIGKILL / 无 TS error) | **`/root/wxsite-next-bak-20260806`**(旧 BUILD_ID `uUauNgeghX2pcotxZj1-3`;新 `iFUViUfl_85YwOa57IxSm`) |
+
+**🔴 `/api/rules` 未动(仍 2026-07-16.1,live 核过)、license DB 未碰、karlai 未碰、没 npm publish。**
+
+**平台名单这件事的真相(下一班注意)**:它**不是 DB 表、也不是配置文件**,而是**源码常量** `lib/replay-routing.ts` 的 `SEED_API_DOMAINS`,被编译进 `.next`。`/api/replay-routing` = 这份种子 ∪「14 天内 ≥2 个不同用户 API 成功过」的自动名单,所以**改它必须在生产上重跑 `next build`**。动手前先核过两件事才敢跑:① 服务器源码树与当前 `.next` **零漂移**(`find -newer .next` 结果为空 = 重建不会顺带上线别人没发的改动);② 本地 `~/Desktop/webxport-site` 与生产**逐字节一致**(抽 5 个文件比 sha 全 MATCH)。重建走的是本站既有 runbook(2026-07-18 / 07-23 都这么干过)。**改前改后**:`["xiaohongshu.com","taobao.com","tmall.com","alimama.com","jinritemai.com","jd.com","bigseller.com","jzt.jd.com","sycm.taobao.com"]`(9 项)→ 同样 9 项原序不动 + `"1688.com"` 插在 `bigseller.com` 之后(10 项),**零丢失、零改序、`excludePaths` 未动**。外网 `https://webxport.cn/api/replay-routing` 已核。
+
+**changelog 四条(先读文风 canon 语料库 `distilled-说人话.md` 后动笔:全角标点、零 emoji、无破折号、不对冲、代价可计量)**:
+1. 平台没给出数据的时候会回一个 0 字节的空文件,以前这种情况被记成成功,你拿到一个打不开的文件,还以为数据已经下好了。有用户连着几天拉到的都是空文件,折腾两天才发现不对。现在空文件、以及格式跟预期对不上的文件一律判失败,并且会让你先在平台后台手动导出同一天试一次。手动也是空的,就是平台这天没数据;手动能导出,就是脚本录的那条路失效了,重录一次。
+2. 换日期拉数据更可靠了。有些平台的导出请求里除了日期,还带一个跟日期绑在一块儿的模式标记,比如 1688 生意参谋的「近 30 天」。以前只换日期、不换这个标记,两边对不上,平台就不给数据,你把 30 天改成单日就会拿到一个空文件。现在这个标记会跟着你要的区间一起改。1688 生意参谋也进了默认走接口重放的平台名单。
+3. 平台有时会把上一次导出的旧文件塞回来,文件名里写着几个月前的日期,以前这种也算成功,你拿到手的早就不是你要的那份数据了。现在会拿平台给的文件名跟你要的日期对一遍,对不上就报出来,并说清差在哪几天。文件名里不带日期的平台仍然看不出来,这一条只在平台文件名带日期时管用。
+4. 定时任务现在也要有有效授权才会跑,试用到期之后存量的定时脚本不再继续跑。已经付费的不受影响,照常跑。到期之后定时任务也不会被删掉,续上之后第二天自己接着跑,不用重新设一遍。
+
+**发版前验收**:`npx vitest run` **24 文件 / 458 passed**;`npm run build` tsc 0 error、`✓ 81 modules transformed`;zip 内 manifest 实测 0.3.52。
+
+**🔴 留给下一班**
+- **1688 那块只有单测 + 真实脚本夹具,没有真实环境验证**(我们没有 1688 账号)。等 572299496@qq.com(Windows,WorkBuddy)更新到 0.3.52 后跑一次单日导出:成了 = `dateType` 联动奏效;还空 = 回头看 `get_recent_logs` 里 `[api-params] chain N final URL 模式标记联动` 那行。`recentN` 在 1/7/30 之外的跨度平台认不认,同样没验。
+- `~/Desktop/webxport-site/lib/replay-routing.ts` 已从生产拉回本地对齐(该文件在那个 repo 里**是 untracked**,没提交)。webxport-site 本地仓仍有 9 个未提交改动 = 历史 prod↔local 漂移,不是本次造成的。
+- 用户更新仍是手动(popup 横幅 → 下 zip → remove 扩展再 load unpacked)。
+
+## 🤝 worker 交接(2026-08-06g,**「拉到旧数据」换证据源:只认平台给的文件名** · 已实现+测+build 绿,✅ 已随 0.3.52 发版)
+
+**一句话**:`runner.ts` 那句 stale 检测喂进去的两样东西**都不是证据**——替换后的 URL 必然含请求日期(把保护提前短路掉),录制文件名带的是**录制那天**的日期(拿它判会每次换日期都误报)。改成只认**平台自己给的下载文件名**(Chrome 从 Content-Disposition 拿到、被我们改名前的那个),那是唯一能说明「这次真拿到了什么」的东西。
+
+**🔴 先更正一条前提(有日志原文,别再照抄旧说法)**:08-06c 写的「08-05 那次文件名还写着 `2026-05-30_2026-05-30`,照样判 OK」——**那次其实拿对了数据**。该用户 08-05 运行日志逐字:请求 `{"begin_date":"2026-07-06","end_date":"2026-08-04"}`,`chain.downloadFilename`(= **录制**时的名字)是 `【生意参谋】客户整体概览_核心指标2026-05-30_2026-05-30.xls`,而 **Chrome 拿到的平台真实文件名**是 `【生意参谋】客户整体概览_核心指标2026-08-04_2026-08-04.xls`(日志行 `determining filename for: 318 original:`)。**05-30 是录制日期的残留,不是这次的产物。**所以「按文件名里写着 05-30 就该报警」= 会制造一次误报——这正好反证了「证据必须来自产物侧」。
+
+**新判据 `detectStaleDelivery`(`api-params.ts` 纯函数,可单测)**——四道闸全过才报,宁可漏判:
+1. 平台文件名里得有 **≥2 个日期 token**(按原始个数算,`_2026-05-30_2026-05-30` 是一对起止);只有一个多半是**生成时间戳**(天猫自定义取数就是这种)→ 不判;
+2. 任一日期 **等于**我们请求的某个日期 → 放行(1688 那次的 `2026-08-04` 就走这条);
+3. 任一日期 **落在**请求区间 [最早,最晚] 内 → 放行(30 天区间里平台用中间某天命名);
+4. **每一个**日期都比请求的最早日期还旧 → 才判 stale。比请求**更新**的日期(生成日)永不算,与老规矩一致。
+
+**改了哪三处(外科手术)**
+- `api-params.ts`:新增 `detectStaleDelivery` + 内部 `datesInDeliveredName`(比 `extractDatesNormalized` 多认 `_` 分隔,Shopee `2026_05_13-2026_05_16`;老函数一个字没动,`detectStaleExport` 照旧)。
+- `runner.ts`:① 老那句 stale 的证据从 `filename + ' ' + url` 收成 **只有 `urlForDownload`,且只对多步链**(那条 URL 是平台在 poll 响应里给的 = 产物侧;单步链的 URL 是我们自己替换出来的 = 请求侧,不算证据)。天猫 `isSycmFetchDataChain` 跳过照旧;② 下载校验跑完后,用 `deliveredNames` 逐条跑 `detectStaleDelivery`,命中就按原来那两条话术(单步链 = 「[日期不符] …重录」/ 多步链 = 「拉到旧数据…抓到旧任务」)压进 errors → run 判失败 + 触发上层 click fallback + 上报。
+- `downloads.ts`:**3 行**,`onDeterminingFilename` 里把平台原始文件名留一份、`noteDownload(filename, deliveredName)` 传出去。**没碰 08-06d 那个 worker 的任何校验逻辑**(他的 34 条测试照旧全绿)。
+
+**这道保护现在能盖到哪 / 盖不到哪(如实说)**
+- ✅ 平台文件名带数据区间的:1688 生意参谋、Shopee、京东下载中心那类——这次真出事能抓到。
+- ⚠️ 只带**单个**生成时间戳的(天猫自定义取数):**主动不判**,而且它本来就被 `isSycmFetchDataChain` 跳过。数据日期只在 xlsx 内容里,不解析文件内容就是验不了。
+- ❌ **文件名完全不带日期的平台:真的验不了**,一律判 OK。要覆盖只能读文件内容(xlsx/csv 里的「统计日期」列),那是另一个量级的工程,这次没做,也不建议为它硬凑一个假保护。
+- ❌ base64/data: URL 那条路(Chrome 给的名字是「下载」)同样没有产物侧日期 → 判 OK。
+
+**防误报怎么测的**:新 `test/stale-delivery.test.ts` **21 条**,其中**误报组 13 条 > 命中组 4 条**(外加 4 条调用点结构锁)。误报组逐条钉死:08-05 那次真实文件名判 OK / 录制名单独拿出来会判 stale(所以调用方绝不能传它,结构锁盯着) / 单个生成时间戳不判 / 区间中间日期不判 / 比请求更新的日期不判 / 一新一旧混着不判 / 有一个等于请求的不判 / 不带日期优雅降级 / 只有一个旧日期不判 / 没有日期参数不判 / 13 位时间戳和 9 位数字不当日期 / 年份越界不当日期 / 单日请求按那天命名不判。**结构锁**(扫源码,`frozen-url.test.ts` 先例)钉住:`detectStaleExport` 不再收 `filename`、只收 `urlForDownload ?? ''` 且被 `isMultiStepChain` 收窄、`downloads.ts` 真把原始名传出去、`runner.ts` 真跑 `detectStaleDelivery` 且仍跳过天猫。
+
+**数字(口径:仓库根 `npx vitest run`)**:**24 文件 / 458 条全绿**(上一轮基线 23 文件 / 437 条 → 新增 1 文件 / 21 条,**基线一条没掉**)。`npm run build` 干净(961ms)。**反向验证**:把 `api-params.ts`+`runner.ts`+`downloads.ts` 一起 stash 掉重跑新测试文件 → **21 条全红**,pop 回来 458 条复绿。
+
+**红线遵守**:`rules.ts` 没碰;三批未提交改动(日期联动 / 下载校验 / license 闸)一个字没回退,全跑绿;没 commit、没 bump、没打包、没 publish、没碰生产服务器。
+
+## 🤝 worker 交接(2026-08-06f,**「模式标记没参数化」修成通用能力 + 1688 进已验证平台** · 已实现+测+build 绿,🔴 未 commit / 未 bump / 未打包 / 未发版 / 服务器一个字没碰)
+
+**一句话**:08-06c 定性的那个「犯过三次的通用缺陷」修完了——`api-params.ts` 第 3 步从「单天收缩 body 里的 granularity」升级成「**模式标记 × 日期区间联动**」,body 和 **URL query 都扫**、认 `recentN` 这种带天数的相对区间标记、按**实际跨度**选值;开关只有一个:**同一个 body / 同一个 URL 里既落了日期 patch、又有模式标记**,不满足一个字不改。
+
+**改了什么(只碰 2 个源文件 + 2 个测试文件)**
+- `src/background/api-params.ts` —— 三处缺口对着补:① 扫描面从「只有 `chain.submit.bodyText`」扩到 **body + `submit`/`final` 的 URL query**(新 `rewriteModeMarkersInUrl`);② key 表加 `dateType` / `dateRangeType`;③ 值改写抽成 `rewriteModeValue`:**`recentN`/`lastN`/`nearN` 按实际天数改写**(30 天→`recent30`、7 天→`recent7`、1 天→`day`),原来的词表收缩(`SUMMARY/WEEK/MONTH…`→`DAY`)**逐字保留、仍然只在单天触发**。`isSingleDayRange` → `rangeInfo`(多返回一个 `spanDays`)。
+- `src/shared/api-verified-hosts.ts` —— 种子加 `1688.com`(`sycm.1688.com` / `work.1688.com` 都吃),不再走「新平台候选 = click」。
+- 新 `test/mode-marker-linkage.test.ts`(22 条)+ `test/api-verified-hosts.test.ts` 加 1 条。
+
+**🔴 收敛条件怎么定的(这是防误伤的唯一开关)**:注入阶段记两张表——`bodiesWithDatePatch`(哪个 chain 的 body 真被写过日期)、`urlsWithDatePatch`(哪个 `chain::submit|final` 的 URL 真被写过日期),第 3 步**只遍历这两张表**。副作用是**比改造前更窄**:以前只要 begin==end 就对**所有** chain 的 body 无差别扫一遍(08-06b「洞 3」担心的正是这个误伤面),现在日期没 patch 到那个 body 就不看。不满足条件时连 `new URL().toString()` 都不做,原始编码逐字保留。
+
+**1688 到什么程度(用真实脚本数据验的)**:夹具 = 该用户云端 4 条 `cloud_scripts` 的**原文 final URL + 原文 apiParams**(`dateRange=2026-07-07|2026-08-05` 靠字符偏移 0-10/11-21 切,`dateType=recent30`)。实测改写结果:
+- 拉单天 → `...&dateType=day&dateRange=2026-08-05%7C2026-08-05&device=0`(`spm`/`device`/path 一个字没动)
+- 拉 7 天 → `dateType=recent7`
+- **`recentN` = 含首尾天数**这个约定不是猜的:同 4 条脚本的录制步骤 `frameUrl` 里有平台自己的页面 URL —— `dateRange=2026-08-05|2026-08-05&dateType=day`、`2026-07-30|2026-08-05&dateType=recent7`、`2026-07-07|2026-08-05&dateType=recent30`,三档对得上。
+- **故意不做的**:录的是 `day`、AI 要多天 → **不动**(从 "day" 推不出该平台多天叫 `recentN` 还是 `week`,瞎猜比不动危险)。这条有单测锁着。
+
+**回归(三个平台各一组,全绿)**:千帆 body `SUMMARY→DAY` 单天仍收缩 / 多天仍不动 / OSS 签名 final 不碰;天猫 `sycm.taobao.com` `createReport` body 的 `isAutoUpdate:'1'` + `autoUpdateCycle` + 数字型 `dateRange` **逐字未变**(那条硬编码特判在 `date-mode.ts:47` + `runner.ts:295`,本次一个字没碰,新逻辑也够不到它——它不在 key 表里);淘宝星河 adstar form body **逐字节等价**;京东 jzt `reportType:'day'` 等业务字段不动。⚠️ 京东那组夹具是按 `isJztReportChain` 结构**构造**的(本地没有京东脚本原文),只锁「新逻辑不碰它」。
+
+**数字(口径:仓库根 `npx vitest run`)**:全仓 **23 文件 / 437 条全绿**。拆开算:本次改动前的 20 个文件基线 353 条 → 现在 354 条(我在 `api-verified-hosts.test.ts` 加了 1 条),**基线一条没掉**;本次新增 22 条;另外 61 条(`download-validation` 34 + `schedule-paywall` 27)是同期另两个 worker 的文件,不归本次。**反向验证**:把 `api-params.ts` 单独 stash 掉重跑新测试文件 → **8 条红**(4 条 1688 改写 + 2 条收敛 + 2 条大小写边界),证明新测试真在测新逻辑。`npm run build` 干净(`tsc -b --noEmit` + vite,81 modules)。
+
+**🔴 只能等真实用户验证的(单测证不了)**:① 1688 平台对 `dateType=day` 单天导出到底返不返数据——我们没有 1688 账号,全靠该用户(572299496@qq.com,Windows,WorkBuddy)跑一次看;② `recentN` 在 1/7/30 之外的跨度(比如 3 天、14 天)平台认不认——只见过这三档;③ `dateType` 与 `dateRange` 之外还有没有别的耦合参数(`device=0` 是端筛选,推测无害,没验);④ 种子名单只在离线兜底 —— **运行时名单由服务器 `/api/replay-routing` 整体覆盖**,服务器名单没加 `1688.com` 之前,在线用户仍按服务器给的走(该用户已有 34 次 `export_success`,`willRunApi` 的「有 API 成功史」那条本来就会放行,但这是推论、没实测)。
+
+**没做 / 故意不做**:① **`rules.ts` 一个字没改** —— 1688 无 submit、无 poll、链是从 `chrome.downloads` 反推合成的,`submitUrl`/`pollUrl`/`finalUrlHints` 全走不到;`spm=` 也不含能被误判成日期的数字段。更关键:`DEFAULT_RULES` 被 `test/regression.test.ts:182` 与 fixture `rules-2026-07-16.1.json` 逐字绑死(= 生产远程规则),动它就得配套热更服务器 DB(红线,不碰)。② key 表**没收** `period`/`cycle`(08-06c 建议里有)——太泛,会把词表收缩的误伤面一起放大,收益不匹配。③ 08-06c 建议的另两条(`downloads.ts` 空文件护栏、`runner.ts:565` stale 检测)是别的 worker 的活,本次没碰。
+
+**本轮零 commit、零 bump、零打包、没 publish、没碰生产服务器/DB。**
+
+## 🤝 worker 交接(2026-08-06e,**付费墙第三扇门:定时任务已上锁** · 已实现+测+build 绿,🔴 未 commit / 未 bump / 未打包 / 未发版)
+
+**一句话**:alarm 触发那条路以前直通 `runScript`,试用到期照跑(生产库 80 个到期用户里有 3 个还在跑存量定时脚本,一个到 08-06 早上还在跑);现在 `scheduler.ts` 在跑之前过一道 license 闸,拦下来会说人话、且不清 alarm(续上第二天自己恢复)。
+
+**拦在哪层 = scheduler,不是 runner。** 三扇门各有各的锁:popup 到期换成 TrialExpiredWall、MCP 在 `mcp-bridge.ts:273` 的 `dispatch` 统一拦(覆盖 `run_script` 在内的全部方法)、定时这扇现在在 `scheduler.ts` 的 alarm 回调里拦。**没往 `runner.ts` 放**——三条路都会汇进 `runScript`,在那儿拦等于把已经拦过的 MCP 再拦一遍,而且会多出第三处判定漂移点;`runner.ts` 一个字没动(测试里有断言锁着它不出现 license 字样)。
+
+**判定 = 复用 `license.ts`,宽容一条没绕。** 新增 `checkScheduledRun()`(`license.ts:81`,就贴在 `isMcpAllowed` 旁边),内部只调 `getLicenseStatus()`,和 MCP 同一套判定:只认 `active`(含 `stale=true`,即离线宽限期内)。所以「服务器不可达 / 5xx / 429 → 用旧缓存放行 7 天」「缓存 6h 内新鲜就根本不打服务器」全部原样继承——**我们的机器抖一下不会停掉付费用户的定时导出**。
+
+**用户怎么知道被拦了(选了两条,没选第三条)**
+- **① 运行历史**(`recordRunResult`):跟所有别的失败走同一条通道,popup「上次失败」+ MCP `get_runs` 都看得见。⚠️ 顺手补了必要的一处:`App.tsx` 的 `humanizeError` 会把不认识的报错兜底成「导出没成功,作者已自动收到诊断」,而「登录已失效」那条更会被翻成「去平台后台重新登录」(说的却是 webXport 自己的登录)——所以在 `humanizeError` **最前面**加了一条:命中「定时任务这次没跑」就原样透出,不翻译。不加这条,整个提示等于白写。
+- **② 锁屏墙加一句**(`TrialExpiredWall`,只在名下真有定时脚本时显示):「你的定时任务也停了。买断之后它们会自己接着跑,不用你重新设置。」——到期用户唯一会看到的界面就是这面墙,不在这儿说,他就只会觉得「莫名其妙坏了」。
+- **③ 没选 `reportFailedRun`**:那条是 bug 诊断管道(带 chains + 日志上报进 `error_reports`),license 到期不是 bug;80 个到期用户 × 每脚本每天一条会把真报错埋掉。同理没打 `pingUsageEvent('export_fail')`——那是导出失败漏斗,污染指标。「谁被拦了」在生产 DB 用 license + schedule 直接查得到。
+- 同一条理由**不重复记**:运行历史只留 10 条(`MAX_RUN_HISTORY`),天天记一模一样会把真正的成功/失败挤没。
+
+**alarm 不清。** 拦下只 `return`,alarm 照留、明天照响。用户买断/重新登录后第二天自动恢复,不用重设定时(代价 = 每天每脚本多一次 license 判定,缓存新鲜时连网络都不打)。
+
+**文案**(先读了语料库 `skills/knowledge/distilled-说人话.md`;三条都带同一短语「定时任务这次没跑」,`humanizeError` 靠它认人,测试锁住不许漂):
+- 试用到期:`7 天试用已经结束,定时任务这次没跑。打开 webXport 插件,¥49.9 买断之后,明天它会自己接着跑,不用你重新设置。`
+- 没登录:`webXport 还没登录,定时任务这次没跑。打开插件登录回来,明天它会自己接着跑,不用你重新设置。`
+- 登录失效/未验证过:`定时任务这次没跑,<原因>。在插件里登录回来,明天它会自己接着跑,不用你重新设置。`
+
+**测试** `test/schedule-paywall.test.ts`(**新增 27 条,全绿**):有效买断/试用期内/只剩几分钟 → 放行;**断网、500、502、429、宽限期最后一刻(6 天 23 小时)、缓存新鲜时压根不打服务器 → 全部放行**(防误伤 6 条);试用到期/license 已过期/宽限期用完(8 天)/缓存里那张 license 自己就过期 → 拦;没登录 / 401(还断言本地登录态被清)→ 拦且话不同;三条文案的共同性质(短语一致、无 license 黑话、无破折号、无 emoji、都讲「自己接着跑」);外加 接线守门:闸在 `runScript` 上游、写运行历史、去重、分支里无 `chrome.alarms.clear`、原有两处 clear 未被动、`humanizeError` 透传且排在 5810 那条之前、`runner.ts` 无 license 字样。
+**反向验证**(证明测试真咬得住):把闸临时改成 `s.kind === 'active' && !s.stale`(= 不认离线宽限)→ 防误伤那 5 条立刻红,已还原。
+
+**数字口径**:开工基线 `npx vitest run` = 20 文件 / 353 条;本轮**我这个文件 +27 条**(单跑 `test/schedule-paywall.test.ts` = 27 passed)。收工时全仓 = **23 文件 / 436 条全绿**——多出来的 2 个文件 / 56 条是同时在跑的另外两个 worker(下载校验、日期联动)的新测试,不是我的。`npm run build` 干净(`tsc -b --noEmit` 0 error + vite built)。
+
+**改了哪 4 个文件**:`src/background/license.ts`(+27 行,新增 `checkScheduledRun`)、`src/background/scheduler.ts`(alarm 回调加闸)、`src/popup/App.tsx`(`humanizeError` 加透传 + `TrialExpiredWall` 加一句 + 传 `hasSchedules`)、`test/schedule-paywall.test.ts`(新增)。**没碰** `downloads.ts` / `api-params.ts` / `api-verified-hosts.ts` / `rules.ts` / `runner.ts`。**未 commit、未 bump、未打包、未 publish、没碰生产服务器和生产 DB。**
+
+---
+
+## 🤝 worker 交接(2026-08-06d,**下载校验两个洞已修 + 测 + build 绿** · 🔴 未 commit / 未 bump / 未打包 / 未发版)
+
+**一句话**:08-06b 定位的两个洞(0 字节放行 / `.txt` 不在硬错名单)已修,改法不是往黑名单里再塞两个扩展名,而是反过来「**实际扩展名与期望不符即失败**,只放行真实存在过的合法差异」。**空文件再也不能冒充成功。**
+
+**改了什么(只碰 `src/background/downloads.ts` + `src/popup/App.tsx` 一条文案分支)**
+| 位置 | 改动 |
+|---|---|
+| `downloads.ts` checkItem | ① `size === 0` 一律判失败(不看扩展名);② 新增「扩展名不符」判定 + 合法差异白名单;③ `expectedExt` 归一化;④ `fileSize` 用 `-1`(未知)时退到 `bytesReceived`,两个都未知就不判死;⑤ `checkItem` 由私有改 `export`(为可测,不加抽象层) |
+| `downloads.ts` 常量 | 加 `SPREADSHEET_EXTS`(.xlsx/.xls/.xlsm/.csv/.zip 互认)+ `TEXT_PAYLOAD_EXTS`(.txt/.json)。`HARD_ERROR_EXTS` 一个字没动 |
+| `App.tsx` humanizeError | 加一条分支(排在网络类之前),否则新报错掉进兜底的「作者已收到诊断」 |
+
+**🔴 扩展名那条为什么不做严格相等(查出来的三个合法差异,都会被误杀)**
+1. **`runner.ts:948`(京准通)传的 expectedExt 是不带点的 `'csv'`**,另两处传 `.xlsx` 这种带点形式。不归一化 = 京准通每天的定时导出**每次都被判失败**。→ 加 `normalizeExt()`,`downloads.ts` 内部消化,**没碰 runner.ts 一行**。
+2. **表格类互换是常态**:1688 生意参谋录的名字是 `.xlsx` 实际吐 `.xls`;万相台的 zip 被 runner 解包后落地 `.xlsx`(`apiFilenameOverrides`);平台按 csv 出数据而录制名是 xlsx。→ 五个扩展名进互认组,组内互换放行。
+3. **京准通那条 `.csv` → `.txt`**:平台按 `text/plain` 发 CSV 时 Chrome 会按 MIME 把它改名 `.txt`,而这条路 runner 已经先 Range 探过内容确认是 CSV(`looksCsv`)。→ 单独放行 `.csv`↔`.txt` 这一对。**注意这不等于放行 `.txt`**:1688 那种「期望 .xls 拿到 .txt」照拦不误。
+> 判断原则:**误杀一条正常导出比漏判一次空文件更糟**(前者砍掉用户每天在跑的东西,后者只是回到今天的状态)。所以宁可白名单开得具体些,也不做「非 .xlsx 即死」。
+
+**报错文案(参考 detectLoginExpiry / frozen-url 的规矩:人话在前、技术信息保留在后)**
+- 0 字节 →「下载下来的文件是空的(0 字节,期望 .xls),平台这次没给出数据。先自己在这个平台后台手动导出同一天试试:手动也是空的,就是平台这天没数据;手动能导出,就是脚本录的那条路失效了,重录一次。」
+- 扩展名不符 →「下载下来的是 .txt 文件,不是期望的 .xls(320 字节),平台返回的多半是一段错误信息,不是数据。先自己在这个平台后台手动导出一次:手动能拿到文件,就重录一次脚本;手动也拿不到,多半是登录态过期或者这个日期平台没数据。」
+- **旧的三条报错串一个字没动**(`Chrome 中止下载:` / `服务器返回 .html(期望 .zip)` / `但文件只有 46 字节`)——`frozen-url.ts` 的死链判定和站侧分类器靠这些串认签名,单测里锁住了。
+
+**测试(新增 `test/download-validation.test.ts`,34 条)**:0 字节 × 6 种扩展名 + 期望名缺失 + Windows 路径;扩展名不符 4 条;**「不误杀」12 条**(京准通 `'csv'`/`.txt` 两条、xlsx↔xls、xlsx↔csv、zip↔xlsx、大小写、fileSize=-1、1000 字节边界、uniquify 后缀…);旧行为回归 4 条(含「新报错串仍能被 frozen-url 判定认得/不认得」的断言);humanizeError 分支顺序 3 条(照 frozen-url.test.ts 的先例扫 App.tsx 源码)。
+
+**真实输出**:`npx vitest run`(仓库根)= **21 文件 / 387 条全过**(基线 20 文件 / 353 条,本次 +1 文件 +34 条;基线里已含另外两个 worker 在途的未提交改动)。`npm run build`(= `tsc -b --noEmit && vite build`)= 0 error,`✓ built in 944ms`。
+
+**本轮红线遵守**:没碰 `api-params.ts` / `api-replay.ts` / `scheduler.ts` / `runner.ts`(在途 worker 的地盘);没 commit、没 bump、没打包、没 publish、没碰生产服务器。**发版由 Carl 拍。**
+
+---
+
+## 🤝 worker 交接(2026-08-06c,**1688 平台画像 + 「模式标记没参数化」是通用缺陷不是 1688 特殊** · 🔴 全程只读,零改码零改 DB)
+
+**一句话**:1688 生意参谋的导出是**一步直下 GET、日期在 query**,我们从没适配过;但真正打穿它的不是"1688 特殊",而是**我们的日期参数化只改 `dateRange`、不管跟它耦合的模式标记 `dateType=recent30`**——这个通用机制**已经存在但只覆盖 JSON body**(小红书千帆 granularity/timeUnit),**没覆盖 URL query**。
+
+**1688 API 形态(证据 = 该用户云端 4 条 `cloud_scripts` 原文 + 08-05/08-06 两条 `error_reports` payload)**
+- **一步直下**:`apiChains[0]` 全部 `submit: 缺失 / polls: []`,`final.requestId = "synthesized-from-download"`(链是从 `chrome.downloads` 的 URL 反推的,不是捕获到的 fetch 链),`confidence: medium`。终点形如 `GET sycm.1688.com/ms/flow/excel/ovralShopFlowSource/trend.json?...`,直接吐 `.xls`。**没有 submit+poll 异步导出,也不是页面渲染**。
+- **日期在 query**:`dateRange=2026-07-07|2026-08-05`(管道符,有时 `%7C`),**begin+end 挤在同一个参数里**,靠 `urlPatches` 的字符偏移切(start/end = 0-10 / 11-21)。
+- **模式标记 `dateType`**:导出 URL 写死 `dateType=recent30`;目标页 URL 是 `dateType=day` + 单日 dateRange → 平台至少有 `day` / `recent30` 两种值(其余值未验证)。同 URL 还有写死的 `device=0`(端筛选)、`spm=`(埋点,无害)。
+- **鉴权 = cookie**,同 tab fetch 即可;下载地址是**普通业务 URL、非签名 OSS、无 TTL**(对比淘宝星河 filelink 的 10s 签名),所以录完隔多久重放都 200。
+- **失败形态**:请求全 200;用户拿到空 `.txt` ⇒ 响应是 `text/plain` 被 Chrome 按 MIME 改名。**具体 body 内容未验证**(DB 里没留响应体)。
+
+**跟已适配平台的差异(为什么通用逻辑失效)**
+| 平台 | 适配做了什么 | 1688 为何不吃 |
+|---|---|---|
+| 天猫生意参谋 sycm.taobao.com | `isSycmFetchDataChain`(`api-params.ts:925`)跳 stale 检测;`isSycmAutoUpdateLocked`(`date-mode.ts:47`)+ `runner.ts:295` 运行时**拒绝非默认日期** | 两处都按 `sycm.taobao.com` + `/lyone/fetchData/createReport` 硬匹配;1688 无 submit → 全不触发 |
+| 万相台 one.alimama.com | 跨子域缝链(`api-capture.ts:506`)、jQuery `$.ajax` 过反爬(`api-replay.ts:476-514`)、OSS zip 解包(`runner.ts:543`)、findPage 按日期挑行(`url-extractor.ts:194`) | 1688 一步直下,这些全用不上(它比万相台简单) |
+| 小红书千帆/ark | headers 签名 → in-tab fetch 取 base64(`api-replay.ts:149-158`);**单天联动改 granularity/timeUnit**(`api-params.ts:736-750`) | **同一类病、镜像位置**:千帆的模式标记在 **body** 且被处理了,1688 的在 **URL query** 没人管 |
+
+**🔴 定性:通用缺陷,不是 1688 特殊。** 三处缺口(全在 `src/background/api-params.ts`):① 联动只扫 `chain.submit.bodyText`(`:741` `if (!chain.submit?.bodyText) continue;`)——1688 没有 submit、标记在 final 的 query;② `GRANULARITY_KEY_PATTERNS`(`:763-771`)无 `dateType`/`dateRangeType`/`period`;③ `SHRINK_TO_DAY`(`:776-783`)只有 SUMMARY/WEEK/MONTH… 这类词,认不出 `recent30` 这种**带天数的相对区间标记**,而且现有逻辑只处理"单天"(`isSingleDayRange`),1688 需要的是"**按实际区间天数选 dateType**"。天猫 `isAutoUpdate=1` 是同类病的第三个实例——当年用平台特判 + 运行时拦截解的,没沉淀成通用能力。
+
+**另外两个通用护栏漏洞(顺手查出,与 1688 无关但正是"空 txt 判成 success"的成因)**
+- `downloads.ts:82` `HARD_ERROR_EXTS` 只拦 `.xml/.html/.htm`,**不含 `.txt`/`.json`**;`downloads.ts:140` 小文件判定写的是 `item.fileSize > 0 && < 1000` → **0 字节文件直接通过校验**。
+- `runner.ts:565` 把**替换后的 URL** 一起喂给 `detectStaleExport`,而替换后的 URL 必然含请求日期 → `api-params.ts:894` 的 `found.some(d => requested.includes(d))` 提前 return null,**日期写在 URL 里的平台,stale 检测永久失效**(08-05 那次文件名还写着 `2026-05-30_2026-05-30`,照样判 OK)。
+
+**1688 到底几个人在用(口径:`usage_events` 按 `user_id` 去重,全时段)**:**1 个**——只有 572299496@qq.com 在 `sycm.1688.com`(export_success 34 / fail 3,06-12→08-06)和 `work.1688.com`(export_fail 1)有记录。`error_reports` 里含 1688 的 10 条新平台候选**全部同一个 user_id**。对比多用户平台(export 事件去重):sycm.taobao.com 5 人 / one.alimama.com 5 人 / jdsz.jd.com 4 人 / ark.xiaohongshu.com 4 人。`platforms` 表里 `s.1688.com` success_count=14、first_seen 2026-05-18(早于该用户注册)——该表无 user_id,来源未验证。**结论:做 1688 平台专属适配 = 给一个人做定制,不划算;修通用参数化 = 顺手解决 1688 并覆盖未来同类平台。**
+
+**建议做法(不做平台适配,只修宽通用能力)**——三笔,都在已有函数里,风险可控:
+1. `api-params.ts` 把"单天收缩 granularity"升级成"**模式标记与区间联动**":扫描范围加 URL query(不只 body)、key 表加 `dateType`/`dateRangeType`/`period`/`cycle`、值表支持 `recentN`/`lastN` 按实际天数改写(1 天→`day`,N 天→`recentN`);**只在同一 URL/body 里既有被 patch 的日期参数又有模式 key 时才动**,并补单测锁死已适配平台不受影响。
+2. `downloads.ts` 两行护栏:`.txt`/`.json` 进硬错扩展名(或改成"实际扩展名 ≠ 期望扩展名即失败"),`fileSize === 0` 一律判失败。**这条独立于 1688,能把所有平台的"空文件假成功"变成明确报错。**
+3. `runner.ts:565` stale 检测别再把替换后的 URL 当证据(只用平台原始文件名)。
+风险点:第 1 条会改到所有平台的重放 URL,必须单测 + 让千帆/天猫/京东各跑一条回归;第 2 条可能把某些平台合法的小文件误杀(建议先只拦 0 字节 + 扩展名不符)。
+**发不发版由 Carl 拍;上面全是只读调研结论,零改码。**
+
+---
+
+## 🤝 worker 交接(2026-08-06b,**❗上一节结论被用户截图推翻,已定位真因** · 🔴 只读零改码,**这是 webXport 的 bug**)
+
+> **本节 supersede 下面 08-06a 那节的 ③④⑥ 和定责。** 08-06a 说「webXport 产不出 txt、空 txt 是 WorkBuddy 造的」——**错了,收回**。下面逐条讲哪条收回、哪条仍成立。
+
+**新证据(用户实拍截图)**:① WorkBuddy 能正常读 `.xls`(30 天那份读出来了、表格完整)→「agent 读不动二进制」假设**死了**;② 同一条脚本,**拉 30 天出正常 .xls,拉单日出空 .txt**;③ 用户是 **Windows**,Chrome 下载目录改到 `E:\下载总目录\浏览器下载\`;④ 平台 = **1688 生意参谋**,脚本 `1688生意参谋-流量-流量概况下载`,产物是 **`.xls`** 不是 .xlsx。
+
+### 🔴 真因:三个洞叠起来,webXport 自己产了那个空 txt 并把它判成 success
+
+**洞 1 —— 下载类脚本真的能产 .txt(08-06a ③ 收回)。** `.txt` 不止 read-table 一个产地。API replay 多步链最后是把 URL 直接交 `chrome.downloads.download`(`api-replay.ts:1113` → `runner.ts:589`),**这条路上没有任何 content-type 检查**(有 CT 检查的只有 `reqSignedByHeaders` 那个 in-tab 分支,`api-replay.ts:263`)。平台回 `text/plain` 时 **Chrome 按 MIME 自己把文件命名成 `.txt`**,而 `downloads.ts:26` 的扩展名兜底只在「Chrome 给的名字**没有**扩展名」时才用录制的 `downloadFilename` 纠正——Chrome 给了 `.txt` 就照单全收,`downloads.ts:39/52` 直接把 `.txt` 拼进归档名。
+
+**实测复现**(对真模块 `src/background/downloads.ts` 打桩跑 `initDownloads()` 的 onDeterminingFilename):
+
+| Chrome 提议的名字 | webXport 归档成 |
+|---|---|
+| `下载.txt`(text/plain 嗅探) | `webxport/1688生意参谋-流量-流量概况下载/1688生意参谋-流量-流量概况下载_2026-08-05.txt` ← **和用户现象一模一样** |
+| `下载`(无扩展名,data: URL 典型) | `..._2026-08-05.xls` ✅ 兜底生效 |
+| `report.xls` | `..._2026-08-05.xls` ✅ |
+
+**洞 2 —— 0 字节文件穿过校验(08-06a ④ 收回)。** `downloads.ts:140` 写的是 `item.fileSize > 0 && item.fileSize < 1000`——**`fileSize === 0` 时 `0 > 0` 为假,整个条件短路,0 字节直接放行**。同时 `HARD_ERROR_EXTS`(`downloads.ts:82`)只有 `.xml/.html/.htm`,**`.txt` 不在里面**。两个洞都命中 → `ok:true` → 记 success。
+
+**实测**(对真模块 `waitForDownloadValidation` 打桩 `chrome.downloads`,6 例):
+
+| 场景 | 结果 |
+|---|---|
+| **0 字节 `.txt`,期望 `.xls`** | **放行 ✅**(`{"ok":true}`)← 就是本次用户那份 |
+| **0 字节 `.xls`** | **放行 ✅** ← 同一个洞 |
+| 对照 50 字节 `.xls` | 拦下 ❌「只有 50 字节」 |
+| 对照 `.html` 900 字节 | 拦下 ❌「服务器返回 .html」 |
+| 对照 200 字节 `.txt` | 拦下 ❌(靠**大小**拦的,不是靠扩展名) |
+| 对照 50KB `.xls` | 放行 ✅(正常) |
+
+→ **恰好只有「0 字节」这一种能全身而过**,而用户拿到的正是**空**文件。对得上。
+
+**洞 3(强假设,待日志证实)—— 为什么偏偏单日出事。** `api-params.ts:739-753` 有一条**只在 `begin_date === end_date` 时才触发**的分支:`isSingleDayRange()` 命中后,把 submit body 里所有匹配 `GRANULARITY_KEY_PATTERNS`(`timeUnit`/`dateUnit`/`statUnit`/`aggregationType`/`granularity`/**`interval`**/`timeRangeType`)的字段值从 `SUMMARY/TOTAL/WEEK/MONTH/QUARTER/YEAR` **改写成 `DAY`**。这是为**小红书千帆**做的,`interval` 这种字段名**极其通用、误伤面很大**。若 1688 生意参谋的 submit body 里有同名字段而不吃 `DAY`,平台就会回错误/空响应(text/plain)→ 直接引爆洞 1 + 洞 2。**30 天那份 `begin != end`,压根进不了这个分支——这正好解释「30 天好、单日坏」。**
+🔎 **证实方法**:让用户跑一次单日后立刻 `get_recent_logs`,找 `api-params.ts:747` 那行 `[api-params] chain N single-day → flipped granularity: ...`。**有这行 = 坐实;没有 = 洞 3 不成立,但洞 1+2 仍然是空 txt 被判 success 的直接原因。**
+
+### 上一节(08-06a)逐条清算
+
+| 上轮结论 | 现在 |
+|---|---|
+| ① 两条路径无真分叉(同一个 `runScript`) | **仍成立**,但**当时把 userParams 的影响说漏了**——我写「userParams 只影响三处」,漏了 `api-params.ts:739` 这条 `begin==end` 改 body 的分支。这是本案关键,**收回「只影响三处」的说法** |
+| ② `run_script` 返回=绝对路径、MCP 侧零转换零读文件 | **仍成立**(端到端实测,`tools.ts:366-372` / `ws-bridge.ts` / `index.ts:29`) |
+| ③ `.txt` 只有 read-table 一个产地、下载类掉不进去 | **🔴 收回**。见洞 1 |
+| ④ 没有产空文件的路径 | **🔴 收回**。见洞 2 |
+| ⑤ `conflictAction:'uniquify'` 与记录名脱钩 | 仍成立(次要) |
+| ⑤ `DOWNLOADS_DIR` 写死 `~/Downloads` | **仍成立,且已确认真咬到这个用户**:`tools.ts:5` 拼出的是 `C:\Users\<u>\Downloads\...`,用户实际在 `E:\下载总目录\浏览器下载\`。**这用户拿到的每一条 `files` 路径都是错的**;截图里 E:\ 那条正确路径是 WorkBuddy 自己找到的,不是 webXport 给的 |
+| ⑥ 工具描述没说产物是二进制 → 误导 agent | **动机作废**(WorkBuddy 读得动 .xls)。描述该补的只剩 read-table 那句,优先级降到很低 |
+| 定责 = 主因在 WorkBuddy | **🔴 整条收回。这是 webXport 的 bug。** |
+
+### `.xls` 判定没问题(排除项)
+
+`BINARY_EXPECTED_EXTS`(`downloads.ts:85`)含 `.xls`;全仓唯二的 PK 魔数检查是 `runner.ts:24`(只在 `filename.endsWith('.zip')` 时跑,`runner.ts:533`)和 `api-replay.ts:1193`(字节系 MAIN-world 专用)。**都不会碰到普通 .xls 下载路径,合法 OLE2 .xls 不会被误判。**
+
+### 要改的话改哪里(🔴 没改,Carl 拍)
+
+1. **`downloads.ts:140`** —— `item.fileSize > 0` 改成允许 0(0 字节必判失败)。**这条最关键、改动最小、收益最大**:它让「空文件」再也不能冒充成功。
+2. **`downloads.ts:82`** —— `HARD_ERROR_EXTS` 加 `.txt`/`.json`(或反过来:实际扩展名与 `expectedExt` 不符就判失败,比黑名单更彻底)。
+3. **`downloads.ts:26`** —— 扩展名兜底条件放宽:不只在「无扩展名」时纠正,而是 Chrome 给的扩展名与录制的 `downloadFilename` 冲突时也以录制的为准(或直接判失败)。
+4. **`api-params.ts:739`** —— 单日 granularity 改写加平台白名单(现在是无差别全平台跑),至少把 `interval` 这种泛名从 `GRANULARITY_KEY_PATTERNS` 拿掉。
+5. **`mcp-server/src/tools.ts:5`** —— `DOWNLOADS_DIR` 别写死,让扩展把真实下载目录报上来(Windows/自定义目录用户全员受影响)。
+
+**还需要的现场信息**(除了已在要的 WorkBuddy 原始 JSON):① 用户跑完单日后立刻 `get_recent_logs`(要 `[api-params]` 和 `[api-replay]` 那几行,能同时证实洞 3 和看到平台真实响应);② 那个空 txt 的**真实字节数**(0 还是几十字节——决定是洞 2 的哪一支);③ 该脚本 `list_scripts` 里的 `params` 与 `dateMode`。
+
+**本轮零改码、零 commit、零 bump、没碰服务器、没 publish**;只改了本文件。探针脚本在 scratchpad `probe/`(`run-probe.mjs` 校验洞、`run-naming.mjs` 命名洞,都是对真模块 esbuild 转译后打桩跑,可复跑)。
+
+## 🤝 worker 交接(2026-08-06a,**用户反馈初查** · 🔴 结论已被 08-06b 部分推翻,保留只为留痕,**别照抄**)
+
+**现象**:同一条下载类脚本,插件 popup 点「立即运行」→ 正常 xlsx;经 WorkBuddy(接了 webXport MCP 的 AI agent 客户端)跑 → 拿到一个空 `.txt`。
+
+**⚠️ 本节结论 ③④⑥ 与定责已作废,见上面 08-06b。** 原文如下(留痕):
+
+**~~结论:webXport 侧没有任何代码路径会为下载类脚本产出 .txt,更没有产空文件的路径。空 txt 是 WorkBuddy 那头自己造的。~~**(读了 12 个源文件 + 2 次端到端实测,详下。)
+
+**① 两条路径没有真分叉**。popup `script/run`(`src/background/index.ts:198-202`)和 MCP `run_script`(`src/background/mcp-bridge.ts:342`)都调同一个 `runScript()`(`src/background/runner.ts:179`),同一条队列、同一个 `runScriptInner`。**只有两处差别,都不影响产物类型**:(a) popup 永远传 `userParams = {}`(用脚本存的默认日期),MCP 传 agent 给的;(b) popup 不 await 结果(fire-and-forget),MCP `waitForResult=true` 要等。`shouldTryApi()`(`runner.ts:268`)**不看 userParams**,所以 API/click 选路两边完全一样。userParams 只影响三处:天猫自动更新模式的非默认日期拒绝(`runner.ts:295-309`,产的是 error 不是文件)、API replay 的日期注入、归档文件名的日期标签(`downloads.ts:47-52`)。
+
+**② `run_script` 的确切返回(端到端实测,不是推断)**。跑法:`WEBXPORT_MCP_PORT=7699 node mcp-server/dist/index.js` + 假扩展走真 WS 握手 + 真 MCP stdio `tools/call`。喂一条下载类脚本(有 apiChains、无 read-table step)、扩展回 `downloadedFiles: ['webxport/京准通日报/京准通日报_2026-08-06.xlsx']`,**实测返回 = 1 个 text block,内容逐字**:
+
+```
+{
+  "status": "success",
+  "files": [
+    "/Users/carl/Downloads/webxport/京准通日报/京准通日报_2026-08-06.xlsx"
+  ],
+  "profile": "(未命名)"
+}
+```
+
+**是绝对路径,不是文件内容**。`mcp-server/src/tools.ts:366-372` 只做 `absolutize()`(= `join(homedir(),'Downloads', 相对路径)`),`ws-bridge.ts` 是纯 JSON RPC 透传,`index.ts:29` 只 `JSON.stringify`。**MCP 侧零转换、零读文件、零截断。**
+
+**③ .txt 只有一条产地,下载类掉不进去**。全仓 grep `.txt` 只命中 `runner.ts:1071`(read-table 存渲染文本)。触发链是 content 的 `replay/table-data` 消息 → `saveReadTableResult()`,而该消息只由 `runReadTable()`(`src/content/replayer.ts:124`)发,只在脚本含 `kind==='read-table'` 步骤时才跑。**下载类脚本没有这个 step,无论 popup 还是 MCP 都到不了。**
+
+**④ 也没有产空文件的路径**。read-table 在所有页文本都空时**直接抛错**(`replayer.ts:166`「没读到任何渲染文本」),不写文件;写出去的 txt 必带标题引导头。下载类失败一律 `status:'failed'` + `files: []`,`downloads.ts:126-143` 的 `checkItem` 还会把 <1000 字节的假 xlsx / .html 错误页判失败。**没有「失败了还落个 0 字节文件」这种路径。**
+
+**⑤ 顺带查出两个真 bug(本次没修,留档)**:
+- **read-table 的 `downloadedFiles` 双记 + 第二条路径是死的**(代码读出,🔴 未实测):`saveReadTableResult` 的 `.then()` push 的是**没前缀**的 `<label>_<stamp>.txt`(`runner.ts:1074`),而 `downloads.ts` 的 `onDeterminingFilename` 同时 `noteDownload()` 了**带前缀**的 `webxport/<folder>/...txt`(`downloads.ts:53-56`),`noteDownload` 无去重(`runner.ts:171-177`)。→ 一张表进两条记录,其中 `~/Downloads/<label>_<stamp>.txt` **磁盘上根本不存在**。agent 拿这条路径去读会 ENOENT。**这是目前唯一能让 agent 手里出现一个「读不到的 .txt 路径」的 webXport 侧缺陷——但只发生在读表脚本,且本次用户跑的是下载类,对不上。**
+- **`conflictAction:'uniquify'` 与记录的文件名会脱钩**:归档名是 `<folder>_<日期>.xlsx`,同一天跑第二次 Chrome 存成 `... (1).xlsx`,但 `noteDownload` 记的仍是原名 → MCP 返回的路径指向**上一次**那份。症状是**数据陈旧**,不是空文件。用户先 popup 跑一次再 WorkBuddy 跑一次,正好命中。
+- **`DOWNLOADS_DIR` 写死 `~/Downloads`**(`tools.ts:5`):用户改过 Chrome 下载目录、或 MCP server 与 Chrome 不同 home,返回路径就是错的。**未验证是否本例成因。**
+
+**⑥ 工具描述缺失的影响(0.3.50 就挂着的待办,仍没做)**。`run_script` 描述(`tools.ts:21`)只说 "returns absolute file paths of any downloaded files",**没说这些文件可能是二进制 xlsx、agent 该把路径转交而不是自己读内容**,也没说 read-table 类会返回需自行解析的原始文本。评估:**对下载类确实有误导风险**——描述里 "downloaded files" 是中性词,一个默认「拿到路径就 read 一下」的 agent 读 xlsx 二进制会得到乱码或空串,再落盘就成了空 txt,**与本次现象完全吻合**。建议(不改)在描述里加两句:(a) 产物是平台原生导出文件,通常是 **binary .xlsx/.zip**,agent 不要按文本读,要用表格库或直接把路径交给用户;(b) read-table 类脚本返回的是 `.txt` 原始渲染文本,需 agent 自行解析。**改这个要 bump + `npm publish` mcp-server,是对外动作,Carl 拍。**
+
+**定责**:主因在 **WorkBuddy 侧**(拿到 xlsx 路径后按文本读/自造 txt);webXport 的责任是**工具描述没把「产物是二进制文件」说清楚**——属于可改进,不是 bug。要改就改 `mcp-server/src/tools.ts:21` 那段 `run_script` description(+ bump + publish),扩展一个字都不用动。
+
+**本轮零改码、零 commit、零 bump、没碰服务器、没 publish**;只在本文件追加了这一节。实测脚本在 scratchpad `e2e-runscript.mjs` / `e2e-old.mjs`(可复跑)。**顺带核实的 STATUS 旧 claim**:08-04b 那节说的「旧扩展会多出一个 text block 提醒」——用假扩展报 `v0.3.23` 实测复现,返回**变成 2 个 block**,第二块是散文提醒且里面的 `0.3.51` 是**真的从 webxport.cn 拉的**;报 `v0.3.51` 则只有 1 个 block。claim 成立。
+
 ## 🤝 worker 交接(2026-08-05,✅ **0.3.51 已发布生产**:并发队列 + 下载地址失效人话 + 两个交互口子 + MCP 旧版提醒)
 
 **0.3.51 已上生产(Carl 拍板「扩展发版」)。构建 commit `6309ad0`,已 ff 合 main 并 push GitHub。`@webxport/mcp@0.3.6` 代码进了 git 但 🔴 没 publish(Carl 明确只选扩展这一项)。**
@@ -32,7 +333,7 @@
 
 **🔴 顺带清掉的历史债**:STATUS.md 里那处 7-24 未提交改动一并提交了——它删的是 0.3.50「🔴 停在服务器部署之前」那段过时抬头,而 0.3.50 早在 11 天前就上线了,留着是假真相。纯文档、零风险。
 
-**🔴 留给下一班**:① `@webxport/mcp@0.3.6` **代码在 git、包没 publish**,别以为线上 MCP 已经有版本提醒了(现在没人拿得到)。要发就是 `cd mcp-server && npm publish`,Carl 拍。② 用户更新仍是手动(popup 横幅 → 下 zip → remove 扩展再 load unpacked)。
+**🔴 留给下一班**:① ~~`@webxport/mcp@0.3.6` 代码在 git、包没 publish~~ → **✅ 2026-08-04 晚已 publish**(Carl 拍「cd mcp-server && npm publish」;`npm view @webxport/mcp version` = `0.3.6`、dist-tags.latest = `0.3.6` 已核)。⚠️ 但**只有拉到 0.3.6 的用户才有版本提醒**:走 `npx @webxport/mcp` 的天然拿最新,全局装或 MCP 配置里锁了版本的**不会自动升**——这批人仍收不到提醒。② 用户更新仍是手动(popup 横幅 → 下 zip → remove 扩展再 load unpacked)。
 
 ## 🤝 worker 交接(2026-08-04e,**08-04d 验出的两个口子已修 + 复验** · 既改也验,✅ 新 2 条 + 回归 6 条全过)
 
