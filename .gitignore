@@ -18,3 +18,9 @@ screenshots-store/
 
 # 打包给测试用户的 zip
 webxport-*.zip
+
+# 上面那些 zip 解压出来的目录（末尾斜杠 = 只匹配目录，不动同名 zip）
+webxport-0.3.*/
+
+# 教学视频（几十 MB 一个，不进 git）
+*.mp4
