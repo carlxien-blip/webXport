@@ -69,6 +69,8 @@ Chrome / Edge 表单结构大同小异。下面是要填的内容，全部复制
 
 ## 商店列表内容
 
+> 🔴 价格段按 2026-08-07 改版口径写（准本 = [scope.md「付费墙」节](scope.md)）。**已拍板、实现待办**：站上现在仍在卖 ¥49.9 终身，提交前先核一遍站上实价。退款政策订阅制下待定，所以列表文案里不写退款。
+
 ### 短描述（最多 132 字符，会显示在搜索结果里）
 
 **中文**（68 字符）：
@@ -99,7 +101,7 @@ Record an action once in your logged-in browser. Replay on schedule to download 
 • 不可逆动作（删除 / 支付 / 退款 / 注销等关键字）自动拦截
 • Manifest V3，开源可审
 
-价格：装上先用 7 天（登录即开全功能试用），¥49.9 一次买断终身（早鸟前 200 人）。7 天无理由退款。
+价格：装上先用 7 天（登录即开全功能试用），之后 ¥29.9 / 月订阅 或 ¥199 一次买断，二选一。
 
 适合谁用：
 • 每天要在多个平台后台手动下载报表的运营 / 数据分析师
@@ -123,7 +125,7 @@ Design principles:
 • Destructive keywords (delete / pay / refund) are auto-blocked
 • Manifest V3, open source
 
-Pricing: 7-day full-featured trial on login, then ¥49.9 one-time lifetime purchase (early-bird, first 200 users). 7-day no-questions refund.
+Pricing: 7-day full-featured trial on login, then ¥29.9/month subscription or ¥199 one-time purchase — your choice.
 ```
 
 ---
