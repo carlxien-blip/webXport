@@ -1,9 +1,39 @@
 import { getActiveSession, noteDownload } from './runner';
 import { extractBusinessDateRange } from '../shared/filename-date';
+import { readSettings } from './platform-report';
 
-const ROOT_FOLDER = 'webxport';
+const DEFAULT_ROOT_FOLDER = 'webxport';
+
+/** 用户配置的下载子目录（清洗后）。缓存在内存里——onDeterminingFilename 的
+ *  suggest 必须同步调用，等不了 storage。SW 启动时读一次，settings 变了跟着刷。 */
+let downloadRootCache = DEFAULT_ROOT_FOLDER;
+
+/** 把用户填的下载位置清洗成 chrome.downloads 能接受的**下载目录内相对路径**。
+ *  🔴 chrome.downloads API 的硬边界：suggest()/download() 的 filename 只能是
+ *  Chrome「下载内容位置」里面的相对路径——绝对路径、`..` 越界一律非法（会整个
+ *  下载报错）。所以这里只做子目录：按 / 和 \ 切段，每段去掉非法字符，丢掉
+ *  空段 / `.` / `..`，剩不下东西就回默认 "webxport"（= 不配置行为零变化）。 */
+export function sanitizeDownloadRoot(raw: string | undefined): string {
+  const segs = (raw ?? '')
+    .split(/[/\\]+/)
+    .map((s) => s.replace(/[:*?"<>|]/g, '_').trim())
+    .filter((s) => s !== '' && s !== '.' && s !== '..');
+  return segs.join('/') || DEFAULT_ROOT_FOLDER;
+}
+
+async function refreshDownloadRoot(): Promise<void> {
+  try {
+    downloadRootCache = sanitizeDownloadRoot((await readSettings()).downloadRoot);
+  } catch {
+    downloadRootCache = DEFAULT_ROOT_FOLDER;
+  }
+}
 
 export function initDownloads(): void {
+  void refreshDownloadRoot();
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes['webxport.settings']) void refreshDownloadRoot();
+  });
   chrome.downloads.onCreated.addListener((item) => {
     console.log('[webxport] download created:', item.id, 'url:', item.url?.slice(0, 80), 'filename:', item.filename, 'state:', item.state);
   });
@@ -53,7 +83,7 @@ export function initDownloads(): void {
       ? (range.begin === range.end ? range.begin : `${range.begin}_to_${range.end}`)
       : todayLocal();
     const newBase = `${sub}_${dateLabel}${suffix}${ext}`;
-    const filename = `${ROOT_FOLDER}/${sub}/${newBase}`;
+    const filename = `${downloadRootCache}/${sub}/${newBase}`;
     console.log('[webxport] redirecting download to:', filename);
     suggest({ filename, conflictAction: 'uniquify' });
     // download id 也记下来：click 路径跑完要按 id 回查「这文件是不是 0 字节」

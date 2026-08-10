@@ -409,6 +409,7 @@ export function App() {
           scripts={scripts}
           reportingOn={settings?.reportFailures ?? true}
           apiReplayEnabled={settings?.apiReplayEnabled ?? true}
+          downloadRoot={settings?.downloadRoot?.trim() || 'webxport'}
           onBack={() => setView({ kind: 'home' })}
           onSave={async (s) => {
             try { await updateScript(s); await refresh(); }
@@ -985,6 +986,8 @@ function SettingsBar({
   onChange: (next: SettingsWire) => Promise<void>;
 }) {
   const [expanded, setExpanded] = useState(false);
+  // 下载位置输入框本地暂存，失焦才保存——每敲一个字就写 storage 太吵。
+  const [rootDraft, setRootDraft] = useState<string | null>(null);
   if (!settings) return null;
 
   return (
@@ -1043,6 +1046,32 @@ function SettingsBar({
                 单条脚本的导出方式可在脚本详情「高级：导出方式」里单独指定。
                 <br/>
                 关掉 = <strong>所有脚本一律走点击重放</strong>，慢一点（10-30 秒）但不受平台反爬升级影响。
+              </span>
+            </span>
+          </label>
+          <label className="flex items-start gap-2">
+            <span className="flex-1">
+              <span className="font-medium text-neutral-800">下载位置（下载文件夹内的子目录）</span>
+              <input
+                type="text"
+                value={rootDraft ?? settings.downloadRoot}
+                placeholder="webxport（默认）"
+                onChange={(e) => setRootDraft(e.target.value)}
+                onBlur={() => {
+                  if (rootDraft !== null && rootDraft !== settings.downloadRoot) {
+                    void onChange({ ...settings, downloadRoot: rootDraft });
+                  }
+                  setRootDraft(null);
+                }}
+                className="mt-1 w-full border border-neutral-300 rounded px-1.5 py-1 text-xs bg-white"
+              />
+              <span className="block text-neutral-500 mt-0.5">
+                导出文件会存到 Chrome 下载文件夹里的这个子目录下（可多级，如 数据/店1；
+                每条脚本再各占一个子文件夹）。留空 = 默认 webxport，行为不变。
+                <br />
+                ⚠️ Chrome 只允许扩展把文件存在浏览器「下载内容位置」<strong>里面</strong>，
+                这里做不了任意盘符/绝对路径。想换根位置：Chrome 设置 → 下载内容 → 位置。
+                改动只影响之后的下载，已存文件不会搬家。
               </span>
             </span>
           </label>
@@ -1787,6 +1816,7 @@ function DetailView({
   scripts,
   reportingOn,
   apiReplayEnabled,
+  downloadRoot,
   onBack,
   onSave,
   onRun,
@@ -1796,6 +1826,8 @@ function DetailView({
   scripts: Script[];
   reportingOn: boolean;
   apiReplayEnabled: boolean;
+  /** 设置里配的下载子目录（展示用，默认 'webxport'）。 */
+  downloadRoot: string;
   onBack: () => void;
   onSave: (s: Script) => void | Promise<void>;
   onRun: (id: string) => void | Promise<void>;
@@ -1916,7 +1948,8 @@ function DetailView({
         )}
         <details className="text-[11px] text-neutral-400">
           <summary className="cursor-pointer select-none list-none hover:text-neutral-500">下载位置</summary>
-          <div className="break-all mt-0.5">→ Downloads/webxport/{folder || '(待填)'}/…_{'{日期}'}.xlsx</div>
+          <div className="break-all mt-0.5">→ Downloads/{downloadRoot}/{folder || '(待填)'}/…_{'{日期}'}.xlsx</div>
+          <div className="mt-0.5">子目录可在首页「设置」里改；每次跑完的真实文件路径见下方「运行历史」。</div>
         </details>
       </div>
 
@@ -2152,8 +2185,26 @@ function RunHistoryRow({ run, reportingOn }: { run: RunResult; reportingOn: bool
         <span className="text-neutral-400">{dur}s</span>
       </div>
       <div className={color}>{describeRun(run)}</div>
+      <FileList run={run} />
       <FailureDetail run={run} reportingOn={reportingOn} />
     </li>
+  );
+}
+
+/** 这次 run 下载文件的落点。downloadedPaths（chrome.downloads 查回的真实绝对路径）
+ *  优先；老记录没有就退回展示相对路径（相对 Chrome 下载目录）。 */
+function FileList({ run }: { run: RunResult }) {
+  const files = run.downloadedPaths?.length ? run.downloadedPaths : run.downloadedFiles;
+  if (files.length === 0) return null;
+  return (
+    <details className="mt-0.5">
+      <summary className="cursor-pointer text-neutral-400 select-none">文件位置（{files.length}）</summary>
+      <ul className="mt-0.5 flex flex-col gap-0.5">
+        {files.map((f, i) => (
+          <li key={i} className="font-mono text-neutral-500 break-all leading-snug">{f}</li>
+        ))}
+      </ul>
+    </details>
   );
 }
 

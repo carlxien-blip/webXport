@@ -26,7 +26,7 @@ import { installAuthListener, getAuth, logout, onAuthChange } from './auth';
 import { initUpdateChecker, getUpdateState, runCheck } from './update-check';
 import { pullAndMerge, flushQueue } from './cloud-sync';
 import { getDirtyState, bootstrapDirtyIfNeeded } from './sync-queue';
-import { readSettings, setReportPlatforms, setReportFailures, setApiReplayEnabled, pingUsageEvent, refreshApiRouting } from './platform-report';
+import { readSettings, setReportPlatforms, setReportFailures, setApiReplayEnabled, setDownloadRoot, pingUsageEvent, refreshApiRouting } from './platform-report';
 import { loadApiRoutingFromStorage } from '../shared/api-verified-hosts';
 import { getProfile, setProfileLabel } from './profile';
 import { startCapture, stopCapture, attachResponseBody, addChildTab, isRecordingRoot, getRootTabForChild } from './api-capture';
@@ -240,6 +240,7 @@ async function handlePopupMessage(msg: PopupToBackground, _sender: chrome.runtim
       await setReportPlatforms(msg.settings.reportPlatforms);
       await setReportFailures(msg.settings.reportFailures);
       await setApiReplayEnabled(msg.settings.apiReplayEnabled);
+      await setDownloadRoot(msg.settings.downloadRoot ?? '');
       return { type: 'settings/result', settings: await readSettings() };
     case 'mcp/state':
       return { type: 'mcp/state-result', state: await getMcpState() };

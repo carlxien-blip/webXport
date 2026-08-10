@@ -82,6 +82,11 @@ export interface RunResult {
    *  用户看到的是假的（2026-08-06 实证：1688 用户那次 click 失败生产库里零记录）。
    *  `undefined` = 老记录 / 还没打这个标的路径，按老行为显示。 */
   reported?: boolean;
+  /** 下载文件的**绝对路径**（run 收尾时按 download id 从 chrome.downloads 查回的
+   *  真实落点）。downloadedFiles 只是我们建议的相对路径（相对 Chrome 的下载目录），
+   *  用户改过 Chrome「下载内容位置」或扩展的下载子目录后，靠相对路径猜绝对路径
+   *  必然猜错——AI / MCP 找文件只该认这个字段。`undefined` = 老记录 / 没查到。 */
+  downloadedPaths?: string[];
 }
 
 // v0.2: API chain capture/replay types.

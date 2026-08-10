@@ -29,6 +29,9 @@ interface Settings {
   /** API replay 加速：开了用 chain 抓 API 走捷径，关了走传统 click 重放。
    *  默认 true 兼容 0.2 行为；popup 文案引导新用户关掉以免反爬变化 */
   apiReplayEnabled: boolean;
+  /** 下载落点：Chrome 下载目录内的子文件夹路径（downloads.ts sanitize 后使用）。
+   *  空串 = 默认 "webxport"。chrome.downloads 做不到下载目录以外的绝对路径。 */
+  downloadRoot: string;
 }
 
 interface ReportedDomains {
@@ -77,6 +80,7 @@ export async function readSettings(): Promise<Settings> {
     reportPlatforms: s?.reportPlatforms ?? true,
     reportFailures: s?.reportFailures ?? true,
     apiReplayEnabled: s?.apiReplayEnabled ?? true,
+    downloadRoot: s?.downloadRoot ?? '',
   };
 }
 
@@ -98,6 +102,13 @@ export async function setApiReplayEnabled(enabled: boolean): Promise<void> {
   const current = await readSettings();
   await chrome.storage.local.set({
     [SETTINGS_KEY]: { ...current, apiReplayEnabled: enabled },
+  });
+}
+
+export async function setDownloadRoot(root: string): Promise<void> {
+  const current = await readSettings();
+  await chrome.storage.local.set({
+    [SETTINGS_KEY]: { ...current, downloadRoot: root },
   });
 }
 

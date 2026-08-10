@@ -1,5 +1,5 @@
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { bridge } from './ws-bridge.js';
 
 const DOWNLOADS_DIR = join(homedir(), 'Downloads');
@@ -56,7 +56,7 @@ export const TOOLS = [
   {
     name: 'get_run_status',
     description:
-      'Returns whether a script is currently running. If yes, returns scriptName, current step / total steps, phase (replay or draining), startedAt timestamp, and number of files captured so far.',
+      'Returns whether a script is currently running. If yes, returns scriptName, current step / total steps, phase (replay or draining), startedAt timestamp, and number of files captured so far. If nothing is running, may include `lastRun` — the most recently finished run in this browser session, with `files` as absolute paths of the downloaded files (use these paths to read the files; do not guess paths).',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -152,8 +152,21 @@ interface RawRun {
   error?: string;
   failedAtStep?: number;
   downloadedFiles: string[];
+  /** v0.3.54+: 扩展在 run 收尾时按 download id 从 chrome.downloads 查回的**真实绝对
+   *  路径**。有它就直接用；没有（老记录/老扩展）才退回 ~/Downloads + 相对路径的猜测。 */
+  downloadedPaths?: string[];
   /** v0.3+: 这次跑用的重放模式——AI 据此判断「传日期是否真的起作用」 */
   mode?: 'api' | 'click' | 'click_fallback';
+}
+
+/** 扩展 get_run_status 在「没在跑」时捎带的上一次运行摘要（v0.3.54+；老扩展没有）。 */
+interface RawLastRun {
+  scriptName: string;
+  status: 'success' | 'failed' | 'aborted';
+  endedAt: number;
+  error?: string;
+  downloadedFiles: string[];
+  downloadedPaths?: string[];
 }
 
 /** 「这条脚本能不能调日期」推导。AI 看了这个就知道传 begin_date/end_date
@@ -200,6 +213,13 @@ function absolutize(relativePath: string): string {
   return join(DOWNLOADS_DIR, relativePath);
 }
 
+/** 文件的绝对路径：扩展查回的真实落点（downloadedPaths）优先——用户改过 Chrome
+ *  「下载内容位置」或扩展下载子目录时，~/Downloads + 相对路径这套猜测是错的。
+ *  只有老记录/老扩展没带 downloadedPaths 时才退回猜测。 */
+function absoluteFiles(files: string[], realPaths?: string[]): string[] {
+  return realPaths && realPaths.length > 0 ? realPaths : files.map(absolutize);
+}
+
 function summarizeRun(run: RawRun) {
   return {
     startedAt: new Date(run.startedAt).toISOString(),
@@ -208,18 +228,21 @@ function summarizeRun(run: RawRun) {
     status: run.status,
     error: run.error,
     failedAtStep: run.failedAtStep,
-    files: run.downloadedFiles.map(absolutize),
+    files: absoluteFiles(run.downloadedFiles, run.downloadedPaths),
   };
 }
 
 function summarizeScript(s: RawScript) {
   const dateMode = computeDateModeForMcp(s);
+  // 归档目录：最近一次 run 带回了真实绝对路径就用它的所在目录（真相），
+  // 否则退回 ~/Downloads/webxport/… 的老猜测（用户没改过下载位置时是对的）。
+  const realPath = s.runs?.find((r) => r.downloadedPaths?.length)?.downloadedPaths?.[0];
   return {
     name: s.name,
     targetUrl: s.targetUrl,
     stepCount: s.steps.length,
     schedule: s.schedule.timeOfDay || null,
-    archiveFolder: `~/Downloads/webxport/${s.archive.folderName}/`,
+    archiveFolder: realPath ? `${dirname(realPath)}/` : `~/Downloads/webxport/${s.archive.folderName}/`,
     params: (s.apiParams ?? []).map((p) => ({
       name: p.name,
       type: p.type,
@@ -359,7 +382,7 @@ export async function handleTool(name: string, args: Record<string, unknown>): P
         'run_script',
         { name: scriptName, waitForResult: wait, params: userParams },
         timeoutMs
-      )) as { status: string; error?: string; failedAtStep?: number; downloadedFiles?: string[] } | { started: true };
+      )) as { status: string; error?: string; failedAtStep?: number; downloadedFiles?: string[]; downloadedPaths?: string[] } | { started: true };
 
       if ('started' in result) return { started: true, profile: target.profileLabel };
 
@@ -367,7 +390,7 @@ export async function handleTool(name: string, args: Record<string, unknown>): P
         status: result.status,
         error: result.error,
         failedAtStep: result.failedAtStep,
-        files: (result.downloadedFiles ?? []).map(absolutize),
+        files: absoluteFiles(result.downloadedFiles ?? [], result.downloadedPaths),
         profile: target.profileLabel,
       };
     }
@@ -403,12 +426,30 @@ export async function handleTool(name: string, args: Record<string, unknown>): P
       // 跨 Profile 聚合：任何一个 Profile 在跑都报告
       const perProfile = await bridge.callAll('get_run_status', {});
       const running: unknown[] = [];
+      let lastRun: RawLastRun | undefined;
       for (const [, outcome] of perProfile) {
         if (!outcome.ok) continue;
-        const state = outcome.result as { running: boolean };
+        const state = outcome.result as { running: boolean; lastRun?: RawLastRun };
         if (state.running) running.push(state);
+        else if (state.lastRun && (!lastRun || state.lastRun.endedAt > lastRun.endedAt)) {
+          lastRun = state.lastRun;
+        }
       }
-      if (running.length === 0) return { running: false };
+      if (running.length === 0) {
+        // 没在跑：捎上最近一次跑完的结果（v0.3.54+ 扩展才有），files 是真实绝对路径
+        // —— waitForResult=false 轮询的 AI 不用再翻 get_runs 找文件。
+        if (!lastRun) return { running: false };
+        return {
+          running: false,
+          lastRun: {
+            scriptName: lastRun.scriptName,
+            status: lastRun.status,
+            endedAt: new Date(lastRun.endedAt).toISOString(),
+            error: lastRun.error,
+            files: absoluteFiles(lastRun.downloadedFiles ?? [], lastRun.downloadedPaths),
+          },
+        };
+      }
       if (running.length === 1) return running[0];
       return { running: true, concurrentRuns: running };
     }

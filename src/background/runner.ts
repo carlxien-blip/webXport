@@ -102,13 +102,51 @@ let lastRunTabId: number | null = null;
  *  横幅消失、排队数一起被藏，用户在这窗口点运行还不弹 confirm、直接静默排队。
  *  有了它，状态从拿到队列位置那一刻就可见。 */
 let starting: { scriptId: string; scriptName: string; totalSteps: number; startedAt: number } | null = null;
+/** 本 SW 生命周期内最近一次跑完的结果——get_run_status 在「没在跑」时带上它，
+ *  waitForResult=false 轮询的 AI 一收到 running:false 就能拿到真实文件落点，
+ *  不用再翻 get_runs。SW 睡了就没了（历史仍在 get_runs / 运行历史）。 */
+let lastFinished: { scriptName: string; result: RunResult } | null = null;
 
 export function getActiveSession(): ActiveSession | null {
   return active;
 }
 
+/** run 收尾时按 download id 从 chrome.downloads 查回**真实绝对路径**，盖到结果上。
+ *  downloadedFiles 只是我们建议的相对路径；用户改过 Chrome「下载内容位置」或扩展
+ *  的下载子目录后，MCP 侧拿 ~/Downloads 猜绝对路径必然猜错——AI 找文件只该认这个。
+ *  查不到（老 Chrome / 记录被清）就原样返回，绝不因为它把 run 结果搞挂。 */
+async function stampDownloadedPaths(result: RunResult): Promise<RunResult> {
+  const ids = (active?.downloadIds ?? []).filter((id) => id >= 0);
+  if (ids.length === 0 || result.downloadedFiles.length === 0) return result;
+  const paths: string[] = [];
+  for (const id of ids) {
+    try {
+      const items = await chrome.downloads.search({ id });
+      const f = items[0]?.filename;
+      if (f) paths.push(f);
+    } catch { /* 单条查不到就少一条 */ }
+  }
+  return paths.length > 0 ? { ...result, downloadedPaths: paths } : result;
+}
+
 export function getRunState(): RunState {
   if (!active) {
+    // 没在跑也没在起步：捎上本 SW 周期内最近一次跑完的结果（lastRun 里有
+    // downloadedPaths 真实绝对路径），MCP get_run_status 轮询的 AI 直接拿文件。
+    if (!starting && lastFinished) {
+      const r = lastFinished.result;
+      return {
+        running: false,
+        lastRun: {
+          scriptName: lastFinished.scriptName,
+          status: r.status,
+          endedAt: r.endedAt,
+          error: r.error,
+          downloadedFiles: r.downloadedFiles,
+          downloadedPaths: r.downloadedPaths,
+        },
+      };
+    }
     // 队列位置已经拿到、tab 还在打开 —— 报「正在打开页面」而不是「没在跑」。
     if (!starting) return { running: false };
     return {
@@ -212,6 +250,7 @@ export async function runScript(
     const reported = await reportFailedRun(script, result).catch(() => false);
     const stamped = { ...result, reported };
     await recordRunResult(script.id, stamped);
+    lastFinished = { scriptName: script.name, result: stamped };
     return stamped;
   }
   // 拿到位置就立刻挂占位：从这一刻起 getRunState() 就报「在跑」，不再有那段
@@ -219,7 +258,9 @@ export async function runScript(
   // 它的 finally 会把占位摘掉（这里的 finally 只兜住还没进到 inner 的异常路径）。
   starting = { scriptId: script.id, scriptName: script.name, totalSteps: script.steps.length, startedAt: Date.now() };
   try {
-    return await runScriptWithoutQueue(script, userParams);
+    const result = await runScriptWithoutQueue(script, userParams);
+    lastFinished = { scriptName: script.name, result };
+    return result;
   } finally {
     starting = null;
     release();
@@ -342,7 +383,7 @@ async function runScriptInner(
     const jztIdx = script.apiChains?.findIndex(isJztReportChain) ?? -1;
     if (jztIdx >= 0 && tryApi) {
       result = await runJztReport(script, jztIdx, startedAt, userParams);
-      const tagged = { ...result, mode: 'api' as const };
+      const tagged = await stampDownloadedPaths({ ...result, mode: 'api' as const });
       await recordRunResult(script.id, tagged);
       if (result.status === 'success') reportSuccessfulRun(script.targetUrl).catch(() => {});
       return tagged;
@@ -352,7 +393,7 @@ async function runScriptInner(
       result = await runApiReplay(script, startedAt, userParams);
       console.log('[webxport] API replay done:', result.status, result.error ?? '', 'files:', result.downloadedFiles.length);
       if (result.status === 'success') {
-        result = { ...result, mode: 'api' };
+        result = await stampDownloadedPaths({ ...result, mode: 'api' });
         await recordRunResult(script.id, result);
         reportSuccessfulRun(script.targetUrl).catch(() => { /* never throw from telemetry */ });
         return result;
@@ -366,7 +407,7 @@ async function runScriptInner(
         console.log('[webxport] API replay 判 stale → 京东下载中心专用流');
         const jd = await runJdDownloadCenter(script, jdIdx, startedAt, userParams);
         if (jd.status === 'success') {
-          const ok = { ...jd, mode: 'api' as const };
+          const ok = await stampDownloadedPaths({ ...jd, mode: 'api' as const });
           await recordRunResult(script.id, ok);
           reportSuccessfulRun(script.targetUrl).catch(() => {});
           return ok;
@@ -398,6 +439,7 @@ async function runScriptInner(
         // 异常一律按「没发出去」算（catch(() => false)），宁可少说一句也别说假的。
         result = { ...result, reported: await reportFailedRun(script, result).catch(() => false) };
       }
+      result = await stampDownloadedPaths(result);
       await recordRunResult(script.id, result);
       if (result.status === 'success') {
         reportSuccessfulRun(script.targetUrl).catch(() => { /* never throw from telemetry */ });
@@ -443,6 +485,7 @@ async function runScriptInner(
       const reported = await reportFailedRun(script, result).catch(() => false);
       result = { ...result, reported };
     }
+    result = await stampDownloadedPaths(result);
     await recordRunResult(script.id, result);
     if (result.status === 'success') {
       reportSuccessfulRun(script.targetUrl).catch(() => { /* never throw from telemetry */ });
@@ -460,7 +503,7 @@ async function runScriptInner(
     // 之前这条路径（reload 超时 / tab 连不上等「重放还没开始就抛错」）只存本地、
     // 不上报——Carl 在服务器上完全看不到。补上报，堵住诊断盲区。
     const reported = await reportFailedRun(script, result).catch(() => false);
-    const stamped = { ...result, reported };
+    const stamped = await stampDownloadedPaths({ ...result, reported });
     await recordRunResult(script.id, stamped);
     return stamped;
   } finally {

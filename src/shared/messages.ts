@@ -85,8 +85,22 @@ export interface McpStateWire {
  *  running:false —— 横幅消失、排队数一起看不见，用户在这窗口点运行还不弹 confirm。 */
 export type RunPhase = 'starting' | 'replay' | 'draining';
 
+/** 上一次跑完的结果摘要——MCP get_run_status 在「没在跑」时也能拿到刚结束那次
+ *  的真实文件落点（waitForResult=false 轮询的 AI 不用再翻 get_runs）。
+ *  只存在于本次 Service Worker 生命周期内；SW 睡过一觉就没了（历史仍在 get_runs）。 */
+export interface LastRunWire {
+  scriptName: string;
+  status: 'success' | 'failed' | 'aborted';
+  endedAt: number;
+  error?: string;
+  /** 相对 Chrome 下载目录的路径（老口径，兜底用）。 */
+  downloadedFiles: string[];
+  /** chrome.downloads 查回的真实绝对路径。找文件优先认它。 */
+  downloadedPaths?: string[];
+}
+
 export type RunState =
-  | { running: false }
+  | { running: false; lastRun?: LastRunWire }
   | {
       running: true;
       scriptId: string;
@@ -159,6 +173,11 @@ export interface SettingsWire {
   /** 是否启用 API replay 加速（已适配的平台速度快 5-10 倍，但平台反爬升级会失效）。
    *  关掉 = 全部走传统 click replay，慢但稳。默认 true 保留 0.2 行为，文案引导新用户关掉。 */
   apiReplayEnabled: boolean;
+  /** 下载落点：Chrome 下载目录内的子文件夹路径（可多级，如 "数据/店1"）。
+   *  空串 = 默认 "webxport"，行为与历史版本完全一致。
+   *  🔴 chrome.downloads 只能在浏览器「下载内容位置」**里面**指定相对路径，做不到
+   *  任意绝对路径——要换根位置只能去 Chrome 设置改「下载内容 → 位置」。 */
+  downloadRoot: string;
 }
 
 /** Wire format of LicenseStatus (background/license.ts owns the impl). */
