@@ -10,7 +10,10 @@ import type { LogEntry } from './log-buffer';
 import type { Script, RunResult } from '../shared/types';
 
 const HOST = '127.0.0.1';
-const PORT_RANGE = [7654, 7655, 7656, 7657, 7658, 7659];
+/** 7654-7665 = 12 口（2026-08-10 从 6 扩到 12，与 mcp-server ws-bridge.ts 的
+ *  PORT_RANGE_START/END 必须一致——两侧同趟发版，测试锁了对齐）。多出的 6 口
+ *  每轮扫描代价 = 几个瞬时 connection refused，可忽略。 */
+const PORT_RANGE = [7654, 7655, 7656, 7657, 7658, 7659, 7660, 7661, 7662, 7663, 7664, 7665];
 const PROBE_TIMEOUT_MS = 1000;
 const SCAN_ALARM = 'webxport.mcp.scan';
 const SCAN_PERIOD_MIN = 1;

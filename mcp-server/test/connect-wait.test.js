@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 
 // 环境必须在 import dist 之前设好——CONNECT_WAIT_MS 在模块加载时读 env。
 process.env.WEBXPORT_CONNECT_WAIT_MS = '1500';
-process.env.WEBXPORT_MCP_PORT = '7661'; // 扫描区间 7654-7659 之外，真扩展不会掺和
+process.env.WEBXPORT_MCP_PORT = '7670'; // 扫描区间 7654-7665 之外，真扩展不会掺和
 
 const { bridge } = await import('../dist/ws-bridge.js');
 const { default: WebSocket } = await import('ws');
@@ -17,7 +17,7 @@ await bridge.init();
 
 /** 假扩展：hello 握手 + 对任何 rpc 回显 method。 */
 function fakeExtension(connectionId = 'test-conn') {
-  const ws = new WebSocket('ws://127.0.0.1:7661');
+  const ws = new WebSocket('ws://127.0.0.1:7670');
   ws.on('message', (raw) => {
     const m = JSON.parse(raw.toString());
     if (m.type === 'webxport-server-hello') {

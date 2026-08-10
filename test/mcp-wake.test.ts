@@ -34,6 +34,41 @@ describe('mcp-bridge：close 后主动重扫（洞①）', () => {
   });
 });
 
+describe('端口池两侧对齐（方案 D：6→12，2026-08-10）', () => {
+  it('扩展扫描 = 7654-7665 共 12 口', () => {
+    const m = bridge.match(/const PORT_RANGE = \[([\d,\s]+)\]/);
+    expect(m).toBeTruthy();
+    const ports = m![1].split(',').map((s) => Number(s.trim()));
+    expect(ports).toEqual([7654, 7655, 7656, 7657, 7658, 7659, 7660, 7661, 7662, 7663, 7664, 7665]);
+  });
+
+  it('server 绑定范围与扩展一致（两侧漂移 = 新口上的 server 扩展看不见）', () => {
+    const srv = readFileSync(join(__dirname, '..', 'mcp-server', 'src', 'ws-bridge.ts'), 'utf8');
+    expect(srv).toMatch(/PORT_RANGE_START = 7654/);
+    expect(srv).toMatch(/PORT_RANGE_END = 7665/);
+  });
+});
+
+describe('mcp-server idle 释放（方案 A）与扩展侧修复不打架', () => {
+  const srv = strip(readFileSync(join(__dirname, '..', 'mcp-server', 'src', 'ws-bridge.ts'), 'utf8'));
+
+  it('释放端口时把扩展连接一并掐掉（否则扩展连接池占着端口位，新 server 连不进来）', () => {
+    const rel = srv.slice(srv.indexOf('private releasePort'), srv.indexOf('private async ensureBound'));
+    expect(rel).toContain('ws.terminate()');
+    expect(rel).toContain('this.extensions.clear()');
+    expect(rel).toContain('this.wss.close()');
+  });
+
+  it('零误杀：idle 只看 tool call 时间戳，三个调用入口都 touch + ensureBound', () => {
+    const touches = srv.match(/this\.lastActivityAt = Date\.now\(\);\s*await this\.ensureBound\(\)/g) ?? [];
+    expect(touches.length).toBe(3);
+  });
+
+  it('idle timer unref（不拦 stdin 自杀 / 测试进程退出）', () => {
+    expect(srv).toMatch(/this\.idleTimer\.unref\?\.\(\)/);
+  });
+});
+
 describe('mcp-bridge：popup 打开时探活（洞②）', () => {
   const probe = bridge.slice(bridge.indexOf('function probeStaleConnections'));
 
