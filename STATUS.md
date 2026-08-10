@@ -30,6 +30,14 @@
 
 **红线遵守**:jzt 失败上报缺 else、blocked「已发回作者」两洞**没碰**(jzt 分支只加了 stamp 一行,上报结构原样);license/付费墙/试用逻辑没碰;没 bump、没打包、没 publish、没碰生产服务器。**🔴 发版时注意:本轮改了 mcp-server(tools.ts),按发版红线必须同步 `npm publish`(0.3.6 → 下一版),扩展 zip 与 server 一起发。**
 
+**🔍 reviewer 独立复验(2026-08-10,独立 worker,零改码)**:上面「没验的」那段已补验,结论 = **可发版**。
+- **真浏览器端到端 ✅**:dist 构建产物 load unpacked 进 Playwright chromium(隔离 profile + allow-list 代理,测试扩展全程连不上本机 4 个在跑的真 MCP server 7654-7659);popup 真点全过——设置输入「数据/店1」失焦保存→storage 落值→重开 popup 值还在;详情页「下载位置」提示跟随配置;**真跑 click 脚本(本地 fixture 页真下载)**:文件真落 `<下载目录>/数据/店1/e2estore/e2estore_2026-08-09.csv`,run 记录 `downloadedPaths` = 真实绝对路径且文件在盘(40 bytes);运行历史「文件位置」折叠真点开显示绝对路径,老记录(无新字段)退回相对路径展示;不配置时真跑 = `webxport/e2estore/…` 与旧版逐字一致;`../foo` 真跑被压成 `foo/` 未越出下载目录、`/tmp/x` 存 raw 值 sanitize 在下载时生效;popup console 全程零报错。
+- **MCP 层 ✅**:新 server 构建产物本地跑(env 端口 7660,扫描区间之外,不碰真 Chrome/真 server),假扩展 fixture 走真 ws+stdio MCP 协议 8/8:新扩展场景 run_script/get_runs/get_run_status(lastRun)/list_scripts(archiveFolder=dirname) 全用真实绝对路径;老扩展(0.3.53 无新字段)场景全部退回 `~/Downloads` 旧猜测、get_run_status 无 lastRun 不炸。
+- **数字复现**:vitest 26 文件/519 全过、mcp-server tsc 0 error + node --test 18/18(口径同上节)。
+- **无法验(如实)**:① 真实平台登录态脚本(测试浏览器无登录态;Carl 真 Chrome 装的是生产 0.3.53 没有新链路)② 「新扩展↔新 server」真 ws 全链路(扩展 MCP dispatch 有 license 闸,测试 profile 无真 license;两端各自实证 + 线格式字段名两侧核对一致)③ get_run_status lastRun 在真扩展 SW 里的运行时行为(只在 server 侧 fixture 验过,扩展侧靠代码读)。
+- **发现的问题(均不挡发版)**:① 低:设置输入存的是 raw 值,详情页「下载位置」显示也用 raw(App.tsx `settings?.downloadRoot?.trim() || 'webxport'`)——用户填 `../foo` 时详情页会显示 `Downloads/../foo/…` 而实际落 `foo/`,显示与实际不符(纯展示,无越界风险);② 极低:`downloadRootCache` 初始为默认值、`refreshDownloadRoot` 异步——SW 刚醒且 storage 读未完成的瞬间若有下载会用默认 `webxport` 而非配置值(窗口极小,实际下载都发生在 run 中后段,难触发)。
+- **测试环境备忘(下次复验用)**:Playwright 默认用 CDP 把下载劫走(allowAndName→artifacts 临时目录,`onDeterminingFilename` 整个被跳过,run 记 0 文件)——必须先发 `Browser.setDownloadBehavior: default` 才是真实下载流;popup license wall 用本地伪造 auth+license 缓存(7 天离线宽限)穿过,只存在于一次性测试 profile。测试脚本在 Buddy scratchpad e2e/(会话级,不留仓库)。
+
 ---
 
 ## 🤝 worker 交接(2026-08-06k,✅ **0.3.53 已发布生产**:失败真上报 + 空文件校验挂上 click 路径)
