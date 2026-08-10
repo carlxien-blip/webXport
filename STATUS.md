@@ -974,7 +974,7 @@ Carl 拍板「两个口子都修,修完发版」。**改的全是队列修复的
 
 **干了什么**:按 Buddy 决策(2026-07-19 Carl 拍,`Buddy/decisions/2026-07-19_webxport-pricing-canon-49-lifetime.md`)把定价修真为唯一准本 + 清理全部 ¥30/月 化石。commit `6c95a87`(8 文件,44+/40-),**零逻辑改动**。
 
-- **`docs/scope.md`「付费墙」节 = 定价唯一准本**(节首已标 2026-07-19 修真):¥49.9 一次买断终身(早鸟前 200)= 唯一 offer;无免费版(v0.3.2 起);登录开 7 天全功能试用 → 到期整个 popup 锁 → 买断解锁全部(MCP+云同步);7 天无理由退款;7 天宽限期照旧;对外口径「装上先用 7 天,¥49.9 终身」。scope.md P2 节打了历史设计稿标(实际实现 = Next.js+magic link+sqlite)。
+- **`docs/scope.md`「付费墙」节 = 定价唯一准本**(节首已标 2026-07-19 修真):¥49.9 一次买断终身(早鸟前 200)= 唯一 offer 🪦(2026-08-07 改版两档、08-10 早鸟停售上站:现行=¥29.9/月 或 ¥199 买断,存量早鸟 license 有效,见 scope.md 付费墙节);无免费版(v0.3.2 起);登录开 7 天全功能试用 → 到期整个 popup 锁 → 买断解锁全部(MCP+云同步);7 天无理由退款;7 天宽限期照旧;对外口径「装上先用 7 天,¥49.9 终身」。scope.md P2 节打了历史设计稿标(实际实现 = Next.js+magic link+sqlite)。
 - **对外素材改真**:guide.md 付费节 / marketing.md(Hero V1、定价&包装、TaskMagic 对照、Pillars、早鸟 100→200)/ store-submission.md 中英价格段。
 - **历史稿打标不改写**:p2-plan.md(文档头横幅+行内 ⚠️,退款「不退」双重过期行改真)/ decisions.md:56 / v0.2-api-replay.md 商业模式节。
 - **src 唯一化石**:`src/background/mcp-bridge.ts` license 报错文案 →「…到 ${URLS.purchase} ¥49.9 终身买断」(引入 URLS 常量,dispatch 逻辑零动)。App.tsx:211 注释本就是现行口径,未动;其余「14 天」命中均为报错统计/路由窗口语义,非定价,未动。
