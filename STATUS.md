@@ -2,7 +2,37 @@
 
 > 本文件 = Carl 确认过的当前状况 + 待办。规则:Buddy 每次干完活、经 Carl sign-off 后回写这里;读项目进度先读这里 + git log。
 
-## 🤝 worker 交接(2026-08-10b,**onboarding 两问题调查结论,未动码** · Carl 录教程实测盘出,拍了才动手)
+## 🤝 worker 交接(2026-08-10c,**0.3.55 班车四项已实现+验,🔴 待发验收(未 bump/未打包/未 publish)** + **端口占用机制研究报告(只研究,待 Carl 拍)**)
+
+### 班车四项(commit `89f7404`,发版时 = 扩展 0.3.55 + mcp-server 0.3.8,server 先发)
+
+① **引导第 2 步重做(AI 替用户装,Carl 拍的方向)**:主路径 = 大按钮「复制这段话,发给你的 AI」,提示词指向 `https://webxport.kaerai.club/ai-install`(site worker 并行在建;**发版前确认该页已上线**);复制落 storage(重开 popup 不丢)→「正在等 AI 装好并连上」等待态 → 超 60s 排查块(claude mcp list / 重启客户端 / 安装指南);手动安装收进折叠区 + 补「跑完要重启 AI 客户端」。推进条件没动(仍 = 真连上,`mcpState.connected`)。
+② **唤醒两刀半**:server 侧 `ws-bridge.ts` 三个调用入口零连接先等最多 10s 轮询(`WEBXPORT_CONNECT_WAIT_MS` 测试用),报错带「等了 N 秒」;扩展侧 `mcp-bridge.ts` ws close 后 2s 重扫(server 换代绑回同端口秒级重连)+ popup 打开时 ping 探活 3s 判半开(僵尸 50s→秒级,只对回过 pong 的 server 启用零误杀)。
+③ **两低危**:详情页「下载位置」显示 sanitize 后真实落点(`sanitizeDownloadRoot` 搬进 `src/shared/download-root.ts`,落盘/展示同一份);SW 冷启缓存窗口**不修**——毫秒级且归档下载只发生在 run 起来数秒后,实际不可达,彻底消除要走 onDeterminingFilename 异步 suggest,风险大于收益(代码注释已明说)。
+④ **定价清扫**:license.ts 定时拦截文案 / mcp-bridge license 报错 / popup 到期入口 + 锁屏墙全部改两档口径(¥29.9/月 或 ¥199 买断,canon = docs/scope.md 付费墙节;动笔前读了语料库 distilled-说人话);全仓 `49.9` 清零,测试锁住不许回来。
+
+**验证(口径:仓库根 `npx vitest run` / mcp-server `npm test`)**:vitest **27 文件 / 535 条全过**(基线 26/519,+16);mcp-server **22 条全过**(基线 18,+4 connect-wait 行为测试);反向验证 stash mcp-bridge → 7 红、stash ws-bridge → connect-wait 5 红,复原全绿;两侧 build 0 error。**popup 真浏览器 Playwright 18/18 过**(load unpacked dist + 死代理全断网防连上本机真 MCP server;伪造 auth/license/脚本缓存;真点:复制反馈、等待态持久、超时排查、手动折叠、sanitize 显示、运行历史文件位置、设置输入、两档到期墙、console 零真实报错)。**没验的**:AI 拿着提示词真装一遍的端到端(ai-install 页还没上线);真实 AI 客户端里 10s 等待窗口的体感。
+
+**发版注意**:server 先发(0.3.8)再发扩展 zip(0.3.55);发版前确认 ai-install 页已上线,否则第 2 步主路径是死链。
+
+### 端口占用机制研究(只研究未实现;Carl 拍了可并入 0.3.8 同趟)
+
+**现状机制(代码 + 本机实测)**:端口池 = **6 个**(7654-7659,两侧写死);每个 AI 会话的 MCP client 各 spawn 一个 mcp-server 子进程(stdio),启动时从 7654 起绑**第一个空口**,6 个全占 → init 抛错 = 该会话 MCP 直接不可用。**「废弃 session 占口」的实体已查实**:不是孤儿进程——server 早就有 stdin 断开自杀(`index.ts:52-56`,实测关 stdin 1s 内退出,端口立刻释放);占口的是**父进程还活着的旧会话**。本机现场:4 个 server 在听(7654/55/56/59),岁数 3/5/9/10 天,父进程全是没关的 `claude` CLI 进程。副作用:扩展 20s 心跳把这些废弃连接一直续着。
+
+**选项对比**
+| 选项 | 机制一句话 | 误杀活会话风险 | 工作量 |
+|---|---|---|---|
+| A. **idle 释放端口 + 懒重绑**(推荐) | N 分钟(建议 30)无 tool call → `wss.close()` 释放端口、stdio 保持不杀会话;下次 tool call 先重绑第一个空口再等扩展连上(②的 10s 等待正好垫底) | **零**(只放端口不杀进程;代价 = 冷启首调慢,popup 开着 ≤5s、关着最长 60s alarm,可能要重试一次) | ws-bridge +30~40 行 + index.ts 每个 tool call 摸一下时间戳 + 测试,约 1 天 |
+| B. stdin 断开自杀 | 客户端死了 server 跟着死 | 零 | **已存在,无需做**(本次实测确认) |
+| C. 扩展端驱逐僵尸连接 | popup 探活断半开 | 零 | **0.3.55 已做**——但只清扩展侧连接表,**不释放 server 端口**,对本题无效 |
+| D. 扩端口池 6→12 | 并发上限翻倍 | 零,但有版本错位窗口(老扩展只扫 6 口,新 server 绑 7660+ 老扩展看不见)→ 必须双侧同趟发 | 两侧各 ~2 行,1 小时;治标 |
+| E. 新 server 驱逐老 server(探测强占) | server 互杀 | **高**(判「谁废弃」不可靠) | 不推荐 |
+
+**推荐**:**A 为主**,可搭 D 双保险(这趟本来就双侧齐发,无错位窗口)。A 与②的修复同在 ws-bridge 但改动点正交(lastActivity/ensureBound vs callX 等待),不打架,而且懒重绑的体验正是靠②的 10s 等待 + close 重扫兜住的。**待 Carl 拍**:做不做 A / 要不要搭 D / idle 阈值(30 分钟?)。
+
+---
+
+## 🤝 worker 交接(2026-08-10b,**onboarding 两问题调查结论** · ✅ 修复已随 89f7404 实现,方案全数落地)
 
 **范围**:纯调查。零 commit 到 src/(复现实验代码在 Buddy scratchpad `repro-wake/`,会话级)。基于 0.3.54 + mcp 0.3.7 查。
 
