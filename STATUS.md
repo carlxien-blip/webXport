@@ -2,7 +2,27 @@
 
 > 本文件 = Carl 确认过的当前状况 + 待办。规则:Buddy 每次干完活、经 Carl sign-off 后回写这里;读项目进度先读这里 + git log。
 
-## 🤝 worker 交接(2026-08-09,**下载子目录可配置 + run 结果带真实绝对路径** · 已实现+测+build 绿+已 commit `f88892a`,🔴 未 bump / 未打包 / 未 publish = 待发验收,发版 Carl 拍)
+## 🤝 worker 交接(2026-08-10,✅ **0.3.54 + mcp-server 0.3.7 已发布生产**:下载子目录可配置 + run 结果带真实绝对路径)
+
+**Carl 拍板发版,已走完整班车。扩展 0.3.54 上生产,mcp-server 0.3.7 已 npm publish(0.3.5 那个「忘 publish」的坑这次没踩——server 先发、扩展后发)。发版 commit `b62b1a1`(chore(release): 0.3.54 + mcp 0.3.7),已 push GitHub(`874eb43..b62b1a1`)。license DB / `/api/rules` / 平台名单全没碰。**
+
+**构建口径(0.3.45 的坑没踩)**:zip 从**纯净 worktree** 在 commit `b62b1a1` 上构建(`git worktree add` + `npm ci`),不是工作树——工作区在途改动进不了包。worktree 里发版前再跑一遍:vitest **26 文件 / 519 条全过** + `npm run build` 0 error + mcp-server `npm test`(tsc + node --test)18/18。
+
+**发版验证全绿(2026-08-10)**
+- `https://webxport.cn/webxport-0.3.54.zip` **200**,size 157301;sha256 `6aa4286b953452ef6bb3407e9059b03be434621ef36e6544a003439fd69284f7` 本地构建 = 服务器落盘 = 外网拉回,且 `cmp` 逐字节一致;zip 内 manifest = 0.3.54、21 files(与 0.3.53 同结构)。
+- npm:`npm publish --access public` 成功(`+ @webxport/mcp@0.3.7`,identity carlxien),`npm view @webxport/mcp version --prefer-online` = **0.3.7**。
+- `extension-version.json`:latest=**0.3.54**、downloadUrl=…0.3.54.zip、changelog **32→33** 条(新条目 2 notes,先读了语料库 `distilled-说人话.md` 再动笔),顶层键/条目键没多没少,**历史 32 条逐字未变**(json 级断言 `new[1:]==old` 过)。改法照 0.3.52/53 惯例:本地拿生产文件(sha 与服务器改前一致 `83a91d8e…`)演练同一个 python 脚本,diff 确认只有三处变化,再 pipe 上服务器就地执行(属主 `501 staff` 保持),外网拉回与本地演练产物 **`cmp` 一致**。备份 = **`extension-version.json.bak-0353`**(sha 与改前原文件一致)。
+- 旧 `webxport-0.3.53.zip` / `0.3.52.zip` 仍 200;`webxport.cn/` 200。
+- **服务器只碰了发版流程内的**:public/ 新增 zip + patch version json + `pm2 restart webxport-site` 一次(Next prod 不重启不 serve 新静态文件,重启计数 206→**207**,恢复后 `:8080` 200/147642 与改前逐字节同 size);**karlai `:3000` 根本没碰**(pid `633823` 全程不变、重启计数 0、200/30133 前后一致)。
+
+**遗留(下个班车,reviewer 定的两个低危,这次按范围红线没修)**
+1. 低:设置里存的是 raw 值,详情页「下载位置」显示也用 raw——用户填 `../foo` 时详情页显示 `Downloads/../foo/…` 而实际落 `foo/`(纯展示不符,无越界风险;修法 = 显示处过一遍 `sanitizeDownloadRoot`)。
+2. 极低:`downloadRootCache` 初始为默认值、`refreshDownloadRoot` 异步——SW 刚醒且 storage 读未完成的瞬间下载会用默认 `webxport`(窗口极小,实际下载都在 run 中后段)。
+3. 沿革遗留照旧:jzt 失败上报缺 else / blocked 记录文案(见 08-06k 节,Carl 知情故意不修);用户更新仍手动;1688 真实环境验证(08-06h)未销案。
+
+---
+
+## 🤝 worker 交接(2026-08-09,**下载子目录可配置 + run 结果带真实绝对路径** · 开发记录,✅ 已随 0.3.54 发版)
 
 **一句话**:两件事一体——① 用户能在设置里改下载落点(Chrome 下载文件夹内的子目录,不配置 = 行为与现在完全一致);② AI 通过 MCP 拿到下载文件的**真实绝对路径**(以前 mcp-server 是拿 `~/Downloads` + 相对路径**猜**的,用户改过 Chrome「下载内容位置」或新的子目录设置就全猜错)。
 
