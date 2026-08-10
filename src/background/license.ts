@@ -10,6 +10,7 @@
 
 import { getAuth, clearAuth } from './auth';
 import { API_BASE } from '../shared/api-base';
+import { PRICING_SENTENCE } from '../shared/pricing';
 
 const CACHE_KEY = 'webxport.license.cache';
 const REVERIFY_MS = 6 * 60 * 60 * 1000;
@@ -101,7 +102,7 @@ export async function checkScheduledRun(): Promise<{ ok: true } | { ok: false; m
   }
   return {
     ok: false,
-    message: '7 天试用已经结束，定时任务这次没跑。打开 webXport 插件开通（¥29.9 一个月，或 ¥199 一次买断），明天它会自己接着跑，不用你重新设置。',
+    message: `7 天试用已经结束，定时任务这次没跑。打开 webXport 插件开通（${PRICING_SENTENCE}），明天它会自己接着跑，不用你重新设置。`,
   };
 }
 

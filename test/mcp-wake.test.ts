@@ -91,23 +91,8 @@ describe('mcp-bridge：popup 打开时探活（洞②）', () => {
   });
 });
 
-describe('定价文案清扫（¥49.9 早鸟是历史档，不再对新用户出现）', () => {
-  it.each([
-    ['src/popup/App.tsx'],
-    ['src/background/license.ts'],
-    ['src/background/mcp-bridge.ts'],
-    ['src/shared/api-base.ts'],
-  ])('%s 不再含 49.9', (rel) => {
-    const src = readFileSync(join(__dirname, '..', ...rel.split('/')), 'utf8');
-    expect(src).not.toContain('49.9');
-  });
-
-  it('现行两档口径在锁屏墙上（¥29.9/月 + ¥199 买断）', () => {
-    const app = readFileSync(join(SRC, 'popup', 'App.tsx'), 'utf8');
-    expect(app).toContain('¥29.9/月');
-    expect(app).toContain('¥199');
-  });
-});
+// 定价文案的锁全部搬去 test/pricing-single-source.test.ts（2026-08-10 起价格
+// 只住 src/shared/pricing.ts，那边连 canon 一起锁，别在这里再写第二套断言）。
 
 describe('引导第 2 步：AI 替用户装（2026-08-10 Carl 拍的新主路径）', () => {
   const app = readFileSync(join(SRC, 'popup', 'App.tsx'), 'utf8');

@@ -101,7 +101,7 @@
 **V1 — 具体平台名(SEO + 共鸣,推荐)**
 > # 录一次淘宝/抖店/小红书后台,AI 永远会拉数据
 > 这些平台没 API、没 MCP,只有 webXport 能让 Claude / Cursor 直接调用。
-> 用你日常 Chrome 跑,**不触发反爬**。装上先用 7 天,¥29.9/月 或 ¥199 买断。
+> 用你日常 Chrome 跑,**不触发反爬**。装上先用 7 天,{月付价} 或 {买断价}(价格现从 scope.md 取)。
 
 **V2 — 痛点情绪**
 > # 早上喝咖啡的时候,AI 已经把昨天 10 个店铺的账单拉好发到飞书了
@@ -151,13 +151,15 @@ TaskMagic 用户最常被引用的一句:
 
 ## 7. 定价 & 包装
 
-### 当前(2026-08-07 改版,准本 = scope.md「付费墙」节;🔴 站上文案 2026-08-10 已切两档上线,自助扫码收款暂停/购买走加微信人工,扩展端文案待发版——详见 scope.md 落地进度)
-- 新用户两档二选一:**¥29.9/月 订阅** 或 **¥199 一次性买断**;早鸟 ¥49.9 终身停售
-- **老用户**(新价上线前已注册的)保留 ¥49.9 一次买断终身,按注册时间划线
+### 当前(**具体金额本文不抄**,写文案时现读 canon)
+🔴 定价 canon = [scope.md「付费墙」节](scope.md):现行两档(月订阅 / 一次买断)+ 分销折扣价(站侧人工口径)+ 早鸟停售边界,全在那儿;代码里的值 = 扩展 `src/shared/pricing.ts` / 站侧 `lib/pricing.ts`。**这份 marketing doc 只写打法,不留价格数字**——留了就会跟改价漂开(2026-08 早鸟停售时全仓漏改一片,教训)。
+- 结构:新用户两档二选一,没有第三档;老用户按注册时间保留改版前的早鸟买断价
 - 无免费版;登录自动开 **7 天全功能试用** → 到期锁定 → 任一档解锁全部(MCP + 多设备云同步)
-- 订阅无自动扣款、每月手动扫码续费;退款政策待定;对外口径:「装上先用 7 天,¥29.9/月 或 ¥199 买断」
+- 订阅无自动扣款、每月手动扫码续费;退款政策待定
+- 对外口径模板:「装上先用 7 天,{月付价} 或 {买断价}」——两个占位符现从 canon 取
 
 ### TaskMagic 锚定对照
+> ⚠️ 下表 webXport 侧的金额是 **2026-08-10 从 canon 抄下来的快照**,只为把对照算清楚。**改价必须回来同步这张表**,或者干脆现读 scope.md 重算。
 | | TaskMagic | webXport |
 |---|---|---|
 | 入门 | $29/月,1000 credits | **¥29.9/月**,调用无限 |
@@ -165,11 +167,11 @@ TaskMagic 用户最常被引用的一句:
 | 单次构建成本 | 100-150 credits ≈ $4-6 | 0(只算用户时间) |
 | 单次跑成本 | 10-20 credits ≈ $0.4-0.8 | 0 |
 
-**等价文案**:「TaskMagic 跑 100 次自动化的钱($40-80),比 webXport 一次买断(¥199)还贵。」
+**等价文案**:「TaskMagic 跑 100 次自动化的钱($40-80),比 webXport 一次买断还便宜不了」——落笔时把买断价从 canon 填进去。
 
-### 早期 LTD 仿造(可选,等 100 个种子用户后再加)
+### 早期 LTD 仿造(**历史提案,非现行**——没采纳,现行档位以 canon 为准)
 TaskMagic 在 AppSumo 上靠 $49 lifetime 喂大第一批种子用户,后续转 credits 制时被骂但用户基本盘已成。
-**中国版可对应**:¥99 早鸟年付 + 终身锁价,限前 100 人。微信付款 + 手发激活码,符合 [CLAUDE.md MVP 阶段](../CLAUDE.md) 节奏。
+**当时的中国版设想**:¥99 早鸟年付 + 终身锁价,限前 100 人。微信付款 + 手发激活码,符合 [CLAUDE.md MVP 阶段](../CLAUDE.md) 节奏。
 
 ---
 
@@ -198,15 +200,15 @@ TaskMagic 在 AppSumo 上靠 $49 lifetime 喂大第一批种子用户,后续转 
 
 1. **产品名 = 论点**(Task + Magic = "把任务变魔法")。webXport 名字偏功能向,可以考虑营销层用 sub-brand:**「webXport · 一录永逸」**
 2. **Hero 三步阶梯**:Describe → Review → Run Forever。webXport 版:**录一次 → AI 知道了 → 永远调用**
-3. **Pillars 3 个**:Predictable Pricing / Plain English / No App Left Behind。webXport 版:**¥199 一次就够 / 不写代码 / 你的 Chrome 已登的它全都能录**
+3. **Pillars 3 个**:Predictable Pricing / Plain English / No App Left Behind。webXport 版:**买断一次就够 / 不写代码 / 你的 Chrome 已登的它全都能录**(买断价现从 canon 取)
 4. **Social proof bar 写名字**:他们写 "Microsoft / Amazon / Salesforce" —— 哪怕只是个别员工用过。webXport 早期可以写「来自 LINUX DO / V2EX / 即刻的 AI 玩家正在使用」
 5. **创始人亲自答客户**(Jeremy: "personally answering over 1,500 customer questions"——独立开发者在国内的等价物是**微信加好友、群里答**)
-6. **稀缺锚定话术**:"Did you miss appsumo? Lock in tier 4 pricing for a limited time"——可对应「早鸟 ¥49.9 终身已停售,现在是 ¥29.9/月 或 ¥199 买断」(2026-08-07 改版后的口径)
+6. **稀缺锚定话术**:"Did you miss appsumo? Lock in tier 4 pricing for a limited time"——可对应「早鸟终身版已停售,现在是月付或买断两档」(2026-08-07 改版后的口径;具体金额现从 canon 取)
 
 ## TaskMagic 营销动作里**不能抄的**
 
 1. ❌ 「Everything Zapier Does. Plus Everything It Can't.」——你不是 Zapier 替代,你是 AI 工具入口。抄了会跑偏定位
-2. ❌ AppSumo LTD 模式——AppSumo 不收中国独立开发者,且 LTD 后续转月费很痛。**用微信激活码 + ¥99 早鸟终身锁价**等效
+2. ❌ AppSumo LTD 模式——AppSumo 不收中国独立开发者,且 LTD 后续转月费很痛。**用微信激活码 + 早鸟终身锁价**等效(上面那条历史提案,非现行)
 3. ❌ 「Inc. 5000 #263」这种社会证明——你 V1 阶段没有,不要硬装。**Show traction you actually have**(GitHub star / V2EX 帖讨论数 / 早鸟用户头像墙)
 
 ---

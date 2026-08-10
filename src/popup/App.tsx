@@ -9,6 +9,7 @@ import { isFrozenUrlErrorText } from '../shared/frozen-url';
 import { decideRunClick } from '../shared/run-gate';
 import { willRunApi, loadApiRoutingFromStorage } from '../shared/api-verified-hosts';
 import { sanitizeDownloadRoot } from '../shared/download-root';
+import { PRICING_SUMMARY, MONTHLY_LABEL, LIFETIME_PRICE } from '../shared/pricing';
 import { resolveExpression } from '../background/api-params';
 import type { McpStateWire } from '../shared/messages';
 import type { RunState, LicenseStatusWire, SettingsWire, AuthWire, UpdateStateWire, SyncStateWire, ProfileWire } from '../shared/messages';
@@ -212,7 +213,8 @@ export function App() {
 
   // ─── v0.3.2 license wall ───
   // 不登录 / 试用过期 / 验证失败 → 锁掉整个 popup，只剩对应行动按钮。
-  // 「免费版」概念在 v0.3.2 取消了——所有用户必须登录 + 7 天试用，之后 ¥29.9/月 或 ¥199 买断（2026-08 两档价）。
+  // 「免费版」概念在 v0.3.2 取消了——所有用户必须登录 + 7 天试用，之后按两档开通
+  // （价格文案唯一家 = shared/pricing.ts，人读的 canon = docs/scope.md 付费墙节）。
   if (license === null) {
     if (stalled) {
       return (
@@ -524,7 +526,7 @@ function AccountBar({
                     rel="noreferrer"
                     className="px-2 py-1 rounded bg-red-600 text-white text-center hover:bg-red-700"
                   >
-                    ¥29.9/月 或 ¥199 买断
+                    {PRICING_SUMMARY}
                   </a>
                 </div>
               )}
@@ -2643,7 +2645,7 @@ function TrialExpiredWall({
         <h2 className="text-base font-semibold text-neutral-900">7 天试用已结束</h2>
         <p className="text-xs text-neutral-500 mt-1.5 leading-relaxed">
           继续使用两种开通方式
-          <br /><strong className="text-neutral-700">¥29.9/月</strong>，或 <strong className="text-neutral-700">¥199 一次买断</strong>（永久解锁所有功能）
+          <br /><strong className="text-neutral-700">{MONTHLY_LABEL}</strong>，或 <strong className="text-neutral-700">¥{LIFETIME_PRICE} 一次买断</strong>（永久解锁所有功能）
         </p>
         {hasSchedules && (
           <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-2 mt-2.5 leading-relaxed">
@@ -2655,7 +2657,7 @@ function TrialExpiredWall({
         onClick={onPurchase}
         className="w-full px-4 py-3 rounded-full bg-amber-500 text-white text-sm font-semibold hover:bg-amber-600 shadow-lg shadow-amber-500/30"
       >
-        去开通：¥29.9/月 或 ¥199 买断
+        去开通：{PRICING_SUMMARY}
       </button>
       <div className="text-xs text-neutral-400">已登录：{email}</div>
       <button
