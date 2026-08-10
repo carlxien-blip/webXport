@@ -2,7 +2,28 @@
 
 > 本文件 = Carl 确认过的当前状况 + 待办。规则:Buddy 每次干完活、经 Carl sign-off 后回写这里;读项目进度先读这里 + git log。
 
-## 🤝 worker 交接(2026-08-10c/d,**0.3.55 班车 = 四项(已独立复验全过)+ 端口方案 A+D(已实现,待复验)**,🔴 整趟停待发态:未 bump/未打包/未 publish,复验过 A+D 后 Carl 拍发版)
+## 🤝 worker 交接(2026-08-10e,✅ **0.3.55 + mcp-server 0.3.8 已发布生产**:AI 替装引导 + 唤醒修复 + 端口 idle 释放/池扩 12 + 两档定价清扫)
+
+**Carl 拍板发版,reviewer 三轮复验全过后走完整班车。发版 commit `b000043`,已 push GitHub(`d7bc830..b000043`)。顺序 = server 先(D 端口 6→12 靠双侧同趟消错位):`npm publish` **`+ @webxport/mcp@0.3.8`**,`npm view --prefer-online` = 0.3.8;再发扩展 zip。license DB / `/api/rules` / 平台名单全没碰。**
+
+**构建口径**:纯净 worktree 在 `b000043` 上 `npm ci` + vitest **27 文件/540 全过** + build 0 error + mcp-server `npm test` **25/25** + `npm whoami`=carlxien,zip 从这里打(21 files,manifest 实测 0.3.55)。
+
+**发版验证全绿(2026-08-10)**
+- zip:sha256 `5b2d497070671efa3a96772f9d5b6fba3b147b847594394e5135bd2c4f3accae` **本地构建 = 服务器落盘 = 外网拉回三方一致**,且 `cmp` 逐字节比过。
+- `extension-version.json`:latest=**0.3.55**、downloadUrl 指新 zip、changelog **33→34** 条(新条目 **4 notes**:AI 替装引导/连接三处更稳/端口 idle 释放+池 12+提示更新 mcp 0.3.8/两档定价+落点显示;动笔前读了说人话 canon);**历史 33 条逐字未变**(json 级断言);改前 sha 与本地演练输入一致(`de66727d…`),备份 **`.bak-0354`**(sha 同原文件),就地 python patch 属主 `501 staff` 保持,外网拉回与本地演练产物 `cmp` 一致。
+- 旧 0.3.54/0.3.53 zip 仍 200;`webxport.cn/` 200;`npm view @webxport/mcp version --prefer-online` = **0.3.8**。
+- 服务器只碰发版必需:public/ 加 zip + patch json + `pm2 restart webxport-site` 一次(重启计数 212→**213**,`:8080` 恢复 200/147712 与基线同);**karlai 没碰**(pid `640733` 不变、重启 0、`:3000` 200/30133 前后一致)。
+
+**遗留(下一班)**
+1. 教学视频待 Carl 用 0.3.55 新引导 UI 重录(旧视频里的第 2 步已换脸)。
+2. 销售按新引导原路重走一遍 = AI 替装主路径的真实首验(复制提示词 → AI 读 ai-install 装 → 连上自动进第 3 步)。
+3. 1688 用户(572299496@qq.com)更新 0.3.55 后跑一次:dateType 联动 + click 失败上报的真实环境验证仍未销案(08-06h 起挂账)。
+4. A 的 30 分钟真实阈值长时运行没验(测试用 1s 缩短);idle 释放后首调可能等满 10s 报错一次、重试即成(reviewer 判可接受,已文档化;要再顺滑 = 扩展 close 后衰减重扫,另立)。
+5. 沿革照旧:jzt 失败上报缺 else / blocked 记录文案(故意不修);用户更新仍手动。
+
+---
+
+## 🤝 worker 交接(2026-08-10c/d,**0.3.55 班车开发记录:四项 + 端口 A+D** · ✅ 已随 0.3.55/0.3.8 发版,复验记录见节内)
 
 ### 班车四项(commit `89f7404`,发版时 = 扩展 0.3.55 + mcp-server 0.3.8,server 先发)
 
