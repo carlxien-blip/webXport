@@ -2,6 +2,26 @@
 
 > 本文件 = Carl 确认过的当前状况 + 待办。规则:Buddy 每次干完活、经 Carl sign-off 后回写这里;读项目进度先读这里 + git log。
 
+## 🤝 worker 交接(2026-08-10f,**定价真相唯一性重构** · commit `2e93511`,🔴 待发态:不 bump/不打包/不 publish,下趟班车带)
+
+**一句话**:Carl 立「定价只住一个家,别处引用不复制」。扩展侧价格文案的唯一家 = **`src/shared/pricing.ts`**;人读的 canon 仍是 `docs/scope.md` 付费墙节;站侧的值在 webxport-site `lib/pricing.ts`。**两仓不能互相 import,所以改价必须三处同步**(这句已写进 scope.md 节首当路由)。
+
+**引用关系**:`pricing.ts` 出两个数字(`MONTHLY_PRICE`/`LIFETIME_PRICE`)+ 由它们拼的四个串(`MONTHLY_LABEL`/`LIFETIME_LABEL`/`PRICING_SUMMARY`/`PRICING_SENTENCE`)→ popup 到期入口 + 锁屏墙、`license.ts` 定时拦截文案、`mcp-bridge.ts` license 报错**全部 import**,改一个数字全界面跟着变。**分销折扣价不进扩展**(站侧人工收款口径,金额只在 canon;测试断言它不许出现在 pricing.ts 里);早鸟价在扩展源码归零,只作为历史说明留在注释。
+
+**归零证据(grep)**:`src/` + `mcp-server/src/` 里价格数字**只剩 `pricing.ts` 两行常量**(另两处是注释里标明「已停售历史档」的早鸟说明);`dist/` 构建产物「早鸟」「49.9」**零命中**;三个调用点均 `import ... from '../shared/pricing'`。README / `docs/marketing.md` 改成指向 canon 的指针不抄数字;白名单(marketing 的 ¥99 早鸟年付历史提案、TaskMagic 对照表快照、v0.2 历史设计稿)逐处标了「历史,非现行」/「2026-08-10 从 canon 抄的快照,改价须回来同步」。
+
+**测试**:新增 `test/pricing-single-source.test.ts` **19 条**(canon↔常量漂移锁 5 / 拼串+说人话 2 / 唯一家守门 9 / README+marketing 指针 3);`mcp-wake.test.ts` 里 5 条旧定价断言删掉搬过去(不留两套)。**全仓 28 文件 / 554 条全过**(基线 27/540,净 +14);`npm run build` 0 error;mcp-server 25/25 未受影响。**反向验证**:把 canon 月付价临时改 39.9 → **精确红 1 条**(月付价漂移),复原 19/19 绿。**零行为变更**:popup Playwright **18/18** 回归过,到期墙真渲染两档价(常量运行时拼串正确)。
+
+**scope.md 里那段路由文字(全文)**:
+> 🔴 **这里是给人读的定价 canon;代码里的值另有两个家**(2026-08-10 Carl 立「真相唯一性」:定价只住一个家,别处引用不复制):
+> - **扩展侧** → `src/shared/pricing.ts`(popup / license.ts / mcp-bridge 的所有价格文案一律 import 它)
+> - **站侧** → webxport-site `lib/pricing.ts`
+> - **两个仓库互相 import 不了,所以改价必须三处同步**:本节 + 扩展侧 + 站侧。同仓漂移有测试锁着(`test/pricing-single-source.test.ts` 对着本节断言,对不上就红)。
+
+**留给站侧 worker**:站侧 `lib/pricing.ts` 是否已是唯一家、有没有把分销价 ¥169 + 服务端下单金额(仍硬编码早鸟价、收款红区)一起收进去——不在本轮范围,scope.md 落地进度节已记。
+
+---
+
 ## 🤝 worker 交接(2026-08-10e,✅ **0.3.55 + mcp-server 0.3.8 已发布生产**:AI 替装引导 + 唤醒修复 + 端口 idle 释放/池扩 12 + 两档定价清扫)
 
 **Carl 拍板发版,reviewer 三轮复验全过后走完整班车。发版 commit `b000043`,已 push GitHub(`d7bc830..b000043`)。顺序 = server 先(D 端口 6→12 靠双侧同趟消错位):`npm publish` **`+ @webxport/mcp@0.3.8`**,`npm view --prefer-online` = 0.3.8;再发扩展 zip。license DB / `/api/rules` / 平台名单全没碰。**
