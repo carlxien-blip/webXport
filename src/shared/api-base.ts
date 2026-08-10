@@ -18,7 +18,7 @@ export const URLS = {
   login: `${API_BASE}/extension-login`,
   dashboard: `${API_BASE}/dashboard`,
   setup: `${API_BASE}/setup`,
-  /** ¥49.9 早鸟买断页（加微信 QR + 流程）。0.3.5 起取代旧的 /upgrade */
+  /** 开通页（¥29.9/月 或 ¥199 买断，加微信 QR + 流程）。0.3.5 起取代旧的 /upgrade */
   purchase: `${API_BASE}/purchase`,
   aiGuide: `${API_BASE}/ai-guide`,
   versionJson: `${API_BASE}/extension-version.json`,

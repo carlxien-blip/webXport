@@ -131,7 +131,7 @@ describe('防误伤（最重要）：服务器不可达时定时任务照跑', (
 // ── 正常放行 ────────────────────────────────────────────────────────────
 
 describe('有效 license → 照跑', () => {
-  it('¥49.9 买断（服务器给 expiresAt=null 的永久版）', async () => {
+  it('买断（服务器给 expiresAt=null 的永久版）', async () => {
     login();
     serverReturns(200, { active: { tier: 'earlybird', expiresAt: null } });
     expect(await checkScheduledRun()).toEqual({ ok: true });

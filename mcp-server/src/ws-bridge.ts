@@ -7,6 +7,13 @@ const PORT_RANGE_START = 7654;
 const PORT_RANGE_END = 7659;
 const HOST = '127.0.0.1';
 
+/** 零连接时先等这么久再报错（每 500ms 看一眼连接表）。新会话的 server 刚起来时，
+ *  扩展要靠自己的扫描才连上来（popup 开着 ≤5s、关着最长 1 分钟 alarm）——立刻抛错
+ *  就是用户看到的「明明唤醒了还说没连接」（2026-08-10 调查复现）。
+ *  WEBXPORT_CONNECT_WAIT_MS 供测试缩短，用户环境不用设。 */
+const CONNECT_WAIT_MS = Number(process.env.WEBXPORT_CONNECT_WAIT_MS ?? 10_000);
+const CONNECT_WAIT_TEXT = `等了 ${Math.round(CONNECT_WAIT_MS / 1000)} 秒`;
+
 /** 从 package.json 读版本——避免在代码里 hardcode 然后忘了 bump。 */
 const SERVER_VERSION: string = (() => {
   try {
@@ -208,30 +215,47 @@ class WSBridge {
     }));
   }
 
-  /** 向指定连接发 RPC。 */
+  /** 条件不满足就每 500ms 重看一眼，最多等 CONNECT_WAIT_MS。等到 = true。 */
+  private async waitFor(ready: () => boolean): Promise<boolean> {
+    if (ready()) return true;
+    const deadline = Date.now() + CONNECT_WAIT_MS;
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 500));
+      if (ready()) return true;
+    }
+    return ready();
+  }
+
+  private openConn(connectionId: string): ExtensionConn | undefined {
+    const c = this.extensions.get(connectionId);
+    return c && c.ws.readyState === WebSocket.OPEN ? c : undefined;
+  }
+
+  /** 向指定连接发 RPC。连接还没来先等一小会儿（见 CONNECT_WAIT_MS）。 */
   async callOne(connectionId: string, method: string, params: unknown, timeoutMs = 60_000): Promise<unknown> {
-    const conn = this.extensions.get(connectionId);
-    if (!conn || conn.ws.readyState !== WebSocket.OPEN) {
+    if (!(await this.waitFor(() => this.openConn(connectionId) !== undefined))) {
       throw new Error(
-        `对应的 Chrome 没连上 MCP server。打开那个 Chrome 的 webXport popup 一次（W 图标）唤醒它。`
+        `${CONNECT_WAIT_TEXT}，对应的 Chrome 还没连上 MCP server。打开那个 Chrome 的 webXport 弹窗一次（浏览器右上角 W 图标），然后重试。`
       );
     }
-    return this.send(conn, method, params, timeoutMs);
+    return this.send(this.openConn(connectionId)!, method, params, timeoutMs);
   }
 
   /** 向所有连接并发发 RPC，返回 Map<connectionId, result | error>。
-   *  list_scripts 这种「聚合所有 Chrome 的脚本」用。某条连接失败不阻塞其他。 */
+   *  list_scripts 这种「聚合所有 Chrome 的脚本」用。某条连接失败不阻塞其他。
+   *  零连接先等一小会儿（见 CONNECT_WAIT_MS）——新会话首调 / 唤醒后立刻重试都靠它接住。 */
   async callAll(
     method: string,
     params: unknown,
     timeoutMs = 30_000
   ): Promise<Map<string, CallOutcome>> {
+    await this.waitFor(() => this.isConnected());
     const conns = Array.from(this.extensions.values()).filter(
       (c) => c.ws.readyState === WebSocket.OPEN
     );
     if (conns.length === 0) {
       throw new Error(
-        '没有任何 Chrome 的 webXport 扩展连上 MCP server。打开 webXport popup 一次唤醒。'
+        `${CONNECT_WAIT_TEXT}，没有任何 Chrome 的 webXport 扩展连上 MCP server。打开 Chrome 里 webXport 插件的弹窗一次（W 图标），然后重试。`
       );
     }
     const results: [string, CallOutcome][] = await Promise.all(
@@ -249,10 +273,11 @@ class WSBridge {
 
   /** Legacy 调用方式：随便挑一个连接调。新代码尽量用 callOne / callAll。 */
   async call(method: string, params: unknown, timeoutMs = 60_000): Promise<unknown> {
+    await this.waitFor(() => this.isConnected());
     const conn = Array.from(this.extensions.values()).find((c) => c.ws.readyState === WebSocket.OPEN);
     if (!conn) {
       throw new Error(
-        '扩展未连接到 MCP server。请打开 Chrome 中 webXport 插件的 popup 一次以唤醒它（W 图标），然后重试。'
+        `${CONNECT_WAIT_TEXT}，扩展还没连上 MCP server。打开 Chrome 里 webXport 插件的弹窗一次（W 图标），然后重试。`
       );
     }
     return this.send(conn, method, params, timeoutMs);
@@ -272,6 +297,13 @@ class WSBridge {
 
   isConnected(): boolean {
     return Array.from(this.extensions.values()).some((c) => c.ws.readyState === WebSocket.OPEN);
+  }
+
+  /** 测试收尾用：关掉监听、掐掉连接，让 node --test 进程能退出。生产不调。 */
+  closeForTest(): void {
+    for (const c of this.extensions.values()) c.ws.terminate();
+    this.extensions.clear();
+    this.wss?.close();
   }
 
   getPort(): number {

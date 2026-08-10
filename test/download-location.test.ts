@@ -13,16 +13,14 @@
 // runner.ts / tools.ts 是跑不进 node 的模块，照 frozen-url.test.ts /
 // click-path-guards.test.ts 的先例扫源码锁结构。
 
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
-// downloads.ts → runner.ts → platform-report.ts 在模块加载时就读
-// chrome.runtime.getManifest()，所以 chrome 必须先于 import 存在。
-// sanitizeDownloadRoot 本身是纯函数，一个 chrome API 都不碰。
-vi.stubGlobal('chrome', { runtime: { getManifest: () => ({ version: '0.0.0-test' }) } });
-const { sanitizeDownloadRoot } = await import('../src/background/downloads');
+// sanitizeDownloadRoot 是纯函数（0.3.55 起搬进 shared/download-root.ts，
+// 落盘和 popup 展示共用一份，显示≠实际的坑就堵死了），直接 import。
+import { sanitizeDownloadRoot } from '../src/shared/download-root';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SRC = join(__dirname, '..', 'src');
@@ -93,8 +91,14 @@ describe('downloads.ts 结构：下载路径用配置值，不再写死 webxport
   });
 
   it('缓存默认值 = webxport（SW 刚醒、settings 还没读回来时也不跑偏）', () => {
-    expect(code).toMatch(/DEFAULT_ROOT_FOLDER = 'webxport'/);
+    const shared = readFileSync(join(SRC, 'shared', 'download-root.ts'), 'utf8');
+    expect(shared).toMatch(/DEFAULT_ROOT_FOLDER = 'webxport'/);
     expect(code).toMatch(/downloadRootCache = DEFAULT_ROOT_FOLDER/);
+  });
+
+  it('popup 详情页展示走同一份 sanitize（显示 ≠ 实际落点的坑不许回来）', () => {
+    const app = readFileSync(join(SRC, 'popup', 'App.tsx'), 'utf8');
+    expect(app).toMatch(/downloadRoot=\{sanitizeDownloadRoot\(settings\?\.downloadRoot\)\}/);
   });
 });
 

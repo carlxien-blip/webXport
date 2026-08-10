@@ -101,7 +101,7 @@ export async function checkScheduledRun(): Promise<{ ok: true } | { ok: false; m
   }
   return {
     ok: false,
-    message: '7 天试用已经结束，定时任务这次没跑。打开 webXport 插件，¥49.9 买断之后，明天它会自己接着跑，不用你重新设置。',
+    message: '7 天试用已经结束，定时任务这次没跑。打开 webXport 插件开通（¥29.9 一个月，或 ¥199 一次买断），明天它会自己接着跑，不用你重新设置。',
   };
 }
 

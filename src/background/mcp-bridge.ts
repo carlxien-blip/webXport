@@ -58,6 +58,7 @@ export async function getMcpState(): Promise<{
   serverVersions: string[];
 }> {
   prunePool();
+  probeStaleConnections();
   const openEntries = Array.from(pool.values()).filter(e => e.ws.readyState === WebSocket.OPEN);
   const openCount = openEntries.length;
   // 收集所有连接的 server 版本，去重；popup 拿去跟扩展自己版本对比
@@ -128,6 +129,31 @@ function prunePool(): void {
       clearInterval(entry.heartbeatTimer);
       pool.delete(port);
     }
+  }
+}
+
+/** popup 打开时（getMcpState）对每条连接补一发 ping：3 秒没等到新 pong 就按半开
+ *  断掉重扫。电脑睡醒后的僵尸 socket（readyState 还是 OPEN、对面进程早没了）靠
+ *  常规心跳要 50s 才判死，期间 popup 显示「已连接」与现实相反、端口还被占着不让
+ *  重连——这里把「用户正看着 popup」的场景压到秒级。只对回过 pong 的 server 启用，
+ *  口径与心跳假死判定一致（老版 server 不回 pong，不误杀）。 */
+const STALE_PROBE_TIMEOUT_MS = 3_000;
+function probeStaleConnections(): void {
+  for (const [port, entry] of pool) {
+    if (entry.ws.readyState !== WebSocket.OPEN || !entry.pongSupported) continue;
+    const before = entry.lastPongAt;
+    try { entry.ws.send(JSON.stringify({ type: 'ping' })); } catch { /* close 事件会兜 */ }
+    setTimeout(() => {
+      const cur = pool.get(port);
+      if (cur !== entry || cur.ws.readyState !== WebSocket.OPEN) return; // 已被清/已换新连接
+      if (cur.lastPongAt > before) return; // 3s 内回了 pong，健康
+      console.warn('[webxport mcp] port', port, 'no pong in 3s — half-open, closing to reconnect');
+      try { cur.ws.close(); } catch { /* noop */ }
+      clearInterval(cur.heartbeatTimer);
+      pool.delete(port);
+      lastScanAt = 0;
+      void scanOnce();
+    }, STALE_PROBE_TIMEOUT_MS);
   }
 }
 
@@ -212,6 +238,13 @@ function tryConnect(port: number): Promise<boolean> {
         if (entry) clearInterval(entry.heartbeatTimer);
         pool.delete(port);
         console.log('[webxport mcp] disconnected from port', port);
+        // server 进程退出（AI 会话关了 / 重启）：2s 后重扫一次。新会话的 server 常常
+        // 绑回同一个端口，干等 1 分钟 alarm 太久——这 2s 给新进程起监听的时间。
+        // 单次触发不循环；server 真没了就是一轮快速失败的探测，代价可忽略。
+        setTimeout(() => {
+          lastScanAt = 0;
+          void scanOnce();
+        }, 2000);
       } else {
         settle(false);
       }
@@ -271,7 +304,7 @@ async function onRpcMessage(ws: WebSocket, data: string): Promise<void> {
 
 async function dispatch(method: string, params: Record<string, unknown>): Promise<unknown> {
   if (!(await isMcpAllowed())) {
-    throw new Error(`webXport MCP 需要有效 license（试用期内或已买断）。打开扩展 popup 查看状态，或到 ${URLS.purchase} ¥49.9 终身买断`);
+    throw new Error(`webXport MCP 需要有效 license（试用期内或已开通）。打开扩展 popup 查看状态，或到 ${URLS.purchase} 开通：¥29.9/月 或 ¥199 买断`);
   }
   const result = await dispatchInner(method, params);
   // 标 firstCallAt 放在 dispatch 成功之后——失败 RPC 不算"AI 真用过"（unknown method、

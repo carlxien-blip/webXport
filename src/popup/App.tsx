@@ -8,6 +8,7 @@ import { isReadTableScript, isReadTableRun } from '../shared/read-table';
 import { isFrozenUrlErrorText } from '../shared/frozen-url';
 import { decideRunClick } from '../shared/run-gate';
 import { willRunApi, loadApiRoutingFromStorage } from '../shared/api-verified-hosts';
+import { sanitizeDownloadRoot } from '../shared/download-root';
 import { resolveExpression } from '../background/api-params';
 import type { McpStateWire } from '../shared/messages';
 import type { RunState, LicenseStatusWire, SettingsWire, AuthWire, UpdateStateWire, SyncStateWire, ProfileWire } from '../shared/messages';
@@ -211,7 +212,7 @@ export function App() {
 
   // ─── v0.3.2 license wall ───
   // 不登录 / 试用过期 / 验证失败 → 锁掉整个 popup，只剩对应行动按钮。
-  // 「免费版」概念在 v0.3.2 取消了——所有用户必须登录 + 7 天试用 / ¥49.9 早鸟买断（前 200 人）。
+  // 「免费版」概念在 v0.3.2 取消了——所有用户必须登录 + 7 天试用，之后 ¥29.9/月 或 ¥199 买断（2026-08 两档价）。
   if (license === null) {
     if (stalled) {
       return (
@@ -409,7 +410,7 @@ export function App() {
           scripts={scripts}
           reportingOn={settings?.reportFailures ?? true}
           apiReplayEnabled={settings?.apiReplayEnabled ?? true}
-          downloadRoot={settings?.downloadRoot?.trim() || 'webxport'}
+          downloadRoot={sanitizeDownloadRoot(settings?.downloadRoot)}
           onBack={() => setView({ kind: 'home' })}
           onSave={async (s) => {
             try { await updateScript(s); await refresh(); }
@@ -523,7 +524,7 @@ function AccountBar({
                     rel="noreferrer"
                     className="px-2 py-1 rounded bg-red-600 text-white text-center hover:bg-red-700"
                   >
-                    ¥49.9 终身买断
+                    ¥29.9/月 或 ¥199 买断
                   </a>
                 </div>
               )}
@@ -627,6 +628,13 @@ function ProfileBar({
   );
 }
 
+/** 发给用户 AI 的安装提示词（引导第 2 步主路径，2026-08-10 Carl 拍「AI 替用户装」）。
+ *  ai-install 页 = 给 AI 读的分步安装说明（webxport-site 并行在建）。URL 用
+ *  kaerai.club 直连——webxport.cn 会 301 过去，少一跳是一跳，AI 抓取更稳。 */
+const AI_INSTALL_PROMPT =
+  '帮我安装 webxport 的 MCP：打开 https://webxport.kaerai.club/ai-install 读安装步骤，' +
+  '在这台电脑上执行，装完验证你能列出 webxport 的工具，然后告诉我下一步该做什么。';
+
 /** 4 步引导。每步根据用户实际状态自动推进——不让用户卡在"我下一步该干啥"。
  *   1. 还没录脚本 → 录第一个脚本
  *   2. 录了脚本但 MCP 没连上 → 安装 MCP（复制命令贴 Claude Code）
@@ -645,14 +653,35 @@ function OnboardingCard({
   mcpState: McpStateWire | null;
 }) {
   const KEY = 'webxport.onboarding.dismissed';
+  const AI_COPIED_KEY = 'webxport.onboarding.aiCopiedAt';
   const [dismissed, setDismissed] = useState<boolean | null>(null);
   const [os, setOs] = useState<'win' | 'unix'>(
     navigator.userAgent.includes('Windows') ? 'win' : 'unix'
   );
+  /** 「发给 AI 的安装提示词」复制时间。存 storage：popup 关了再开，等待态不丢。 */
+  const [aiCopiedAt, setAiCopiedAt] = useState<number | null>(null);
+  const [aiCopyFlash, setAiCopyFlash] = useState(false);
 
   useEffect(() => {
-    chrome.storage.local.get(KEY).then((out) => setDismissed(!!out[KEY]));
+    chrome.storage.local.get([KEY, AI_COPIED_KEY]).then((out) => {
+      setDismissed(!!out[KEY]);
+      const t = out[AI_COPIED_KEY];
+      if (typeof t === 'number') setAiCopiedAt(t);
+    });
   }, []);
+
+  const copyAiPrompt = async () => {
+    try {
+      await navigator.clipboard.writeText(AI_INSTALL_PROMPT);
+      const now = Date.now();
+      setAiCopiedAt(now);
+      setAiCopyFlash(true);
+      setTimeout(() => setAiCopyFlash(false), 3000);
+      void chrome.storage.local.set({ [AI_COPIED_KEY]: now });
+    } catch (e) {
+      console.error('[onboarding] copy ai prompt failed:', e);
+    }
+  };
 
   // 录制中不抢戏；未登录也不显示（先让用户搞定登录）
   if (!auth || recording || dismissed !== false) return null;
@@ -698,31 +727,60 @@ function OnboardingCard({
       {step === 2 && (
         <>
           <div className="text-blue-800 leading-relaxed">
-            <span className="font-semibold">第 2 步：把 webxport MCP 装进你的 AI 客户端</span>。
-            在 Claude Code 的终端粘贴这条命令：
+            <span className="font-semibold">第 2 步：把 webxport 接进你的 AI</span>。
+            最省事的做法：复制下面这段话发给你的 AI（Claude Code / Cursor / Codex 都行），让它替你装：
           </div>
-          <div className="flex gap-1">
-            {(['win', 'unix'] as const).map((o) => (
-              <button
-                key={o}
-                onClick={() => setOs(o)}
-                className={`px-2 py-0.5 rounded text-[11px] font-medium ${
-                  os === o ? 'bg-blue-600 text-white' : 'bg-white border border-blue-200 text-blue-700'
-                }`}
-              >{o === 'win' ? 'Windows' : 'Mac / Linux'}</button>
-            ))}
-          </div>
-          <CopyableCommand
-            cmd={os === 'win'
-              ? 'claude mcp add -s user webxport -- cmd /c npx -y @webxport/mcp'
-              : 'claude mcp add -s user webxport npx -y @webxport/mcp'}
-          />
-          <div className="text-blue-700 text-[11px]">
-            Cursor / Codex 用户：把 <code>{os === 'win'
-              ? `{"command":"cmd","args":["/c","npx","-y","@webxport/mcp"]}`
-              : `{"command":"npx","args":["-y","@webxport/mcp"]}`}</code> 加到 mcp.json
-            的 mcpServers.webxport 里
-          </div>
+          <button
+            onClick={copyAiPrompt}
+            className={`w-full px-3 py-2 rounded text-[12px] font-semibold text-white ${
+              aiCopyFlash ? 'bg-emerald-600' : 'bg-blue-600 hover:bg-blue-700'
+            }`}
+          >
+            {aiCopyFlash ? '✓ 已复制，去粘贴给你的 AI' : '📋 复制这段话，发给你的 AI'}
+          </button>
+          {aiCopiedAt !== null && (
+            <div className="text-blue-700 text-[11px] leading-relaxed">
+              <span className="inline-block animate-pulse">●</span> 正在等 AI 装好并连上……
+              （装完要<strong>重启 AI 客户端或新开一个会话</strong>才会生效；连上后这里自动进入下一步）
+            </div>
+          )}
+          {aiCopiedAt !== null && Date.now() - aiCopiedAt > 60_000 && (
+            <div className="text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1.5 text-[11px] leading-relaxed">
+              超过 1 分钟还没连上？
+              <br />· 确认 AI 已把安装做完（Claude Code 可让它跑 <code>claude mcp list</code> 看有没有 webxport）
+              <br />· 装完必须重启 AI 客户端（或新开会话）
+              <br />· 还不行看 <a href={URLS.setup} target="_blank" rel="noopener noreferrer" className="underline">安装指南</a>
+            </div>
+          )}
+          <details className="text-[11px] text-blue-700">
+            <summary className="cursor-pointer select-none">手动安装（自己贴命令）</summary>
+            <div className="mt-1.5 flex flex-col gap-1.5">
+              <div className="flex gap-1">
+                {(['win', 'unix'] as const).map((o) => (
+                  <button
+                    key={o}
+                    onClick={() => setOs(o)}
+                    className={`px-2 py-0.5 rounded text-[11px] font-medium ${
+                      os === o ? 'bg-blue-600 text-white' : 'bg-white border border-blue-200 text-blue-700'
+                    }`}
+                  >{o === 'win' ? 'Windows' : 'Mac / Linux'}</button>
+                ))}
+              </div>
+              <div>Claude Code：在<strong>终端</strong>（不是 AI 对话框）跑一次：</div>
+              <CopyableCommand
+                cmd={os === 'win'
+                  ? 'claude mcp add -s user webxport -- cmd /c npx -y @webxport/mcp'
+                  : 'claude mcp add -s user webxport npx -y @webxport/mcp'}
+              />
+              <div>
+                Cursor / Codex 用户：把 <code>{os === 'win'
+                  ? `{"command":"cmd","args":["/c","npx","-y","@webxport/mcp"]}`
+                  : `{"command":"npx","args":["-y","@webxport/mcp"]}`}</code> 加到 mcp.json
+                的 mcpServers.webxport 里
+              </div>
+              <div className="text-amber-700">⚠️ 跑完命令要<strong>重启 AI 客户端</strong>（或新开会话）才会生效，连上后这里自动进入下一步。</div>
+            </div>
+          </details>
         </>
       )}
 
@@ -2584,8 +2642,8 @@ function TrialExpiredWall({
       <div>
         <h2 className="text-base font-semibold text-neutral-900">7 天试用已结束</h2>
         <p className="text-xs text-neutral-500 mt-1.5 leading-relaxed">
-          继续使用请 <strong className="text-neutral-700">¥49.9 终身买断</strong>
-          <br />一次付费，所有功能永久解锁
+          继续使用两种开通方式
+          <br /><strong className="text-neutral-700">¥29.9/月</strong>，或 <strong className="text-neutral-700">¥199 一次买断</strong>（永久解锁所有功能）
         </p>
         {hasSchedules && (
           <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-2 mt-2.5 leading-relaxed">
@@ -2597,7 +2655,7 @@ function TrialExpiredWall({
         onClick={onPurchase}
         className="w-full px-4 py-3 rounded-full bg-amber-500 text-white text-sm font-semibold hover:bg-amber-600 shadow-lg shadow-amber-500/30"
       >
-        🎁 早鸟 ¥49.9 终身版
+        去开通：¥29.9/月 或 ¥199 买断
       </button>
       <div className="text-xs text-neutral-400">已登录：{email}</div>
       <button
