@@ -2,6 +2,34 @@
 
 > 本文件 = Carl 确认过的当前状况 + 待办。规则:Buddy 每次干完活、经 Carl sign-off 后回写这里;读项目进度先读这里 + git log。
 
+## 🤝 worker 交接(2026-08-10b,**onboarding 两问题调查结论,未动码** · Carl 录教程实测盘出,拍了才动手)
+
+**范围**:纯调查。零 commit 到 src/(复现实验代码在 Buddy scratchpad `repro-wake/`,会话级)。基于 0.3.54 + mcp 0.3.7 查。
+
+### 问题1 · MCP 安装引导「复制后不推进」
+
+**推进条件(证据 = `App.tsx` OnboardingCard,~630 行)**:step1→2 = 录过脚本;**step2→3 = `mcpState.connected`(扩展↔mcp-server 的 ws 真连上)**;step3→4 = `firstCallAt`(第一次 RPC dispatch 成功,mcp-bridge 写 storage)。popup 每 5s 轮询 mcpState(warm refresh)。**「复制」动作零信号、不参与推进**——复制按钮只闪一下「已复制」,界面无任何状态变化。
+**断链根因**:`claude mcp add` 只写配置不启动 server;server 要等用户**重启 AI 客户端 / 新开会话**才被拉起,扩展才有东西可连。而 popup 第 2 步**没有「重启客户端」这一步**,也没有「正在等连接」的反馈——用户贴完命令盯着 popup,永远不动,感知 = 卡死。站上 `/setup` 能走通,差异不在命令本身(**`claude mcp add -s user webxport npx -y @webxport/mcp` 两边逐字一样**),而在 /setup 有「重启 AI 客户端,然后发一句」+ FAQ「用 `claude mcp list` 验证」。另:非 Claude Code 客户端(Cursor/Codex)popup 只给一行内联 JSON 说明文字,不是可复制块 + 步骤(/setup 有完整分客户端块)。
+**⚠️ 待 Carl 确认的假设**:销售当时用的哪个 AI 客户端、命令贴进了终端还是 AI 对话框——决定「加复制注册命令」的确切形态;Claude Code 语境下命令已在,缺的是重启步 + 反馈闭环。
+**最小修法(只动 `src/popup/App.tsx` OnboardingCard,~100 行,半天含真浏览器点验)**:第 2 步拆两段:①「复制注册命令」分客户端 tab(Cursor/其他也给完整可复制块,与 /setup 对齐)→ 复制后写 storage 标记,界面变「✓ 已复制,去终端运行」;②「重启 AI 客户端(或新开会话),连上后这里自动进入下一步」+ 等待中显示「正在检测连接…」,超 60s 出排查(`claude mcp list` / 链到 /setup)。推进条件不动(仍=真连接;popup 开着时后台扫描本来就是 ~5s 级,见问题2)。
+
+### 问题2 · 新会话「唤醒连接」不稳定
+
+**文案出处**:全在 **mcp-server 侧** `ws-bridge.ts`——`callAll`(零连接)/`callOne`(指定连接不在)/`call` 三处 throw「…打开 webXport popup 一次唤醒」;`index.ts` 包成 `Error: …` 返回给 AI。popup 不产这句。
+**生命周期(证据 = mcp-bridge.ts + ws-bridge.ts 逐行)**:每个 AI 会话 spawn 自己的 server(绑 7654-7659 第一个空位);扩展 SW 主动扫描连过去,触发点 = SW 启动 / onInstalled / onStartup / **每条 popup 消息**(5s 防抖)/ **1 分钟 alarm**;连上后 20s 心跳互保活。「唤醒」= 开 popup → popup 消息触发 `ensureMcpConnected` → 扫描 → 连上(popup 开着时 ≤5s)。
+**分岔条件(本地复现,确定性)**:AI 收到什么**只取决于调用瞬间 server 的连接表里有没有活扩展连接**——server 端**零等待**,没有就立刻抛错。复现:env 端口 7660 起真 server + 假扩展走真 stdio MCP 协议:未连接首调 = 报「唤醒」;连上后同一调用 = 成功;断开后再调 = 又报「唤醒」。三态可任意复现。
+**为什么「唤醒后有时仍要求重连」(按概率排序)**:
+1. **时序盲窗**:popup 已关时,下一次扫描要等 1 分钟 alarm(SW 睡了也由 alarm 唤)——「先唤醒再重启 AI 客户端」这个顺序必中:新 server 起来时 popup 早关了,最长 60s 内 AI 重试全报「未连接」。popup 一直开着则 ≤5s。顺序和重试时机的随机性 = 用户感知的「不可预测」。
+2. **server 重启同端口接替**:扩展 ws close 事件**只删 pool 不触发重扫**(mcp-bridge close 分支;stale-pong 分支才有 `lastScanAt=0 + scanOnce`)——旧会话关、新会话 server 绑回同端口,扩展要等 alarm 才重连。
+3. **睡眠半开 socket(低频)**:电脑睡醒后 pool 里 readyState=OPEN 的僵尸连接把端口 `pool.has` 跳过,最长 50s(PONG_TIMEOUT)才判死重扫;期间 popup「MCP 已连接」显示的是僵尸 = 状态与现实相反。
+**最小修法(两端各一小刀)**:
+- **主刀 · server 侧(`ws-bridge.ts`,mcp 0.3.8,~25 行+测试,半天)**:三个入口零连接时不立刻抛,先等最多 10s(每 500ms 轮询连接表),等到继续、等不到才抛(文案注明已等 10 秒)。盖掉分岔 1 的大半 + 唤醒后立刻重试的竞态。
+- **辅刀 · 扩展侧(`mcp-bridge.ts`,0.3.55,~5 行+测试,2 小时)**:ws close 后 delay ~2s 触发 `lastScanAt=0 + scanOnce`(与 stale-pong 分支同款),盖分岔 2 秒级重连。
+- 可选(不急):popup 打开时对 pool 各连接主动 ping、3s 无 pong 判死重扫,把分岔 3 从 50s 压到秒级。
+- 发版顺序照旧 server 先;两刀独立可分开发。
+
+---
+
 ## 🤝 worker 交接(2026-08-10,✅ **0.3.54 + mcp-server 0.3.7 已发布生产**:下载子目录可配置 + run 结果带真实绝对路径)
 
 **Carl 拍板发版,已走完整班车。扩展 0.3.54 上生产,mcp-server 0.3.7 已 npm publish(0.3.5 那个「忘 publish」的坑这次没踩——server 先发、扩展后发)。发版 commit `b62b1a1`(chore(release): 0.3.54 + mcp 0.3.7),已 push GitHub(`874eb43..b62b1a1`)。license DB / `/api/rules` / 平台名单全没碰。**
