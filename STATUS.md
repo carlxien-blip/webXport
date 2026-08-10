@@ -2,7 +2,7 @@
 
 > 本文件 = Carl 确认过的当前状况 + 待办。规则:Buddy 每次干完活、经 Carl sign-off 后回写这里;读项目进度先读这里 + git log。
 
-## 🤝 worker 交接(2026-08-10c,**0.3.55 班车四项已实现+验,🔴 待发验收(未 bump/未打包/未 publish)** + **端口占用机制研究报告(只研究,待 Carl 拍)**)
+## 🤝 worker 交接(2026-08-10c/d,**0.3.55 班车 = 四项(已独立复验全过)+ 端口方案 A+D(已实现,待复验)**,🔴 整趟停待发态:未 bump/未打包/未 publish,复验过 A+D 后 Carl 拍发版)
 
 ### 班车四项(commit `89f7404`,发版时 = 扩展 0.3.55 + mcp-server 0.3.8,server 先发)
 
@@ -15,7 +15,24 @@
 
 **发版注意**:server 先发(0.3.8)再发扩展 zip(0.3.55);发版前确认 ai-install 页已上线,否则第 2 步主路径是死链。
 
-### 端口占用机制研究(只研究未实现;Carl 拍了可并入 0.3.8 同趟)
+**🔍 reviewer 独立复验(2026-08-10,独立 worker,零改码)**:四项全过,结论 = **可发版**(班车顺序照旧:server 先 publish 0.3.8,再发扩展 0.3.55 zip)。
+- **① 引导第 2 步 ✅**(Playwright load unpacked 当前 dist,隔离 proxy 全程挡住本机真 MCP server):复制大按钮真点 → **剪贴板逐字 = 提示词全文**(含 `https://webxport.kaerai.club/ai-install`);复制反馈/等待态/「重启 AI 客户端或新开会话」提示渲染;**重开 popup 等待态不丢**(storage 实证);超 60s 排查块出现(claude mcp list + 安装指南链接);手动安装折叠区真点开,含命令 + 重启提示;console 零真实报错(13/13)。**doer 不知道的一环已补验:ai-install 页已上线** —— curl 200(2911 bytes,给 AI 读的分步 markdown:包名防猜错/分客户端注册/claude mcp list 验证/「重启后让用户说'列出我所有的 webxport 脚本'」/排查含点图标唤醒),与 popup 提示词 URL 一致;`webxport.cn/ai-install` 301 → kaerai.club 与代码注释相符。**死链顾虑解除,发版前置条件已满足。**
+- **② 唤醒两刀半 ✅**:mcp-server `npm test` 独立复跑 **22/22**;再用 fixture 环境按**生产默认值**验行为(port 7662,真 stdio MCP + 假扩展):零连接调用等满 **10.0s** 才报错、文案「等了 10 秒…然后重试」;同一调用等待窗口内扩展 3s 连上 → **3.7s 直接成功早退**。扩展侧 close-2s-重扫 + popup ping 探活 = `test/mcp-wake.test.ts` 独立跑 **15/15**(结构锁,行为部分靠 server 侧行为测试 + 代码读,如实说)。
+- **③ 两低危处置 ✅**:真点验证——设置填 `../foo` 后详情页显示 `Downloads/foo/e2estore/…`、不再出现 `../foo`(sanitize 落盘/展示同源 `shared/download-root.ts`);SW 冷启窗口「不修」**独立判断 = 同意**——归档改名只在有 active session 时发生,session 要走队列/开 tab/导航,毫秒级的 storage 读窗口实际不可达,且 storage.onChanged 持续刷新缓存;替代方案(异步 suggest return true)确有 rare 分支挂住下载的风险,不修是对的取舍。
+- **④ 定价清扫 ✅**:重建后 dist 全部 assets grep `49.9` = **0 命中**;dist 含新串「¥29.9/月 或 ¥199 买断」;到期墙真渲染(伪造 expired license cache):「7 天试用已结束」+ 两档文案 + 「去开通:¥29.9/月 或 ¥199 买断」按钮,页面 `49.9` 0 命中(截图留档 scratchpad)。
+- **⑤ 回归数字(自己跑)**:vitest **27 文件 / 535 条全过**;`npm run build` 0 error;mcp-server `npm test`(tsc + node --test)**22/22** —— 与 doer 自报一致。
+- **无法验(如实)**:真实 AI 客户端拿提示词端到端装一遍(需真实 Claude Code/Cursor 会话);10s 等待窗口在真实客户端里的体感;popup ping 探活对真实睡眠僵尸 socket 的运行时效果(结构锁+代码读)。
+- 发现的问题:无阻塞项。
+
+### 端口方案 A+D ✅ 已实现并入本趟(2026-08-10d,Carl 拍「A+D 都做」;commit `7acf4ac`,🔴 A+D 部分待独立复验)
+
+- **A · idle 30min 释放 + 懒重绑(零误杀)**:`ws-bridge.ts` 空闲 30 分钟(只算 tool call,扩展心跳不算)→ 释放端口 + 掐掉扩展连接(让扩展 close→2s 重扫清连接表,把端口位让给下一个 server),**stdio 保持存活不杀会话**;下次 tool call 三入口 touch 时间戳 + `ensureBound()` 懒重绑抢第一个空口(并发共享 binding promise 防双绑);重连闭环 = 已发的 close-2s-重扫 + 10s 等待窗口;idle timer `unref` 不拦 stdin 自杀。阈值可用 `WEBXPORT_IDLE_RELEASE_MS` 覆盖(测试用)。
+- **D · 端口池 7654-7665(6→12)**:server `PORT_RANGE_START/END` + 扩展 `PORT_RANGE` 双侧同步,同趟发版消掉错位窗口;vitest 锁两侧范围必须一致。
+- **不打架核对**:idle 释放主动掐连接 → 扩展 close 路径(不是探活路径)清表重扫,发现端口没监听就空手而归,不误报;探活只 ping 连接池里的活连接,释放后无连接 = no-op;「端口空着但 session 活着」期间 popup MCP 显示未连接是**如实状态**,下次 AI 调用自愈。
+- **验证(口径:mcp-server `npm test` / 仓库根 `npx vitest run`)**:mcp-server **25 条全过**(+3 idle-release 行为测试:释放后端口真空出给别人绑 / 懒重绑后同一调用成功 / 每 300ms 持续调用 1.8s 不释放;**3 连跑稳定**);vitest **27 文件 / 540 条全过**(+5:两侧端口对齐锁 2 + idle 互操作锁 3);反向验证 stash ws-bridge → idle 核心行为红、stash mcp-bridge → 对齐锁红,复原全绿;两侧 build 0 error;popup Playwright 18/18 回归(扩展侧本轮只改扫描范围)。测试端口全部挪出新池(connect-wait `7670` / idle-release `7671`;**下一班注意:7660-7665 现在是真池,别再拿来当「区间外」测试口**)。
+- **A+D 没验的(如实)**:30 分钟真实阈值的长时运行(测试用 1s 缩短阈值);真实多会话抢口场景(fixture 单会话)。
+
+### 端口占用机制研究(2026-08-10c 原报告,A+D 采纳依据,留档)
 
 **现状机制(代码 + 本机实测)**:端口池 = **6 个**(7654-7659,两侧写死);每个 AI 会话的 MCP client 各 spawn 一个 mcp-server 子进程(stdio),启动时从 7654 起绑**第一个空口**,6 个全占 → init 抛错 = 该会话 MCP 直接不可用。**「废弃 session 占口」的实体已查实**:不是孤儿进程——server 早就有 stdin 断开自杀(`index.ts:52-56`,实测关 stdin 1s 内退出,端口立刻释放);占口的是**父进程还活着的旧会话**。本机现场:4 个 server 在听(7654/55/56/59),岁数 3/5/9/10 天,父进程全是没关的 `claude` CLI 进程。副作用:扩展 20s 心跳把这些废弃连接一直续着。
 
