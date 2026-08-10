@@ -2,6 +2,36 @@
 
 > 本文件 = Carl 确认过的当前状况 + 待办。规则:Buddy 每次干完活、经 Carl sign-off 后回写这里;读项目进度先读这里 + git log。
 
+## 🤝 worker 交接(2026-08-09,**下载子目录可配置 + run 结果带真实绝对路径** · 已实现+测+build 绿+已 commit `f88892a`,🔴 未 bump / 未打包 / 未 publish = 待发验收,发版 Carl 拍)
+
+**一句话**:两件事一体——① 用户能在设置里改下载落点(Chrome 下载文件夹内的子目录,不配置 = 行为与现在完全一致);② AI 通过 MCP 拿到下载文件的**真实绝对路径**(以前 mcp-server 是拿 `~/Downloads` + 相对路径**猜**的,用户改过 Chrome「下载内容位置」或新的子目录设置就全猜错)。
+
+**API 边界(调研结论,别再试)**:`chrome.downloads` 的 `onDeterminingFilename.suggest()` / `download()` 的 filename **只能是浏览器「下载内容位置」内的相对路径**——绝对路径、`..` 越界一律非法。所以「可配置」只能做子目录;想换根位置只能去 Chrome 设置改「下载内容 → 位置」,设置 UI 里已如实写明,没硬造。真实落点反向拿:下载完成后 `chrome.downloads.search({id})` 的 `DownloadItem.filename` 是绝对路径。
+
+**改了哪 9 个文件(commit `f88892a`)**
+| 文件 | 干什么 |
+|---|---|
+| `src/background/downloads.ts` | `sanitizeDownloadRoot`(纯函数,`..`/绝对路径/非法字符出不了下载目录;空→'webxport')+ 内存缓存 `downloadRootCache`(suggest 必须同步,等不了 storage;initDownloads 读一次 + storage.onChanged 刷新)+ filename 模板改用缓存值 |
+| `src/background/platform-report.ts` | Settings 加 `downloadRoot`(默认 '')+ `setDownloadRoot` |
+| `src/background/index.ts` | settings/set 落 downloadRoot |
+| `src/background/runner.ts` | `stampDownloadedPaths`:run 收尾按 session 里的 download id `chrome.downloads.search` 查回绝对路径 → `RunResult.downloadedPaths`;**六个结果落库口全盖**(jzt / API 成功 / 京东下载中心 / API 失败汇合 / click / 兜底 catch);`lastFinished` + `getRunState` 没在跑时捎 `lastRun`(给 get_run_status 用,只活在本 SW 生命周期内) |
+| `src/shared/types.ts` / `messages.ts` | `RunResult.downloadedPaths?` / `SettingsWire.downloadRoot` + `LastRunWire` |
+| `src/popup/App.tsx` | 设置里「下载位置」输入框(失焦保存,带做不到绝对路径的如实说明);脚本详情「下载位置」提示跟随配置;运行历史每条新增「文件位置」折叠(downloadedPaths 优先,老记录退回相对路径) |
+| `mcp-server/src/tools.ts` | `absoluteFiles`:**downloadedPaths 有值直接用,没有才 `~/Downloads` 猜**;run_script / get_runs(summarizeRun)/ get_run_status(新增 lastRun 透传)/ list_scripts 的 archiveFolder(从最近 run 真实路径的 dirname 取)全走它;get_run_status 工具描述更新 |
+| `test/download-location.test.ts` | 新增 22 条:sanitize 边界(默认零变化 5 / 正常通过 5 / 越界压制 7)+ downloads/runner/tools 三处结构锁 |
+
+**兼容性(全是「缺字段就退回老行为」)**:老 run 记录没 downloadedPaths → MCP 照旧猜路径(和今天一模一样);线上 mcp-server 0.3.6 配新扩展 → 忽略新字段照旧猜(用户没改下载位置时猜的是对的);已录脚本零重录(路径改写只在 onDeterminingFilename 一个漏斗点,脚本本体没动)。
+
+**数字(口径:仓库根 `npx vitest run`)**:**26 文件 / 519 条全过**(基线 25 / 497,+1 文件 +22 条,基线一条没掉)。`npm run build`(tsc -b --noEmit + vite)0 error;mcp-server `tsc` 0 error + `node --test` 18 条全过。**反向验证**:stash 掉 downloads.ts + runner.ts + tools.ts 单跑新测试 → **22 条全红**,pop 回来 519 复绿。
+
+**🔴 没验的(如实说,需要真实 Chrome + 登录态)**
+- 真浏览器端到端没跑:改子目录后真下载落在新位置、`search({id})` 真返回绝对路径、MCP 全链路(新扩展 + 新 mcp-server)——本机 MCP 连的是生产 0.3.53 + server 0.3.6(旧版没有新字段),跑不出新链路;真验要 load unpacked 新构建 + 本地跑新 mcp-server 各一次。popup 交互(输入框保存/文件位置折叠)也没真点过(feedback_verify_ui_in_real_browser 那条红线,发版前该过一遍 Playwright/真点)。
+- `get_run_status` 的 lastRun 只活在 SW 生命周期内(MV3 睡了就没),睡后 AI 要文件走 get_runs——这是设计取舍不是 bug。
+
+**红线遵守**:jzt 失败上报缺 else、blocked「已发回作者」两洞**没碰**(jzt 分支只加了 stamp 一行,上报结构原样);license/付费墙/试用逻辑没碰;没 bump、没打包、没 publish、没碰生产服务器。**🔴 发版时注意:本轮改了 mcp-server(tools.ts),按发版红线必须同步 `npm publish`(0.3.6 → 下一版),扩展 zip 与 server 一起发。**
+
+---
+
 ## 🤝 worker 交接(2026-08-06k,✅ **0.3.53 已发布生产**:失败真上报 + 空文件校验挂上 click 路径)
 
 **0.3.53 已上生产。构建 commit `362dbcb`,已 ff 合 main 并 push GitHub(`0baee0d..362dbcb`)。mcp-server 一个字没动、没 publish(线上 0.3.6 仍是最新)。服务器平台名单 / `/api/rules` / license DB 这次全没碰,只动了 public/ 下两个文件。**
