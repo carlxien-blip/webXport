@@ -2,7 +2,29 @@
 
 > 本文件 = Carl 确认过的当前状况 + 待办。规则:Buddy 每次干完活、经 Carl sign-off 后回写这里;读项目进度先读这里 + git log。
 
-## 🤝 worker 交接(2026-08-11,**「服务器可能维护中」假警报:诊断 + A/B/C 修法已实现** · commit `ec52722`,🔴 待发态,跟定价收敛 `2e93511` 同趟班车)
+## 🤝 worker 交接(2026-08-11b,✅ **0.3.56 已发布生产**:连接墙 A+B+C 修复 + 定价单一真相收敛)
+
+**Carl 拍板发版。发版 commit `6325ca1`,已 push GitHub(`2fb21bf..6325ca1`)。范围 = `2e93511`(定价收敛)+ `ec52722`(连接墙修复)两笔,没夹带别的。**
+**🔴 mcp-server 本趟一个字没动**(`git diff b000043..HEAD -- mcp-server/` 输出为空)**→ 未 bump、未 publish**;线上仍是上趟发的 **0.3.8**(`npm view @webxport/mcp version --prefer-online` 已核)。
+
+**构建口径**:纯净 worktree 在 `6325ca1` 上 `npm ci` + vitest **29 文件 / 574 条全过** + build 0 error 后打包(21 files,manifest 实测 0.3.56)。
+
+**发版验证全绿(2026-08-11)**
+- zip sha256 `ecdc5227005b4854b9fe4017ec5e5d1379141fa9c90ffb8ed28561caf2c13f2f`:**本地构建 = 服务器落盘 = 外网拉回三方一致**,`cmp` 逐字节比过。
+- `extension-version.json`:latest=**0.3.56**、downloadUrl 指新 zip、changelog **34→35** 条(新条目 3 notes:连不上不再吓人 / 弹窗打开更快 / 价格一处维护;动笔前读了说人话 canon);**历史 34 条逐字未变**(json 级断言 `new[1:]==old` + 顶层键/条目键形状断言);改前 sha 与本地演练输入一致(`678e6154…`),备份 **`.bak-0355`**(sha 同原文件),外网拉回与本地演练产物 `cmp` 一致。
+- 旧 0.3.55 / 0.3.54 zip 仍 200;`webxport.cn/` 200;`npm view @webxport/mcp version` = 0.3.8(未动)。
+- 服务器只碰发版必需:public/ 加 zip + patch json + `pm2 restart webxport-site` 一次(重启计数 219→**220**,`:8080` 恢复 200/147716 与基线同);**karlai 没碰**(pid `657133` 全程不变、重启计数 0、`:3000` 200/30133 前后一致);license DB 没碰。
+
+**遗留**
+1. 教学视频仍待 Carl 用新引导 UI 重录;销售按新引导原路重走(AI 替装主路径真实首验)——0.3.55 起挂账。
+2. 1688 用户(572299496@qq.com)更新后跑一次(dateType 联动 + click 失败上报真实环境验证,08-06h 起挂账)。
+3. 站侧待办照旧:自助扫码收款服务端仍硬编码早鸟价(收款红区,已暂停渲染,购买走加微信人工);站侧 `lib/pricing.ts` 是否已是唯一家 + 分销价 ¥169 的归属,留给站侧 worker(scope.md 落地进度节已记)。
+4. A+D(端口)那两条没验的照旧:30 分钟真实阈值长时运行、真实多会话抢口;idle 释放后首调可能等满 10s 报错一次、重试即成。
+5. 沿革:jzt 失败上报缺 else / blocked 记录文案(故意不修);用户更新仍手动(popup 横幅 → 下 zip → remove 再 load unpacked)。
+
+---
+
+## 🤝 worker 交接(2026-08-11,**「服务器可能维护中」假警报:诊断 + A/B/C 修法** · ✅ 已随 0.3.56 发版)
 
 ### 诊断(Carl 实遇,已复现)
 - **现象**:Carl popup 弹「无法连接服务器 / 检查一下网络,或者稍后再试(webXport 服务器可能临时维护中)」;外网核验服务器**健康**(`/api/license/me` 401 秒回、**零跳转**——`/api/*` 不吃首页那个 301,301 假设排除)。重试后自愈。
