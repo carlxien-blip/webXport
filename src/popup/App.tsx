@@ -85,14 +85,16 @@ export function App() {
   const [profile, setProfile] = useState<ProfileWire | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // v0.3.2: 加载超时——首次 license 拉取 > 5s 没结果时显示重试按钮，
-  // 避免网络挂导致 popup 永远卡在「加载中...」。`retryNonce` 每次重试 +1，
-  // 触发计时器重启；`stalled` true 时显示错误墙 + 重试按钮。
+  // 加载超时——首次 license 拉取一直没结果时显示重试按钮，避免 popup 永远卡在
+  // 「加载中...」。`retryNonce` 每次重试 +1 触发计时器重启；`stalled` true 时显示墙。
+  // 🔴 12 秒 > license.ts 那边的 8 秒 fetch 超时：网络挂起时让**真实状态**先到
+  //   （超时按不可达 → 走缓存/宽限），墙只在真的连状态都拿不到时才露面。
+  //   以前是 5 秒，比 fetch 超时还短，于是一次网络卡顿就弹「服务器可能维护中」。
   const [stalled, setStalled] = useState(false);
   const [retryNonce, setRetryNonce] = useState(0);
   useEffect(() => {
     setStalled(false);
-    const t = setTimeout(() => setStalled(true), 5000);
+    const t = setTimeout(() => setStalled(true), 12_000);
     return () => clearTimeout(t);
   }, [retryNonce]);
   useEffect(() => {
@@ -184,8 +186,15 @@ export function App() {
     void loadApiRoutingFromStorage(); // 读缓存的"哪些平台默认走 API"名单，门控日期显示
     void refreshHot();
     void refreshWarm();
-    // 每次打开 popup 都跳缓存拉一次最新 license——确保管理员手动开通后用户重开 popup
-    // 立刻看到「终身」，不必等 6h 缓存自然过期。一次额外 fetch，没有定时开销。
+    // license 两步走（stale-while-revalidate，2026-08-10 改）：
+    //  ① 先拿缓存里的状态渲染——**不打网络**，所以网络卡住时 popup 照样能用，
+    //     不会再干等到超时墙（那句「服务器可能临时维护中」害惨过人）。
+    //     `prev ?? l` 只填空不覆盖：万一 forceFresh 先回来，别被缓存值盖回旧的。
+    //  ② 再跳缓存打服务器刷新，回来自动重渲。**付费闸的及时性靠这步保住**：
+    //     Carl 手动开通后，用户关掉重开 popup，缓存里还是「未激活」→ 先渲染锁屏，
+    //     ②几百毫秒后回来 setLicense → 自动变成已激活；再加下面那个 15 秒轮询，
+    //     popup 一直开着也能自己解锁。
+    void getLicense().then((l) => setLicense((prev) => prev ?? l)).catch(() => { /* ignore */ });
     void getLicense({ forceFresh: true }).then(setLicense).catch(() => { /* ignore */ });
     const hot = setInterval(refreshHot, 1500);
     const warm = setInterval(refreshWarm, 5000);
@@ -265,6 +274,23 @@ export function App() {
     );
   }
   if (license.kind === 'invalid') {
+    // 「连不上服务器」和「登录失效」是两回事，别都顶着「登录验证失败」的标题
+    // 说事：新用户刚登录、缓存还没建起来时撞上网络挂起，走的就是这条 —— 分销
+    // 铺开后第一次打开就看到「登录验证失败」，人只会觉得这产品坏了。连不上一律
+    // 走网络墙（重试按钮 + 导出照常跑那句），重新登录留给真的登录失效。
+    if (license.reason.includes('无法连接服务器')) {
+      return (
+        <div className="p-3 flex flex-col gap-3">
+          <Header />
+          <NetworkErrorWall
+            onRetry={() => {
+              void refreshWarm();
+              setRetryNonce(n => n + 1);
+            }}
+          />
+        </div>
+      );
+    }
     return (
       <div className="p-3 flex flex-col gap-3">
         <Header />
@@ -2675,10 +2701,15 @@ function NetworkErrorWall({ onRetry }: { onRetry: () => void }) {
     <div className="flex flex-col items-center text-center py-8 gap-4">
       <div className="text-5xl">📡</div>
       <div>
-        <h2 className="text-base font-semibold text-neutral-900">无法连接服务器</h2>
+        <h2 className="text-base font-semibold text-neutral-900">这次没连上服务器</h2>
         <p className="text-xs text-neutral-500 mt-1.5 leading-relaxed">
-          检查一下网络，或者稍后再试
-          <br />（webXport 服务器可能临时维护中）
+          你已经录好的脚本、定时任务、AI 调用都不受影响，
+          <br />它们按上次拿到的授权照常跑。
+          <br />多半是网络卡了一下，点重试通常就好。
+        </p>
+        <p className="text-[11px] text-neutral-400 mt-2 leading-relaxed">
+          还是不行：在浏览器打开 webxport.cn 看看能不能开。
+          <br />页面能开、这里还连不上，多半是代理或者 VPN 把它拦了。
         </p>
       </div>
       <button

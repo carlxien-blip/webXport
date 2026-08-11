@@ -111,10 +111,20 @@ type FetchResult =
   | { kind: 'unauthorized' }
   | { kind: 'unreachable' };
 
+/** license 校验请求的超时。没有它时，网络「挂起」（DNS 黑洞 / 代理吞包 / 刚睡醒
+ *  网络栈没恢复）会让这次 fetch 永远不 settle，popup 干等到自己的超时墙，弹一句
+ *  「服务器可能临时维护中」——服务器其实好好的（2026-08-10 Carl 实遇，黑洞代理下
+ *  已确定性复现）。超时按「不可达」处理，走缓存 + 7 天宽限，跟断网同一条路。
+ *  8 秒：比 popup 的等待阈值短，让真实状态先到，墙就不会弹。 */
+const FETCH_TIMEOUT_MS = 8_000;
+
 async function fetchLicense(token: string): Promise<FetchResult> {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), FETCH_TIMEOUT_MS);
   try {
     const res = await fetch(`${API_BASE}/api/license/me`, {
       headers: { Authorization: `Bearer ${token}` },
+      signal: ctl.signal,
     });
     if (res.status === 401) return { kind: 'unauthorized' };
     if (!res.ok) {
@@ -133,7 +143,10 @@ async function fetchLicense(token: string): Promise<FetchResult> {
       },
     };
   } catch {
+    // 网络错误、超时 abort 一律算不可达（有缓存就用缓存，没缓存才说没验证过）
     return { kind: 'unreachable' };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
