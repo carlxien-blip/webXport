@@ -9,6 +9,7 @@ import { isFrozenUrlErrorText } from '../shared/frozen-url';
 import { decideRunClick } from '../shared/run-gate';
 import { willRunApi, loadApiRoutingFromStorage } from '../shared/api-verified-hosts';
 import { sanitizeDownloadRoot } from '../shared/download-root';
+import { matchRecipe, supportText, timingText, type RecipeHit } from '../shared/recipes';
 import { PRICING_SUMMARY, MONTHLY_LABEL, LIFETIME_PRICE } from '../shared/pricing';
 import { resolveExpression } from '../background/api-params';
 import type { McpStateWire } from '../shared/messages';
@@ -1350,6 +1351,7 @@ function HomeView({
             开始录制
           </button>
         </div>
+        <RecipeHint />
       </div>
 
       <div className="flex flex-col gap-1">
@@ -1399,6 +1401,90 @@ function HomeView({
 
       <ImportExportRow scripts={scripts} onImportScripts={onImportScripts} />
     </>
+  );
+}
+
+/** 站在电商后台页面上、正要点「开始录制」的那一刻，告诉他别人在这个页面上是怎么导的。
+ *
+ *  三层退（`matchRecipe`）：这个页面有配方 → 显示这一条；没有但同域名有通用手势 → 显示手势；
+ *  再没有 → 返回 null，popup 保持原样。**不做「暂无数据」空状态** —— 大多数页面都匹配不上，
+ *  每次都占一块地方说「没有」，比什么都不说更烦人。
+ *
+ *  摆在「开始录制」按钮下面，不摆上面 —— 按钮的位置不能被它顶下去。 */
+function RecipeHint() {
+  const [hit, setHit] = useState<RecipeHit | null>(null);
+
+  useEffect(() => {
+    chrome.tabs
+      .query({ active: true, currentWindow: true })
+      .then((tabs) => setHit(matchRecipe(tabs[0]?.url)))
+      .catch(() => setHit(null));
+  }, []);
+
+  if (!hit) return null;
+
+  if (hit.kind === 'platform') {
+    const g = hit.gesture;
+    return (
+      <div className="mt-0.5 pt-2 border-t border-neutral-200 flex flex-col gap-1.5">
+        <div className="text-[11px] text-neutral-500 leading-relaxed">
+          你开着的是<span className="font-medium text-neutral-700">{g.platform}</span>，{g.headline}
+        </div>
+        <RecipeSteps steps={g.steps} />
+        <div className="text-[10px] text-neutral-400 leading-relaxed">{g.note}</div>
+      </div>
+    );
+  }
+
+  const r = hit.recipe;
+  const [main, ...rest] = r.variants;
+  const hasMore = rest.length > 0 || (r.optional?.length ?? 0) > 0;
+
+  return (
+    <div className="mt-0.5 pt-2 border-t border-neutral-200 flex flex-col gap-1.5">
+      <div className="text-[11px] text-neutral-500 leading-relaxed">
+        你开着的是{r.platform}的
+        <span className="font-medium text-neutral-700">{r.page}</span>，{supportText(r)}
+      </div>
+      <RecipeSteps steps={main.steps} />
+      <div className="text-[10px] text-neutral-400">{timingText(r)}</div>
+      {r.tip && <div className="text-[10px] text-neutral-400 leading-relaxed">{r.tip}</div>}
+      {hasMore && (
+        <details className="text-[10px] text-neutral-400">
+          <summary className="cursor-pointer select-none">还有别的走法</summary>
+          <div className="mt-1.5 flex flex-col gap-1.5">
+            {rest.map((v, i) => (
+              <div key={i} className="flex flex-col gap-1">
+                {v.label && <div>{v.label}</div>}
+                <RecipeSteps steps={v.steps} />
+              </div>
+            ))}
+            {r.optional?.map((o, i) => (
+              <div key={`o${i}`} className="flex flex-col gap-1">
+                <div>{o.label}（点下载之前加这几步）</div>
+                <RecipeSteps steps={o.steps} />
+              </div>
+            ))}
+          </div>
+        </details>
+      )}
+    </div>
+  );
+}
+
+/** 步骤序列。平台按钮文字原样摆出来，380px 宽度里放不下就换行。 */
+function RecipeSteps({ steps }: { steps: string[] }) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-1 gap-y-1">
+      {steps.map((s, i) => (
+        <span key={i} className="inline-flex items-center gap-1">
+          {i > 0 && <span className="text-neutral-300 text-[10px]">→</span>}
+          <span className="px-1.5 py-0.5 rounded bg-white border border-neutral-200 text-[11px] text-neutral-700 break-all">
+            {s}
+          </span>
+        </span>
+      ))}
+    </div>
   );
 }
 
