@@ -2,6 +2,41 @@
 
 > 本文件 = Carl 确认过的当前状况 + 待办。规则:Buddy 每次干完活、经 Carl sign-off 后回写这里;读项目进度先读这里 + git log。
 
+## 🤝 worker 交接(2026-08-16,**新用户引导三刀里的第一刀 + 第三刀** · commit `6943e00` + `2b40d94`,🔴 **待发态:没 bump 版本、没打包、没 publish、没碰生产服务器**)
+
+**Carl 2026-08-16 拍的三刀,这轮做了第 ① 和第 ③,第 ② 刀没做。** manifest 仍是 **0.3.56**,`mcp-server/` 本轮 `git diff` 为空。发版 Carl 自己拍。
+
+### ① 装完扩展自动开欢迎页(commit `6943e00`)
+- **要解决的**:Chrome 装完不会把图标 pin 到工具栏,新用户找不到那个红色 W,popup 一次都没打开过 —— 引导做得再好也没人看见。原来的 `onInstalled` 只做 syncAllAlarms + ensureMcpConnected,不开任何页面。
+- **做法**:`src/background/index.ts` 的 `onInstalled` 加 `details.reason === 'install'` 判断后 `chrome.tabs.create` 开 `src/welcome/index.html`(update 不开)。欢迎页新建在 **`src/welcome/`**(index.html + main.tsx,复用 popup 的 style.css),**放扩展内不放官网**:零部署、离线可用、能用 `chrome.runtime.getURL` 拿扩展自己的真图标给用户认。指右上角的示意图 = **内联 SVG + CSS**,不引外部图片。第二步只做引导 —— Chrome 不给「代替用户打开 popup」的 API,按钮点了是切成「点右上角那个红色的 W」的提示态,**没假装能自动打开**。
+- 欢迎页不挂在 manifest 任何字段上,所以 `vite.config.ts` 里手动加了 `rollupOptions.input`。
+
+### ③ 首次录制时页面浮条展开成引导卡(commit `2b40d94`)
+- **要解决的**:popup 点「开始录制」后 popup 自动关掉,人站在电商后台页面上,页面上只有右下角一个窄浮条,第一次用的人不知道要他干什么。
+- **做法**:storage 标记 `webxport.onboarding.firstRecordDone`(**key 住 `src/shared/onboarding.ts`** —— background 写 / content 读,literal 抄两遍拼错了没人发现、引导卡会永远不消失)。没这个标记 → `createRecordingBar` 开成展开的引导卡,讲三件事(照平时做法走 / 选日期范围点导出 / 走完点「完成」);「看示范」跳 `URLS.howToRecord`(**新加进 `src/shared/api-base.ts`,不写死**);「收起」变回窄条。**标记写在 `endRecording` 的 `upsertScript` 之后** —— 中途取消 / 一步没录的失败路径不算录成过。
+- 展开态 320px 宽、贴右下**向上**长不向左糊;可拖动 / closed shadow DOM / z-index 2147483647 / 三个按钮(📊 标记表格 / 完成 / 取消)**全部原样保留**。
+
+### 🔴 第 ② 刀没做(留给下一班)
+**popup 感知当前标签页、不在电商后台就给直达按钮** —— **等 Carl 定平台名单**,名单没定之前做不了。
+
+### 验证(口径写清楚)
+- **构建/单测**:`npm run build` **0 error**;仓库根 `npx vitest run` **29 文件 / 574 条全过**(与 0.3.56 基线 29/574 一模一样,本轮没加测试)。`mcp-server/` 没动、没跑。
+- **真浏览器 Playwright(headless=new,一次性临时 profile)30/30 过**。测试页是自造的「重样式后台页」(全局 `!important` 强制字体/配色 + 两层 z-index 2147483000+ 的浮层)。逐项:欢迎页自动弹出、标题/真图标/三条钉图标步骤/SVG 示意图渲染、不横向溢出、按钮切到第 2 步、能退回、console 零 error;引导卡首次展开、文案完整、看示范链接 = `https://webxport.cn/how-to-record`、卡宽实测 320px 且贴右下(x=936 y=474 h=302,视口 1280×800)、**页面 `!important` 没污染卡片**(实测 color=rgb(31,41,55)、font 不是页面强制的 Comic Sans)、**压在页面高 z-index 浮层之上**、**shadow DOM 仍是 closed**(CDP 报 shadowRootType=closed,页面 JS 拿到的 `shadowRoot` 是 null)、真鼠标点「收起」变窄条(h 302→50)、三个按钮仍在且标记表格真生效、**拖动仍正常**(710,685 → 460,485)、rec/end 存脚本成功后标记写入、第二次录制直接窄条。
+- **反向验证**:清掉 `firstRecordDone` 标记 → 同一条路又展开(证明是标记在管,不是碰巧)。
+- **对照跑**:目标页有 1 条 `fetch-interceptor.ts-loader` 的 `chrome.runtime.getURL undefined` 报错 —— 拿 **HEAD `4edc084` 构建的 dist 在同一测试页跑对照**,同样 1 条同样报错,**本轮没引入**。
+- **文案走了 `shuorenhua` gate**:动笔前读 canon 全文,写完跑 `scan.py`。命中 1 组 = **半角标点 15 处**(canon 死规矩「中文标点全角」),对照仓库既有 UI 文案(`App.tsx` 全角 183 / 半角 11)判定是我写错,**13 处显示文案已改全角**(代码注释没动,那是仓库既有风格)。改后重扫 exit 0、全项零命中。
+
+### 🔴 没验的(如实)
+1. **`reason === 'update'` 那条路没能真验**。`--load-extension` 每次启动 Chromium 都当**全新安装**(探针实测:同 profile 第二次启动 reason 仍是 `install`),所以「重新加载 → 不弹」这一格**在这个测试环境里造不出来**,只有代码读 + `chrome.runtime.reload()` 那次没弹(但那次 onInstalled 可能根本没触发,证明力不够)。**真验只能等 Carl 自己装一版更新包时看一眼。**
+2. **没在真实电商后台页试过**(京东/拼多多/抖店)。用的是自造的重样式测试页,z-index 和 CSS 隔离两项是对着它验的。
+3. 欢迎页只在 Playwright 的 Chromium(headless=new)里看过,**没在 Carl 日常 Chrome 里看过**。
+4. 欢迎页 SVG 画的「拼图图标 + 图钉」是示意图,不是 Chrome 真实 UI 截图 —— 长得像不像得 Carl 自己看一眼。
+
+### ⚠️ 过程栽点(留给下一班)
+第一轮验证用了 `headless: false`,在 Carl 正在工作的机器上**反复弹出可见的 Chromium 窗口抢焦点**,打断了他。**规矩**:在这台机器上做浏览器验证,一律 `--headless=new` + 一次性临时 profile;**永远不要用他的日常 Chrome profile,也不要开可见窗口**。(本轮用的全是 `/var/folders/.../wx-prof-*` 临时目录 + Playwright 自带 Chromium,**他的日常 Chrome 一个字没碰、没装过任何东西,不需要清理**。)
+
+---
+
 ## 🤝 worker 交接(2026-08-11b,✅ **0.3.56 已发布生产**:连接墙 A+B+C 修复 + 定价单一真相收敛)
 
 **Carl 拍板发版。发版 commit `6325ca1`,已 push GitHub(`2fb21bf..6325ca1`)。范围 = `2e93511`(定价收敛)+ `ec52722`(连接墙修复)两笔,没夹带别的。**
