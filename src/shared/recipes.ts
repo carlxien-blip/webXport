@@ -62,13 +62,30 @@ export interface PlatformRecipe {
  *  用户在用，只有 `ark.xiaohongshu.com` 攒够了配方。Carl 本人开着 `creator.xiaohongshu.com`
  *  时界面上完全不认平台。一家公司一条说法，让没配方的兄弟域名也认得出来。 */
 export interface PlatformGestureSource {
-  /** 域名 → 这个后台的中文名。界面上要说清是哪个后台，只说「小红书」太糊。 */
-  sites: Record<string, string>;
+  /** 域名 → 这个后台是什么。界面上要说清是哪个后台，只说「小红书」太糊。 */
+  sites: Record<string, GestureSite>;
   /** 一句话说清这个平台的机制。 */
   headline: string;
   steps: string[];
-  /** 补充说明，例：报表是异步生成的。 */
-  note: string;
+  /** 整条说法共用的补充说明，例：报表是异步生成的。域名自己有 note 时以域名的为准。 */
+  note?: string;
+}
+
+/** 一个后台域名。 */
+export interface GestureSite {
+  /** 这个后台的中文名。 */
+  name: string;
+  /**
+   * 这个后台上那个下载按钮到底叫什么。
+   *
+   * 🔴 按钮名必须跟着域名走（2026-08-17 第二刀）：一条说法覆盖好几个域名时，把两边的按钮名
+   * 都塞进同一句里，用户站在哪一边都有一半是废话 —— 站在创作服务平台的人不需要知道千帆上
+   * 那个按钮叫什么。
+   *
+   * 🔴 没有实证按钮名的域名（聚光 / 蒲公英 / 广告数据后台）**留空，界面上这句直接不显示**。
+   * 没见过就别编。
+   */
+  note?: string;
 }
 
 /** 匹配命中之后交给界面的形状：platform 已经解析成当前这个域名的中文名。 */
@@ -246,18 +263,26 @@ export const GESTURES: PlatformGestureSource[] = [
     // 所以「下载数据」来自 ark 的 3 条配方，「导出数据」来自 creator 那条脚本，两边都有实证，
     // 没有第三种说法。域名的中文名是我们认的，除了千帆没有独立核实过。
     sites: {
-      'ark.xiaohongshu.com': '小红书千帆',
-      'creator.xiaohongshu.com': '小红书创作服务平台',
-      'ad.xiaohongshu.com': '小红书聚光',
-      'pgy.xiaohongshu.com': '小红书蒲公英',
-      'arkad.xiaohongshu.com': '小红书广告数据后台',
+      // 按钮名来自这个域名下那 3 条配方：笔记数据两页是「下载数据」，数据概览页是「下载全部数据」。
+      'ark.xiaohongshu.com': {
+        name: '小红书千帆',
+        note: '这个后台上那个按钮叫「下载数据」，数据概览那页叫「下载全部数据」。',
+      },
+      // 按钮名来自数据分析页那条脚本（1 个用户 / 11 次成功，低置信度没进 RECIPES，但按钮文字是真的）。
+      'creator.xiaohongshu.com': {
+        name: '小红书创作服务平台',
+        note: '这个后台上那个按钮叫「导出数据」。',
+      },
+      // 下面 3 个域名没有一条跑成过的脚本，按钮叫什么没见过，所以不填 —— 界面上那句直接不显示。
+      'ad.xiaohongshu.com': { name: '小红书聚光' },
+      'pgy.xiaohongshu.com': { name: '小红书蒲公英' },
+      'arkad.xiaohongshu.com': { name: '小红书广告数据后台' },
     },
     headline: '小红书这几个后台的报表页收尾都是同样几步',
     steps: ['选起止日期', '下载数据 或 导出数据'],
-    note: '千帆商家后台上那个按钮叫「下载数据」「下载全部数据」，创作服务平台上叫「导出数据」。',
   },
   {
-    sites: { 'one.alimama.com': '万相台无界版' },
+    sites: { 'one.alimama.com': { name: '万相台无界版' } },
     headline: '这个后台的报表不是当场给你',
     steps: ['下载报表', '确定', '立即前往', '下载'],
     note: '先下单，再去下载中心把文件取回来，所以等多久不固定，快的 3 秒，慢的接近 1 分钟。「立即前往」那步也可以走「下载管理」再点「下载任务管理」。',
@@ -308,14 +333,16 @@ export function matchRecipe(rawUrl: string | undefined | null): RecipeHit | null
   // `in` 会走原型链（'constructor' 这种域名会假命中），所以用 hasOwnProperty。
   const source = GESTURES.find((g) => Object.prototype.hasOwnProperty.call(g.sites, key.host));
   if (source) {
+    const site = source.sites[key.host];
     return {
       kind: 'platform',
       gesture: {
         host: key.host,
-        platform: source.sites[key.host],
+        platform: site.name,
         headline: source.headline,
         steps: source.steps,
-        note: source.note,
+        // 这个域名自己的说明优先。两头都没有 = 空串，界面上那句不显示。
+        note: site.note ?? source.note ?? '',
       },
     };
   }

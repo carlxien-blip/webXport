@@ -37,7 +37,21 @@ describe('引导卡三层', () => {
     const g = buildGuideForUrl('https://creator.xiaohongshu.com/statistics/data-analysis');
     expect(g.lead).toBe('你开着的是小红书创作服务平台，小红书这几个后台的报表页收尾都是同样几步。');
     expect(g.steps).toEqual(['选起止日期', '下载数据 或 导出数据']);
-    expect(g.note).toContain('导出数据');
+    // 只说他这一边的按钮名。千帆上那个按钮叫什么，对站在创作服务平台的人是废话。
+    expect(g.note).toBe('这个后台上那个按钮叫「导出数据」。');
+  });
+
+  it('第二层：站在千帆的未知页面上，只说千帆自己的按钮名', () => {
+    const g = buildGuideForUrl('https://ark.xiaohongshu.com/app-datacenter/whatever');
+    expect(g.note).toBe('这个后台上那个按钮叫「下载数据」，数据概览那页叫「下载全部数据」。');
+    expect(g.note).not.toContain('导出数据');
+  });
+
+  it('第二层：没实证按钮名的域名，卡上那句补充说明整行不出现', () => {
+    const g = buildGuideForUrl('https://pgy.xiaohongshu.com/solar/pre-trade/home');
+    expect(g.lead).toContain('小红书蒲公英');
+    expect(g.steps).toEqual(['选起止日期', '下载数据 或 导出数据']);
+    expect(g.note).toBe('');
   });
 
   it('第三层：认不出来就给通用文案，一步都不编', () => {

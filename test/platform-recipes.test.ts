@@ -94,9 +94,36 @@ describe('matchRecipe 三层退', () => {
       if (hit?.kind !== 'platform') continue;
       expect(hit.gesture.host, host).toBe(host);
       expect(hit.gesture.platform, host).toBe(name);
-      // 一家公司一条说法：五个域名的步骤和补充说明必须逐字相同。
+      // 一家公司一条主句：五个域名的步骤必须逐字相同。
       expect(hit.gesture.steps, host).toEqual(['选起止日期', '下载数据 或 导出数据']);
     }
+  });
+
+  it('🔴 按钮名跟着域名走 —— 只说他这一边的，别的后台叫什么对他是废话', () => {
+    const ark = matchRecipe('https://ark.xiaohongshu.com/app-datacenter/whatever');
+    const creator = matchRecipe('https://creator.xiaohongshu.com/whatever');
+    if (ark?.kind !== 'platform' || creator?.kind !== 'platform') throw new Error('unreachable');
+
+    expect(ark.gesture.note).toContain('下载数据');
+    expect(ark.gesture.note).not.toContain('导出数据');
+
+    expect(creator.gesture.note).toContain('导出数据');
+    expect(creator.gesture.note).not.toContain('下载全部数据');
+    expect(creator.gesture.note).not.toContain('千帆');
+  });
+
+  it('🔴 没实证按钮名的 3 个域名不编 —— 补充句留空，界面上不显示', () => {
+    for (const host of ['ad.xiaohongshu.com', 'pgy.xiaohongshu.com', 'arkad.xiaohongshu.com']) {
+      const hit = matchRecipe(`https://${host}/whatever`);
+      if (hit?.kind !== 'platform') throw new Error('unreachable');
+      expect(hit.gesture.note, host).toBe('');
+    }
+  });
+
+  it('域名自己没说明就退到整条说法共用的那句（万相台的异步机制）', () => {
+    const hit = matchRecipe('https://one.alimama.com/index.html');
+    if (hit?.kind !== 'platform') throw new Error('unreachable');
+    expect(hit.gesture.note).toContain('下载中心');
   });
 
   it('第二层：creator 上有配方的页面也没有 —— 那条低置信度脚本没进 RECIPES', () => {
