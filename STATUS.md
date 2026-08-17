@@ -2,6 +2,54 @@
 
 > 本文件 = Carl 确认过的当前状况 + 待办。规则:Buddy 每次干完活、经 Carl sign-off 后回写这里;读项目进度先读这里 + git log。
 
+## 🤝 worker 交接(2026-08-17e,**引导卡认平台了 + 洗掉电商味** · commit `5615243` + `dd065bc`,🔴 **待发态:没 bump 版本(仍 0.3.57)、没打包、没 push、没碰 mcp-server / 生产服务器**)
+
+**起因是 Carl 装了 0.3.57 之后亲眼看到的。** 他原话:「我在小红书平台,我看到这个预览了。但是说白了,我以为我们会对这个平台做适配。」他当场定的范围:**先做小红书相关的平台。**
+
+### 修的两个毛病
+
+**① 引导卡完全不认平台。** 不管站在哪个后台,页面右下角那张首次录制引导卡显示的都是同一段死文案。**根因不在卡上,在数据结构里** —— 平台级说法(`GESTURES`)之前**按单个域名存**,小红书系 5 个域名里只有 `ark.xiaohongshu.com` 有一条。Carl 开着的 `creator.xiaohongshu.com` 压根不在表里,连 popup 的 `RecipeHint` 在那个域名上也是什么都不显示。
+
+**② 文案有电商味。** 原文「该点的菜单、**该切的店铺**,照平时点」是照电商卖家后台写的。Carl 在创作服务平台上是内容创作者,没有店铺这个东西;库里真实存在的飞书、Google Analytics 用户同样没有。
+
+### 落了什么
+
+**数据层 → `src/shared/recipes.ts`(commit `5615243`)**
+- `PlatformGesture` 的 `host: string` 换成 `sites: Record<域名, 这个后台的中文名>`,**一条说法挂多个域名**。小红书那条现在覆盖 5 个:`ark` 千帆 / `creator` 创作服务平台 / `ad` 聚光 / `pgy` 蒲公英 / `arkad` 广告数据后台。
+- `matchRecipe` 命中后**把 `platform` 解析成当前域名的名字再交出去**,所以 **popup 的 `RecipeHint` 一行代码没动**就会说「你开着的是小红书创作服务平台」。⚠️ 但这意味着 **popup 在那 4 个新域名上从「什么都不显示」变成「显示平台说法」** —— 是数据带来的行为变化,不是改了组件。
+- 说法本身两边都有实证,**没造第三种**:「下载数据」来自千帆那 3 条配方,「导出数据」来自 `creator` 数据分析页那条脚本(1 个用户 / 11 次成功,低置信度所以没进 `RECIPES`,但按钮文字是真的)。
+- 顺手修一个隐患:域名查表原来用 `in`,**会走原型链**,`constructor` 这类域名会假命中,改成 `hasOwnProperty`。
+- 🔴 **测试口径放宽了一格**:原来要求「平台手势的**每个**域名都得有配方撑着」,现在是「**一家里至少一个**有」,另加一条「一个域名只能归一条说法」防两条抢。**这是有意放宽,不是漏了** —— Carl 要的就是给没配方的兄弟域名一个说法。
+
+**界面层 → `src/content/recorder.ts` + `src/shared/onboarding.ts`(commit `dd065bc`)**
+- 卡上说什么走三层,**复用 `matchRecipe`,没另起一套匹配**:页面有配方 → 摆真实步骤 + 「有几个人这么导过」;认得后台没配方 → 平台说法;都认不出 → 通用文案。
+- 文案抽进 `src/shared/onboarding.ts` 的 **`buildGuide()`(纯函数)**,好在测试里逐字核。地址用 **`location.href`**,没用 `chrome.tabs`(浮窗只在顶层 frame 建,拿到的就是用户看着的地址)。卡上文字**一律 `textContent` 填,不拼 innerHTML**。
+- 通用那层改成「该点的菜单、**该选的筛选条件**,照平时点」。**新测试逐词锁死店铺 / 店家 / 商品 / 订单 / 卖家 / 宝贝不许回潮**,另锁不许出现「照着点就」这类打包票的话。
+- 窄条、拖动、closed shadow DOM、三个按钮、「收起」、`firstRecordDone` 标记这套**全部原样没动**。
+
+### 验证(口径写清楚)
+- **构建/单测**:`npm run build` **0 error**;`npx tsc --noEmit` **0 error**;仓库根 `npx vitest run` **31 文件 / 609 条全过**(基线 30/595,新增 `test/onboarding-guide.test.ts` 10 条 + `platform-recipes` 加 4 条)。`mcp-server/` 没动、`git diff 53c1838..HEAD -- mcp-server/` 输出为空。
+- 🔴 **打包产物里真有这份数据(brief 点名要验的那条)**:content script 的 chunk `assets/index.ts-0gK52WHj.js` 第一行就是 `import{...}from"./recipes-CTIDAFSN.js"`,而 `recipes-CTIDAFSN.js`、`table-extract-PgJUNTUT.js`(引导卡文案落在这个 chunk)**都在 `dist/manifest.json` 的 `web_accessible_resources` 里、matches `<all_urls>`** —— 页面上下文里动态 import 拿得到。逐字 grep 复核:「小红书创作服务平台」「下载数据 或 导出数据」在 recipes chunk,「该选的筛选条件」「别人走过的路」在 table-extract chunk,**「店铺」只剩在 popup 的 chunk 里**(那是别家店分组,本来就该有)。
+- **真浏览器 Playwright(headless=new,一次性临时 profile,全网 host-resolver 打死)4 个页面全过**,走的是生产那条路(background 发 `rec/start` → content 建卡):
+  - `creator.xiaohongshu.com/statistics/data-analysis` → 「你开着的是**小红书创作服务平台**,小红书这几个后台的报表页收尾都是同样几步。」+ 步骤 `选起止日期 → 下载数据 或 导出数据`。**这就是 Carl 那个页面。**
+  - `ark.xiaohongshu.com/app-datacenter/note-data/goods` → 「你开着的是小红书千帆的笔记数据商品页,有 3 个人这么导过。」+ `开始时间 → 在日历上选起止日期 → 下载数据` + 那条「生成文件慢」的提醒。
+  - `pgy.xiaohongshu.com/solar/pre-trade/home` → 退到平台说法,报的是「小红书蒲公英」,没冒充成某个具体页面。
+  - `mms.pinduoduo.com/home` → 通用文案,**没有店铺二字**,步骤区不渲染(不是空状态)。
+  - 四个页面一致:卡宽 **320px**、贴右下、`scrollWidth` 不横向溢出、shadow root 仍是 **closed**、压在测试页 z-index 2147483000 的浮层之上、页面 `!important` 强制的 Comic Sans + 品红没污染进卡里(截图核过)。**非预存 console 报错 0 条**(那条 `fetch-interceptor.ts-loader` 的 `getURL undefined` 是 08-16 就对照证明过的存量,MAIN world 脚本,本轮没引入)。
+- **文案走了 `shuorenhua` gate**:动笔前读 canon 全文,写完把 9 句显示文案落成 md 跑 `scan.py`,**机械扫描零命中**(对冲/煽情 0、emoji 0、半角标点 0、形态探针 0、压缩标签只报了「一遍」这个常态量词不计)。
+
+### 🔴 没验的(如实)
+1. **没在真的小红书后台页面上试过。** 用的是 Playwright 里把真域名喂成本地假页面的桩地址,验的是「匹配对不对、卡上写什么、样式隔离」,**不是「照着这几步在真页面上点得通」**。9 条配方仍然一条都没被重新执行验证过(08-17b 起就是这个口径)。
+2. **`ad` / `pgy` / `arkad` 三个域名的中文名(聚光 / 蒲公英 / 广告数据后台)是我认的,没独立核实。** 千帆和创作服务平台这两个有脚本数据佐证。名字写错了界面上会念错,但不影响功能。
+3. **没在 Carl 的日常 Chrome 里看过**,他日常 Chrome 全程一个字没碰。
+4. **popup 在那 4 个新域名上的显示没单独截图核过** —— 逻辑上走的是同一个 `matchRecipe`,`RecipeHint` 代码没动,但没在 popup 里实际看一眼。
+5. 08-17d 那两个坑照旧没修(站上 `/download` 页仍给新用户 0.3.55 · `deploy.sh` 的 rsync 会把服务器上的版本指针覆盖回 0.3.46),**都等 Carl 拍**。
+
+### ⚠️ 过程栽点(留给下一班)
+Playwright 里用 `page.route('**/*')` 全拦会**把扩展自己的 `chrome-extension://` 模块请求也拦掉**,content script 的动态 import 当场炸(MIME 变成 text/html),现象是 `chrome.tabs.sendMessage` 报「Receiving end does not exist」,**看着像产品坏了,其实是夹具坏了**。修法:route 的第一个参数传谓词函数,只拦 `http:` / `https:`。
+
+---
+
 ## 🤝 worker 交接(2026-08-17d,✅ **0.3.57 已发布生产**:新用户引导三刀 + 平台配方 · 发版 commit `98228ed`)
 
 **Carl 2026-08-17 拍板发版(他原话「发布吧」)。** 范围 = 08-16 和 08-17c 两班攒下的 4 笔:`6943e00` 装完自动开欢迎页 · `2b40d94` 首次录制引导卡 · `1669076` 平台配方数据 · `cfd5433` 配方进 popup。没夹带别的。
