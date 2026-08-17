@@ -10,6 +10,11 @@ export default defineConfig({
   build: {
     emptyOutDir: true,
     target: 'es2022',
+    rollupOptions: {
+      // 欢迎页不挂在 manifest 任何字段上（不是 popup、不是 options_page），
+      // 只由 background 的 onInstalled 用 chrome.tabs.create 打开，所以入口得手动加。
+      input: { welcome: 'src/welcome/index.html' },
+    },
   },
   test: {
     // mcp-server 是独立发版的 npm 包，自带跑 node 内置 runner 的测试

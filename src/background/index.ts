@@ -55,9 +55,16 @@ onAuthChange((kind) => {
 void cloudPullSafely();
 // 重放路由名单：先用 storage 缓存（瞬时可用），再拉服务器刷新（replay-routing-plan）。
 void loadApiRoutingFromStorage().then(() => refreshApiRouting());
-chrome.runtime.onInstalled.addListener(() => {
+chrome.runtime.onInstalled.addListener((details) => {
   void syncAllAlarms();
   ensureMcpConnected();
+  // 首次安装才开欢迎页。Chrome 装完不 pin 图标，很多人根本找不到那个红色 W，
+  // popup 一次都没打开过。reason==='update' 不开——每次更新弹一个 tab 是骚扰。
+  if (details.reason === 'install') {
+    chrome.tabs.create({ url: chrome.runtime.getURL('src/welcome/index.html') }).catch((e) => {
+      console.warn('[webxport] open welcome page failed:', (e as Error).message);
+    });
+  }
 });
 chrome.runtime.onStartup.addListener(() => {
   void syncAllAlarms();
