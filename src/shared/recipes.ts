@@ -56,14 +56,27 @@ export interface PlatformRecipe {
   confidence: RecipeConfidence;
 }
 
-/** 平台级通用手势：同一个域名下好几个页面收尾动作一样。精确配方匹配不到时退到这一层。 */
-export interface PlatformGesture {
-  host: string;
-  platform: string;
+/** 平台级说法的存法：同一家公司的几个后台域名，报表页收尾动作是一路的。
+ *
+ *  🔴 为什么是 `sites` 而不是单个 host（2026-08-17 Carl 拍）：小红书旗下五个域名都有真实
+ *  用户在用，只有 `ark.xiaohongshu.com` 攒够了配方。Carl 本人开着 `creator.xiaohongshu.com`
+ *  时界面上完全不认平台。一家公司一条说法，让没配方的兄弟域名也认得出来。 */
+export interface PlatformGestureSource {
+  /** 域名 → 这个后台的中文名。界面上要说清是哪个后台，只说「小红书」太糊。 */
+  sites: Record<string, string>;
   /** 一句话说清这个平台的机制。 */
   headline: string;
   steps: string[];
   /** 补充说明，例：报表是异步生成的。 */
+  note: string;
+}
+
+/** 匹配命中之后交给界面的形状：platform 已经解析成当前这个域名的中文名。 */
+export interface PlatformGesture {
+  host: string;
+  platform: string;
+  headline: string;
+  steps: string[];
   note: string;
 }
 
@@ -226,17 +239,25 @@ export const RECIPES: PlatformRecipe[] = [
   },
 ];
 
-export const GESTURES: PlatformGesture[] = [
+export const GESTURES: PlatformGestureSource[] = [
   {
-    host: 'ark.xiaohongshu.com',
-    platform: '小红书千帆',
-    headline: '这个后台的报表页都是同样几步',
-    steps: ['选起止日期', '下载数据'],
-    note: '数据概览、商品笔记、普通笔记这 3 个页面，收尾动作一模一样。',
+    // 五个域名的实况：ark 攒了上面 3 条配方；creator 只有 1 个用户录过一条（数据分析页，
+    // 按钮是「导出数据」），低置信度没进 RECIPES；ad / pgy / arkad 更薄，一条都提不出。
+    // 所以「下载数据」来自 ark 的 3 条配方，「导出数据」来自 creator 那条脚本，两边都有实证，
+    // 没有第三种说法。域名的中文名是我们认的，除了千帆没有独立核实过。
+    sites: {
+      'ark.xiaohongshu.com': '小红书千帆',
+      'creator.xiaohongshu.com': '小红书创作服务平台',
+      'ad.xiaohongshu.com': '小红书聚光',
+      'pgy.xiaohongshu.com': '小红书蒲公英',
+      'arkad.xiaohongshu.com': '小红书广告数据后台',
+    },
+    headline: '小红书这几个后台的报表页收尾都是同样几步',
+    steps: ['选起止日期', '下载数据 或 导出数据'],
+    note: '千帆商家后台上那个按钮叫「下载数据」「下载全部数据」，创作服务平台上叫「导出数据」。',
   },
   {
-    host: 'one.alimama.com',
-    platform: '万相台无界版',
+    sites: { 'one.alimama.com': '万相台无界版' },
     headline: '这个后台的报表不是当场给你',
     steps: ['下载报表', '确定', '立即前往', '下载'],
     note: '先下单，再去下载中心把文件取回来，所以等多久不固定，快的 3 秒，慢的接近 1 分钟。「立即前往」那步也可以走「下载管理」再点「下载任务管理」。',
@@ -284,8 +305,20 @@ export function matchRecipe(rawUrl: string | undefined | null): RecipeHit | null
   );
   if (recipe) return { kind: 'page', recipe };
 
-  const gesture = GESTURES.find((g) => g.host === key.host);
-  if (gesture) return { kind: 'platform', gesture };
+  // `in` 会走原型链（'constructor' 这种域名会假命中），所以用 hasOwnProperty。
+  const source = GESTURES.find((g) => Object.prototype.hasOwnProperty.call(g.sites, key.host));
+  if (source) {
+    return {
+      kind: 'platform',
+      gesture: {
+        host: key.host,
+        platform: source.sites[key.host],
+        headline: source.headline,
+        steps: source.steps,
+        note: source.note,
+      },
+    };
+  }
 
   return null;
 }

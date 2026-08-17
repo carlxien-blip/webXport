@@ -76,7 +76,33 @@ describe('matchRecipe 三层退', () => {
     expect(hit?.kind).toBe('platform');
     if (hit?.kind !== 'platform') throw new Error('unreachable');
     expect(hit.gesture.platform).toBe('小红书千帆');
-    expect(hit.gesture.steps).toEqual(['选起止日期', '下载数据']);
+    expect(hit.gesture.steps).toEqual(['选起止日期', '下载数据 或 导出数据']);
+  });
+
+  it('第二层：小红书那 5 个域名都认得，各自报自己的后台名', () => {
+    // Carl 2026-08-17 站在 creator 上看到卡片完全不认平台，才有这一轮。
+    const expected: Record<string, string> = {
+      'ark.xiaohongshu.com': '小红书千帆',
+      'creator.xiaohongshu.com': '小红书创作服务平台',
+      'ad.xiaohongshu.com': '小红书聚光',
+      'pgy.xiaohongshu.com': '小红书蒲公英',
+      'arkad.xiaohongshu.com': '小红书广告数据后台',
+    };
+    for (const [host, name] of Object.entries(expected)) {
+      const hit = matchRecipe(`https://${host}/whatever/page`);
+      expect(hit?.kind, host).toBe('platform');
+      if (hit?.kind !== 'platform') continue;
+      expect(hit.gesture.host, host).toBe(host);
+      expect(hit.gesture.platform, host).toBe(name);
+      // 一家公司一条说法：五个域名的步骤和补充说明必须逐字相同。
+      expect(hit.gesture.steps, host).toEqual(['选起止日期', '下载数据 或 导出数据']);
+    }
+  });
+
+  it('第二层：creator 上有配方的页面也没有 —— 那条低置信度脚本没进 RECIPES', () => {
+    // 数据分析页只有 1 个用户录过，Carl 的口径是低置信度不展示，所以它只能退到平台层。
+    const hit = matchRecipe('https://creator.xiaohongshu.com/statistics/data-analysis');
+    expect(hit?.kind).toBe('platform');
   });
 
   it('第二层：万相台不带井号（还没进任何报表页）→ 退到平台手势，不许当成某个报表页', () => {
@@ -140,10 +166,19 @@ describe('配方数据本身', () => {
     }
   });
 
-  it('平台手势的域名必须真有配方撑着，不许凭空长一个手势出来', () => {
+  it('平台手势必须有配方撑着，不许凭空长一个手势出来', () => {
+    // 2026-08-17 放宽的口径：一条说法可以覆盖同一家的几个域名（小红书 5 个），
+    // 但这一家里**至少有一个域名**得有真配方，不然就是编的。
     for (const g of GESTURES) {
-      expect(RECIPES.some((r) => r.host === g.host), g.platform).toBe(true);
+      const hosts = Object.keys(g.sites);
+      const backed = hosts.some((h) => RECIPES.some((r) => r.host === h));
+      expect(backed, hosts.join(' / ')).toBe(true);
     }
+  });
+
+  it('一个域名只能归一条平台说法，不许两条抢', () => {
+    const hosts = GESTURES.flatMap((g) => Object.keys(g.sites));
+    expect(new Set(hosts).size).toBe(hosts.length);
   });
 });
 
