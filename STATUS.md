@@ -2,6 +2,32 @@
 
 > 本文件 = Carl 确认过的当前状况 + 待办。规则:Buddy 每次干完活、经 Carl sign-off 后回写这里;读项目进度先读这里 + git log。
 
+## 🤝 worker 交接(2026-08-17d,✅ **0.3.57 已发布生产**:新用户引导三刀 + 平台配方 · 发版 commit `98228ed`)
+
+**Carl 2026-08-17 拍板发版(他原话「发布吧」)。** 范围 = 08-16 和 08-17c 两班攒下的 4 笔:`6943e00` 装完自动开欢迎页 · `2b40d94` 首次录制引导卡 · `1669076` 平台配方数据 · `cfd5433` 配方进 popup。没夹带别的。
+
+**🔴 mcp-server 本趟一个字没动** —— `git diff 4edc084..HEAD -- mcp-server/` 输出为空(发版前自己核过)**→ 未 bump、未 publish**;`npm view @webxport/mcp version --prefer-online` 实测线上仍是 **0.3.8**,与仓库里的 `mcp-server/package.json` 一致。
+
+**构建口径**:**纯净 git worktree**(`git worktree add --detach` 到 `98228ed`,`git status` 空)里 `npm ci` → `npx vitest run` **30 文件 / 595 条全过**(与 08-17c 基线一模一样)→ `npm run build` **0 error** → 从 `dist/` 打包。**没从工作树构建**(2026-07-09 栽过在途代码被打进去)。zip 26 个文件 / 165172 字节(0.3.56 是 158567,+6.6KB = 欢迎页 + 配方数据)。
+
+**发版验证(每条都有实际输出)**
+- zip sha256 `7f48856187bc6acfb357398a48e6f57690d647d82ed0001cebe57a10293f36b9`:**本地构建 = 服务器落盘 = 外网拉回三方一致**,`cmp` 逐字节比过;`unzip -t` 无错;包里 `manifest.json` 实测 **0.3.57**;`src/welcome/` 在包里。
+- `extension-version.json`:latest=**0.3.57**、downloadUrl 指新 zip、changelog **35→36** 条;**历史 35 条逐字未变**(json 级断言 `new[1:]==old` + 顶层键/条目键形状断言,round-trip 与原文件逐字节相同才动手);备份 **`.bak-0356`**(sha `a47661ce…` 与改前原文件相同);外网 `https://webxport.cn/extension-version.json` 拉回与本地产物 `cmp` 一致。
+- 扩展升级检查读的就是这个地址(`src/background/update-check.ts` 每 6 小时拉一次,`src/shared/api-base.ts` 的 `versionJson`)→ **老用户拿得到 0.3.57**。
+- 只重启了 `pm2 restart webxport-site`,karlai 没碰;license 库、用户数据、Carl 的日常 Chrome 全程没碰。
+- 三条 changelog 走了 `shuorenhua` gate:动笔前读 canon 全文 + 拿这个文件里 0.3.56/0.3.55/0.3.54 的 notes 当样本锚,写完跑 `scan.py` **机械扫描零命中**(对冲/煽情 0、emoji 0、半角标点 0、形态探针 0);人判部分去掉了 2 处汉字计数(「三件事」「三个按钮」,死规矩「数字用阿拉伯数字」+ 讲义腔冒号,直接改成不计数),配方那条按「别 over promise」写死了「说的是有人这么导过,不是保证你照着点一定能导出来」。
+
+### 🔴 发版顺带发现的两个坑(没修,要 Carl 定)
+
+1. **站上 `/download` 页给新用户的还是 0.3.55。** 那个页面是 `import versionInfo from "@/public/extension-version.json"` —— **Next.js 编译期读的**,改服务器上的 json 文件 + 重启 pm2 对它无效。服务器 `.next` 的构建时间是 **8-11 14:29**,而 0.3.56 是同日 18:31 发的,**所以 0.3.56 发版当天这个页面就已经落后了,不是这轮造成的**。老用户走升级检查不受影响(上面已验),受影响的只有**从下载页装的新用户**。修它要重新构建部署 webxport-site,而那个仓库现在有别人在途的改动(归因/定价),**没动**。
+2. **本地 `webxport-site/public/extension-version.json` 是 0.3.46,而 `scripts/deploy.sh` 的 rsync `--delete-after` 只排除了 `public/webxport-*.zip`、没排除这个 json。** 谁下次部署站点,服务器上的 0.3.57 指针会被覆盖回 **0.3.46**,全体用户的升级提示当场倒退。发版流程一直是直接改服务器上那份(0.3.56 那趟也是),两边从来没同步过。**建议要么 deploy.sh 加一条 exclude,要么发版时两边一起改**——这条得 Carl 拍。
+
+### 🔴 没验的(如实)
+- **没在真浏览器里装过这个包**(红线要求不碰 Carl 日常在用的 Chrome,发版也不需要开浏览器)。包的完整性验到 `unzip -t` + manifest 版本 + 文件清单为止,**「装上去真能跑」这一格没验**。
+- 08-16 和 08-17c 两班各自「没验的」条目**照旧成立**,发版没有替它们销案:`reason === 'update'` 那条路没真验过 · 9 条配方没有一条被重新执行验证过 · 没在真实电商后台页试过 · 真 popup 里 `chrome.tabs.query` 返回哪个标签页没独立证据。
+
+---
+
 ## 🤝 worker 交接(2026-08-17c,**平台配方进 popup**:9 条配方 + 2 条平台手势 + 三层退匹配 · commit `1669076` + `cfd5433`,🔴 **待发态:没 bump 版本、没打包、没 push、没碰 mcp-server / 生产服务器**)
 
 **接的是 08-17b 那份 `docs/platform-recipes.md`。** Carl 2026-08-17 拍板:把配方展示给用户,解决「站在电商后台页面上不知道该录什么」。manifest 仍是 **0.3.56**,`mcp-server/` 本轮 `git diff` 为空。
