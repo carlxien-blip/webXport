@@ -1,7 +1,7 @@
 import { buildSelectorBundle } from '../shared/selector';
 import { checkSafety } from '../shared/safety';
 import { URLS } from '../shared/api-base';
-import { FIRST_RECORD_DONE_KEY } from '../shared/onboarding';
+import { FIRST_RECORD_DONE_KEY, buildGuideForUrl } from '../shared/onboarding';
 import type { ContentToBackground } from '../shared/messages';
 import type { Step } from '../shared/types';
 
@@ -239,6 +239,25 @@ function createRecordingBar(name: string, initialCount: number, expanded: boolea
       .guide p { margin: 0 0 8px; }
       .guide ol { margin: 0 0 8px; padding-left: 20px; }
       .guide li { margin: 0 0 4px; }
+      .guide .steps {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 4px;
+        margin: 0 0 8px;
+      }
+      .guide .steps[hidden] { display: none; }
+      .guide .chip {
+        background: #f9fafb;
+        border: 1px solid #e5e7eb;
+        border-radius: 4px;
+        padding: 2px 6px;
+        font-size: 12px;
+        color: #374151;
+      }
+      .guide .arrow { color: #d1d5db; font-size: 11px; }
+      .guide .note { color: #6b7280; font-size: 12px; margin: 0 0 8px; }
+      .guide .note[hidden] { display: none; }
       .guide .tail { color: #6b7280; font-size: 12px; margin: 0; }
       .guide .actions {
         display: flex;
@@ -323,12 +342,10 @@ function createRecordingBar(name: string, initialCount: number, expanded: boolea
     <div class="wrap">
       <div class="guide" hidden>
         <h1>录制开始了</h1>
-        <p>接下来在这个页面上，按你平时导这份数据的做法走一遍，webXport 把这一遍记下来。</p>
-        <ol>
-          <li>该点的菜单、该切的店铺，照平时点</li>
-          <li>选好日期范围，点导出或者下载</li>
-          <li>文件下来了，回到这张卡点「完成」</li>
-        </ol>
+        <p class="lead"></p>
+        <div class="steps" hidden></div>
+        <p class="note" hidden></p>
+        <ol class="todo"></ol>
         <p class="tail">存好之后 AI 就能调它，日期换成哪一天都行。</p>
         <div class="actions">
           <a class="demo" href="${URLS.howToRecord}" target="_blank" rel="noopener noreferrer">看示范</a>
@@ -370,6 +387,42 @@ function createRecordingBar(name: string, initialCount: number, expanded: boolea
     markMode = true;
     bar?.flashWarning('👉 现在点一下你要读取的数据表(表格区域内任意处)');
   });
+
+  // 卡上说什么跟着当前页面走。content script 直接读 location.href 就够 —— 浮窗只在顶层
+  // frame 建（isTopFrame 那道闸），拿到的就是用户看着的那个地址，不用 chrome.tabs。
+  // 文字一律 textContent 填，不拼 innerHTML。
+  const guide = buildGuideForUrl(location.href);
+  (shadow.querySelector('.lead') as HTMLElement).textContent = guide.lead;
+
+  const stepsEl = shadow.querySelector('.steps') as HTMLElement;
+  if (guide.steps.length > 0) {
+    guide.steps.forEach((step, i) => {
+      if (i > 0) {
+        const arrow = document.createElement('span');
+        arrow.className = 'arrow';
+        arrow.textContent = '→';
+        stepsEl.appendChild(arrow);
+      }
+      const chip = document.createElement('span');
+      chip.className = 'chip';
+      chip.textContent = step;
+      stepsEl.appendChild(chip);
+    });
+    stepsEl.hidden = false;
+  }
+
+  if (guide.note) {
+    const noteEl = shadow.querySelector('.note') as HTMLElement;
+    noteEl.textContent = guide.note;
+    noteEl.hidden = false;
+  }
+
+  const todoEl = shadow.querySelector('.todo') as HTMLElement;
+  for (const line of guide.todo) {
+    const li = document.createElement('li');
+    li.textContent = line;
+    todoEl.appendChild(li);
+  }
 
   const guideEl = shadow.querySelector('.guide') as HTMLElement;
   guideEl.hidden = !expanded;
