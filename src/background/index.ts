@@ -33,6 +33,7 @@ import { startCapture, stopCapture, attachResponseBody, addChildTab, isRecording
 import { detectParams } from './api-params';
 import { installLogBuffer } from './log-buffer';
 import { initRulesLoader } from './rules-loader';
+import { FIRST_RECORD_DONE_KEY } from '../shared/onboarding';
 
 const DRAFT_KEY = 'webxport.draft';
 
@@ -341,6 +342,9 @@ async function endRecording(): Promise<BackgroundToPopup> {
   // Persist FIRST. If upsertScript fails, draft stays — user can retry
   // (or in worst case, refresh-spawned bar means they hit 完成 again).
   await upsertScript(script);
+  // 录成过一次 = 页面浮窗以后不再展开成引导卡（recorder.ts 读这个 key）。
+  // 写在 upsertScript 之后：中途取消 / 一步没录的失败路径不算录成过。
+  void chrome.storage.local.set({ [FIRST_RECORD_DONE_KEY]: true });
   void pingUsageEvent('script_saved', script.targetUrl); // 激活漏斗 ②：录到一半会不会放弃
   // Only after script is durably stored do we clear the draft. clearDraft
   // BEFORE broadcastStateRefresh — same race protection as before.

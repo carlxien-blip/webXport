@@ -1,11 +1,26 @@
 import { buildSelectorBundle } from '../shared/selector';
 import { checkSafety } from '../shared/safety';
+import { URLS } from '../shared/api-base';
+import { FIRST_RECORD_DONE_KEY } from '../shared/onboarding';
 import type { ContentToBackground } from '../shared/messages';
 import type { Step } from '../shared/types';
 
 type State = 'unknown' | 'active' | 'inactive';
 const BAR_HOST_ID = '__webxport_recording_bar';
 const isTopFrame = window.top === window;
+
+/** 页面加载时就先问一次 storage，等 startRecording 用到时通常已经落地，
+ *  浮窗不会先窄后展造成闪一下。没赶上就走下面的 then 兜底。 */
+let firstRecordDone: boolean | null = null;
+const firstRecordDonePromise: Promise<boolean> = isTopFrame
+  ? chrome.storage.local
+      .get(FIRST_RECORD_DONE_KEY)
+      .then((out) => {
+        firstRecordDone = !!out[FIRST_RECORD_DONE_KEY];
+        return firstRecordDone;
+      })
+      .catch(() => true)
+  : Promise.resolve(true);
 
 let state: State = 'unknown';
 let buffer: Step[] = [];
@@ -144,8 +159,17 @@ export function startRecording(name: string, initialStepCount: number): void {
   }
   buffer = [];
   if (isTopFrame) {
-    if (!bar) bar = createRecordingBar(name, stepCount);
-    else bar.setStepCount(stepCount);
+    if (!bar) {
+      bar = createRecordingBar(name, stepCount, firstRecordDone === false);
+      // 页面刚打开就开录、prefetch 还没回来时的兜底：等它回来再展开。
+      if (firstRecordDone === null) {
+        void firstRecordDonePromise.then((done) => {
+          if (!done) bar?.setExpanded(true);
+        });
+      }
+    } else {
+      bar.setStepCount(stepCount);
+    }
   }
 }
 
@@ -168,10 +192,11 @@ export function stopRecording(): void {
 interface RecordingBar {
   setStepCount(n: number): void;
   flashWarning(msg: string): void;
+  setExpanded(on: boolean): void;
   remove(): void;
 }
 
-function createRecordingBar(name: string, initialCount: number): RecordingBar {
+function createRecordingBar(name: string, initialCount: number, expanded: boolean): RecordingBar {
   const existing = document.getElementById(BAR_HOST_ID);
   if (existing) existing.remove();
 
@@ -183,6 +208,64 @@ function createRecordingBar(name: string, initialCount: number): RecordingBar {
 
   shadow.innerHTML = `
     <style>
+      .wrap {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-end;
+        gap: 8px;
+        font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif;
+      }
+      .guide {
+        width: 320px;
+        box-sizing: border-box;
+        background: #ffffff;
+        color: #1f2937;
+        border: 1px solid #e5e7eb;
+        border-radius: 12px;
+        box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18);
+        padding: 14px 16px;
+        font-size: 13px;
+        line-height: 1.55;
+      }
+      .guide[hidden] { display: none; }
+      .guide h1 {
+        all: unset;
+        display: block;
+        font-size: 14px;
+        font-weight: 600;
+        color: #b45309;
+        margin: 0 0 6px;
+      }
+      .guide p { margin: 0 0 8px; }
+      .guide ol { margin: 0 0 8px; padding-left: 20px; }
+      .guide li { margin: 0 0 4px; }
+      .guide .tail { color: #6b7280; font-size: 12px; margin: 0; }
+      .guide .actions {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        margin-top: 12px;
+      }
+      .guide a.demo {
+        color: #0a84ff;
+        font-size: 12px;
+        text-decoration: none;
+        border: 1px solid #bfdbfe;
+        border-radius: 6px;
+        padding: 5px 10px;
+      }
+      .guide a.demo:hover { background: #eff6ff; }
+      .guide button.collapse {
+        background: #f3f4f6;
+        color: #4b5563;
+        border: 0;
+        border-radius: 6px;
+        padding: 5px 10px;
+        font-size: 12px;
+        font-family: inherit;
+        cursor: pointer;
+      }
+      .guide button.collapse:hover { background: #e5e7eb; }
       .bar {
         background: rgba(245, 158, 11, 0.96);
         color: white;
@@ -237,16 +320,32 @@ function createRecordingBar(name: string, initialCount: number): RecordingBar {
       button.cancel { background: rgba(0, 0, 0, 0.18); }
       button.cancel:hover { background: rgba(0, 0, 0, 0.32); }
     </style>
-    <div class="bar">
-      <div class="dot"></div>
-      <div class="label">
-        <div class="name"></div>
-        <div class="count"></div>
-        <div class="warning" hidden></div>
+    <div class="wrap">
+      <div class="guide" hidden>
+        <h1>录制开始了</h1>
+        <p>接下来在这个页面上，按你平时导这份数据的做法走一遍，webXport 把这一遍记下来。</p>
+        <ol>
+          <li>该点的菜单、该切的店铺，照平时点</li>
+          <li>选好日期范围，点导出或者下载</li>
+          <li>文件下来了，回到这张卡点「完成」</li>
+        </ol>
+        <p class="tail">存好之后 AI 就能调它，日期换成哪一天都行。</p>
+        <div class="actions">
+          <a class="demo" href="${URLS.howToRecord}" target="_blank" rel="noopener noreferrer">看示范</a>
+          <button class="collapse">收起</button>
+        </div>
       </div>
-      <button class="marktable">📊 标记表格</button>
-      <button class="finish">完成</button>
-      <button class="cancel">取消</button>
+      <div class="bar">
+        <div class="dot"></div>
+        <div class="label">
+          <div class="name"></div>
+          <div class="count"></div>
+          <div class="warning" hidden></div>
+        </div>
+        <button class="marktable">📊 标记表格</button>
+        <button class="finish">完成</button>
+        <button class="cancel">取消</button>
+      </div>
     </div>
   `;
 
@@ -270,6 +369,12 @@ function createRecordingBar(name: string, initialCount: number): RecordingBar {
   shadow.querySelector('.marktable')!.addEventListener('click', () => {
     markMode = true;
     bar?.flashWarning('👉 现在点一下你要读取的数据表(表格区域内任意处)');
+  });
+
+  const guideEl = shadow.querySelector('.guide') as HTMLElement;
+  guideEl.hidden = !expanded;
+  shadow.querySelector('.collapse')!.addEventListener('click', () => {
+    guideEl.hidden = true;
   });
 
   document.documentElement.appendChild(host);
@@ -312,6 +417,9 @@ function createRecordingBar(name: string, initialCount: number): RecordingBar {
   return {
     setStepCount(n: number) {
       countEl.textContent = `${n} 步`;
+    },
+    setExpanded(on: boolean) {
+      guideEl.hidden = !on;
     },
     flashWarning(msg: string) {
       warnEl.textContent = msg;

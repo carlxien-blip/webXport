@@ -22,5 +22,6 @@ export const URLS = {
    *  价格文案别写在这儿——唯一家是 shared/pricing.ts。 */
   purchase: `${API_BASE}/purchase`,
   aiGuide: `${API_BASE}/ai-guide`,
+  howToRecord: `${API_BASE}/how-to-record`,
   versionJson: `${API_BASE}/extension-version.json`,
 };
