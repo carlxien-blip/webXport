@@ -10,6 +10,7 @@ import { decideRunClick } from '../shared/run-gate';
 import { willRunApi, loadApiRoutingFromStorage } from '../shared/api-verified-hosts';
 import { sanitizeDownloadRoot } from '../shared/download-root';
 import { matchRecipe, supportText, timingText, RECIPES_COLLECTED_NOTE, type RecipeHit } from '../shared/recipes';
+import { FIRST_RECORD_DONE_KEY } from '../shared/onboarding';
 import { PRICING_SUMMARY, MONTHLY_LABEL, LIFETIME_PRICE } from '../shared/pricing';
 import { resolveExpression } from '../background/api-params';
 import type { McpStateWire } from '../shared/messages';
@@ -1162,6 +1163,7 @@ function SettingsBar({
               </span>
             </span>
           </label>
+          <ReplayGuideButton />
         </div>
       )}
     </div>
@@ -1404,6 +1406,35 @@ function HomeView({
   );
 }
 
+
+/** 「再看一次录制引导」。
+ *
+ *  要解决的：`FIRST_RECORD_DONE_KEY` 这个标记全代码只有写、没有任何地方清除。第一次录制时
+ *  没看懂就把卡收了，那张引导卡再也不会出现 —— 只能看一次。
+ *
+ *  🔴 只清这一个标记。popup 那张四步引导卡用的是 `webxport.onboarding.dismissed`，那是另一套
+ *  东西、有它自己的「以后再说」逻辑，不归这个按钮管。所以措辞也不写「重置新手引导」，
+ *  免得人以为两个一起重置了。
+ */
+function ReplayGuideButton() {
+  const [done, setDone] = useState(false);
+  return (
+    <div className="flex items-start gap-2">
+      <button
+        onClick={async () => {
+          await chrome.storage.local.remove(FIRST_RECORD_DONE_KEY);
+          setDone(true);
+        }}
+        className="px-2 py-1 border border-neutral-300 rounded bg-white text-neutral-700 shrink-0"
+      >
+        再看一次录制引导
+      </button>
+      <span className="flex-1 text-neutral-500 mt-0.5">
+        {done ? '好了，下次开录时页面上那张卡会重新展开。' : '页面上那张「录制开始了」的卡，下次开录时重新展开一遍。'}
+      </span>
+    </div>
+  );
+}
 
 /** 站在电商后台页面上、正要点「开始录制」的那一刻，告诉他别人在这个页面上是怎么导的。
  *
