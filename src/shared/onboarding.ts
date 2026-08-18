@@ -2,7 +2,7 @@
  *  literal 抄两遍 = 拼错了没人发现、录制引导卡永远不消失，所以住这一个家。
  *  命名对齐 popup OnboardingCard 里的 `webxport.onboarding.dismissed`。 */
 
-import { matchRecipe, supportText, type RecipeHit } from './recipes';
+import { matchRecipe, supportText, RECIPES_COLLECTED_NOTE, type RecipeHit } from './recipes';
 
 /** background 的 endRecording 存脚本成功时写 true；页面浮窗读它决定要不要展开成引导卡。 */
 export const FIRST_RECORD_DONE_KEY = 'webxport.onboarding.firstRecordDone';
@@ -17,6 +17,8 @@ export interface GuideContent {
   note: string;
   /** 接下来让他做什么，一条一行。 */
   todo: string[];
+  /** 这几步是哪天的数据。没摆步骤时是空串 —— 没数据可标。 */
+  source: string;
 }
 
 /** 走完这一遍之后收尾都一样：回到卡上点「完成」。 */
@@ -45,6 +47,7 @@ export function buildGuide(hit: RecipeHit | null): GuideContent {
       steps: r.variants[0].steps,
       note: r.tip ?? '',
       todo: FOLLOW_YOUR_OWN,
+      source: RECIPES_COLLECTED_NOTE,
     };
   }
 
@@ -55,6 +58,7 @@ export function buildGuide(hit: RecipeHit | null): GuideContent {
       steps: g.steps,
       note: g.note,
       todo: FOLLOW_YOUR_OWN,
+      source: RECIPES_COLLECTED_NOTE,
     };
   }
 
@@ -63,6 +67,7 @@ export function buildGuide(hit: RecipeHit | null): GuideContent {
     steps: [],
     note: '',
     todo: ['该点的菜单、该选的筛选条件，照平时点', '选好日期范围，点导出或者下载', FINISH_LINE],
+    source: '',
   };
 }
 

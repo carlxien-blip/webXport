@@ -258,6 +258,8 @@ function createRecordingBar(name: string, initialCount: number, expanded: boolea
       .guide .arrow { color: #d1d5db; font-size: 11px; }
       .guide .note { color: #6b7280; font-size: 12px; margin: 0 0 8px; }
       .guide .note[hidden] { display: none; }
+      .guide .source { color: #9ca3af; font-size: 11px; margin: 0 0 6px; }
+      .guide .source[hidden] { display: none; }
       .guide .tail { color: #6b7280; font-size: 12px; margin: 0; }
       .guide .actions {
         display: flex;
@@ -346,6 +348,7 @@ function createRecordingBar(name: string, initialCount: number, expanded: boolea
         <div class="steps" hidden></div>
         <p class="note" hidden></p>
         <ol class="todo"></ol>
+        <p class="source" hidden></p>
         <p class="tail">存好之后 AI 就能调它，日期换成哪一天都行。</p>
         <div class="actions">
           <a class="demo" href="${URLS.howToRecord}" target="_blank" rel="noopener noreferrer">看示范</a>
@@ -415,6 +418,12 @@ function createRecordingBar(name: string, initialCount: number, expanded: boolea
     const noteEl = shadow.querySelector('.note') as HTMLElement;
     noteEl.textContent = guide.note;
     noteEl.hidden = false;
+  }
+
+  if (guide.source) {
+    const sourceEl = shadow.querySelector('.source') as HTMLElement;
+    sourceEl.textContent = guide.source;
+    sourceEl.hidden = false;
   }
 
   const todoEl = shadow.querySelector('.todo') as HTMLElement;

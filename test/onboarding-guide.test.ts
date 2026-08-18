@@ -12,7 +12,7 @@
 
 import { describe, it, expect } from 'vitest';
 import { buildGuide, buildGuideForUrl } from '../src/shared/onboarding';
-import { matchRecipe } from '../src/shared/recipes';
+import { matchRecipe, RECIPES_COLLECTED_AT } from '../src/shared/recipes';
 
 /** 只对电商卖家成立的词。用飞书、Google Analytics、小红书创作服务平台的人都没有这些东西。 */
 const SELLER_ONLY = ['店铺', '店家', '商品', '订单', '卖家', '宝贝'];
@@ -65,6 +65,29 @@ describe('引导卡三层', () => {
   it('拿不到地址也不炸，退到通用文案', () => {
     expect(buildGuideForUrl(undefined)).toEqual(buildGuide(null));
     expect(buildGuideForUrl('about:blank')).toEqual(buildGuide(null));
+  });
+});
+
+describe('配方会过期，卡上得让人看得见这是哪天的数据', () => {
+  it('摆了步骤就必须标采集日期', () => {
+    for (const url of [
+      'https://ark.xiaohongshu.com/app-datacenter/note-data/goods',
+      'https://creator.xiaohongshu.com/statistics/data-analysis',
+      'https://one.alimama.com/index.html#!/report/account',
+    ]) {
+      const g = buildGuideForUrl(url);
+      expect(g.steps.length, url).toBeGreaterThan(0);
+      expect(g.source, url).toContain(RECIPES_COLLECTED_AT);
+    }
+  });
+
+  it('通用那层没摆任何步骤，就没有日期可标', () => {
+    expect(buildGuide(null).source).toBe('');
+  });
+
+  it('不写成免责声明腔 —— 只说这是哪天的数据，不吓唬人', () => {
+    const g = buildGuideForUrl('https://creator.xiaohongshu.com/whatever');
+    expect(g.source).not.toMatch(/风险|自行承担|不保证|概不负责|请注意/);
   });
 });
 

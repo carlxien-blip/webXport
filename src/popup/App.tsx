@@ -9,7 +9,7 @@ import { isFrozenUrlErrorText } from '../shared/frozen-url';
 import { decideRunClick } from '../shared/run-gate';
 import { willRunApi, loadApiRoutingFromStorage } from '../shared/api-verified-hosts';
 import { sanitizeDownloadRoot } from '../shared/download-root';
-import { matchRecipe, supportText, timingText, type RecipeHit } from '../shared/recipes';
+import { matchRecipe, supportText, timingText, RECIPES_COLLECTED_NOTE, type RecipeHit } from '../shared/recipes';
 import { PRICING_SUMMARY, MONTHLY_LABEL, LIFETIME_PRICE } from '../shared/pricing';
 import { resolveExpression } from '../background/api-params';
 import type { McpStateWire } from '../shared/messages';
@@ -1404,6 +1404,7 @@ function HomeView({
   );
 }
 
+
 /** 站在电商后台页面上、正要点「开始录制」的那一刻，告诉他别人在这个页面上是怎么导的。
  *
  *  三层退（`matchRecipe`）：这个页面有配方 → 显示这一条；没有但同域名有通用手势 → 显示手势；
@@ -1431,7 +1432,8 @@ function RecipeHint() {
           你开着的是<span className="font-medium text-neutral-700">{g.platform}</span>，{g.headline}
         </div>
         <RecipeSteps steps={g.steps} />
-        <div className="text-[10px] text-neutral-400 leading-relaxed">{g.note}</div>
+        {g.note && <div className="text-[10px] text-neutral-400 leading-relaxed">{g.note}</div>}
+        <div className="text-[10px] text-neutral-400">{RECIPES_COLLECTED_NOTE}</div>
       </div>
     );
   }
@@ -1468,6 +1470,7 @@ function RecipeHint() {
           </div>
         </details>
       )}
+      <div className="text-[10px] text-neutral-400">{RECIPES_COLLECTED_NOTE}</div>
     </div>
   );
 }
