@@ -48,9 +48,14 @@ ensureMcpConnected();
 // 调度健康度面板用它判断"漏跑是不是因为 Chrome 当时没开"。chrome.storage.session
 // SW 关掉就清，所以这条永远是 "本次 SW 周期的启动时间"。
 void chrome.storage.session.set({ swStartedAt: Date.now() });
-// On login: try to flush anything that was waiting on auth. On logout: ignored.
+// On login: clear license cache (defense-in-depth — saveAuth already does it,
+// but this covers any future code path that writes auth without going through
+// saveAuth) then flush anything that was waiting on auth. On logout: ignored.
 onAuthChange((kind) => {
-  if (kind === 'login') void cloudPullSafely();
+  if (kind === 'login') {
+    void chrome.storage.local.remove('webxport.license.cache');
+    void cloudPullSafely();
+  }
 });
 // Pull cloud scripts on SW startup. License gate inside; safe to call always.
 void cloudPullSafely();

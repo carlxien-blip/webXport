@@ -33,6 +33,10 @@ export async function getAuth(): Promise<AuthState | null> {
 }
 
 export async function saveAuth(token: string, email: string, name: string | null): Promise<AuthState> {
+  // 换账号时清掉旧 license 缓存，避免新账号在 6h 缓存窗口内读到旧账号的会员状态。
+  // clearAuth() 已经会清这个 key，但用户不走 logout 直接换账号时走的是 saveAuth()，
+  // 不清的话 popup 会显示 新email + 旧会员天数，用户感知为"老账号没切干净"。
+  await chrome.storage.local.remove(LICENSE_CACHE_KEY);
   const state: AuthState = { token, email, name, loggedInAt: Date.now() };
   await chrome.storage.local.set({ [KEY]: state });
   for (const cb of authChangeListeners) {
