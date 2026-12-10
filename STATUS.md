@@ -2,6 +2,39 @@
 
 > 本文件 = Carl 确认过的当前状况 + 待办。规则:Buddy 每次干完活、经 Carl sign-off 后回写这里;读项目进度先读这里 + git log。
 
+## 2026-12-10 · 指定日期导出保护、无文件失败及自动连接改进【本地已完成，待正式发布确认】
+
+Carl 已授权修改三项并做对应测试；正式发布另行确认。本次在独立工作树
+`/Users/carl/Desktop/webXport-fix-20261210`、分支 `codex/webxport-export-safety-20261210`
+完成，基线为 `20982e5`。原工作树 `/Users/carl/Desktop/webXport` 的已有文件及 `.workbuddy/` 未修改。
+
+### 行为
+
+- **指定日期不能静默失效**：外部参数名不在 `apiParams` 中时，运行前报错；点击路径无法应用外部日期时，打开页面前报错。带日期参数的 API 导出失败后（含定时运行的默认日期）停止，不退回页面默认日期的点击导出。无日期参数的脚本保留原点击回退；天猫平台锁定「昨天」的脚本保留其专用判定。
+- **无文件不算导出成功**：API、点击、京东下载中心、京准通各路径在写运行历史、报告成功之前，都检查下载文件列表。无文件返回失败，并提示先检查已有下载任务、避免重复提交。已实际下载的空表文件仍可正常成功。
+- **AI 能看到实际执行方式**：`run_script`、`get_runs`、`get_run_status.lastRun` 均透传 `mode`。工具说明和弹窗错误提示同步更新，保护原因不会再被通用 403/菜单超时提示盖掉。
+- **自动连接**：扫描周期由一分钟改为三十秒，并更新升级前遗留的扫描 alarm；12 个端口并行探测，一轮探测超时不再累计十二次。后台扫描主动探测半开连接。旧连接迟到的 close 事件不能清掉新连接。MCP 首调等待由十秒改为四十五秒；超时保留会话监听，不派发导出。
+
+### 验证证据
+
+- 扩展 `npm test -- --silent --reporter=dot`：**35 个文件、643 项通过**。
+- `mcp-server/` 的 `npm test`：**29 项通过**。新增真实 WebSocket 冷连接用例，在调用后 **31 秒**才连接扩展，同一次调用仍成功；没有通过打开 popup 唤醒。
+- 两端构建通过，`git diff --check` 通过。构建中的 Browserslist 数据过期、测试工具 esbuild 弃用提示为现有环境提示，本次未升级依赖。
+- **真实 Chromium 扩展运行**：`python3 test/e2e/export-safety.py`，使用临时 profile、`--headless=new`、本地 HTTP fixture，死代理覆盖外网与 loopback WebSocket，未使用日常浏览器或真实 MCP 服务。
+  - 原生 `chrome.alarms.get` 返回扫描周期 **0.5 分钟**。
+  - 请求日期确实替换为 `2026-11-25` 至 `2026-12-09`；fixture 返回 HTTP 403 后运行失败，页面默认导出按钮点击次数 **0**。
+  - 另一 fixture 点击已执行、完整等待后仍无文件：返回失败，文件列表为空。
+- 新增回归：`test/runner-export-safety.test.ts`、`test/mcp-reconnect.test.ts`、`test/export-error-message.test.ts`、`mcp-server/test/export-outcome.test.js`、`mcp-server/test/cold-connect.test.js`。浏览器用例在 `test/e2e/export-safety.py`，需已有 Python Playwright 与对应 Chromium。
+
+### 限制及发布交接
+
+- **未在对方实际万相台登录环境复跑**，没有声称平台 403 本身已解决；本次先阻止错误日期和无文件被当作成功。
+- 三十秒是后台扫描目标周期，Chrome 可延迟 alarm，旧版本浏览器也可能限制为更长周期；四十五秒不是保证连接恢复的时限。依据：[Chrome 官方 alarms 文档](https://developer.chrome.com/docs/extensions/reference/api/alarms)。
+- 未修改对方 WorkBuddy 自动化或 `wx_batch.py`。临时探活进程退出会丢掉它自己的连接，不能靠清理宿主进程或「抢单连接」处理；应保留同一 MCP 会话，或在同一批处理进程里完成探活和导出。
+- 日志中人工拼接的十五日报表需之后从平台重拉核对；本次未操作客户数据。
+- **未 bump 版本、未打正式发布包、未 push、未 npm publish、未部署**。本地构建基线版本仍为扩展 `0.3.58`、MCP `0.3.8`，不可把它当作已有同版本公开包的内容。
+- **发版时必须同时处理两个制品**：修改包含扩展和 MCP server；正式发布按 `docs/releasing.md`，先核对线上版本并分别 bump、发布 server，再发布扩展。仅更新扩展会漏掉首调等待及执行方式透传。
+
 ## 🤝 worker 交接(2026-08-17e,**引导卡认平台了 + 洗掉电商味 + code review 三条** · commit `5615243` + `dd065bc` + `bd5e32c` + `59e37ad` + `21b8c62` + `4922edd`,🔴 **待发态:没 bump 版本(仍 0.3.57)、没打包、没 push、没碰 mcp-server / 生产服务器**)
 
 **起因是 Carl 装了 0.3.57 之后亲眼看到的。** 他原话:「我在小红书平台,我看到这个预览了。但是说白了,我以为我们会对这个平台做适配。」他当场定的范围:**先做小红书相关的平台。**
