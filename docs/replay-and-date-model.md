@@ -28,7 +28,9 @@ webXport = **用户定义工具的 MCP server**。用户在登录态后台**录�
 ### 走不走 API：`shouldTryApi`（runner.ts:162）【代码确认】
 走 API 当且仅当：全局总闸开 **且**（`replayMode==='api'` **或**（`auto` 模式下：**已验证平台** **或** 该脚本有 `mode==='api'` 的成功 run））**且** 未 `replayMode==='click'`。
 
-> **关键：`shouldTryApi` 不看 dateMode。** 所以一个「点昨天按钮」录的 rolling 脚本，只要在已验证平台上，**还是会先走 API**（不是直接 click 滚动）。若 API 失败/stale，再退回 click 兜底。【代码确认】
+> **关键：`shouldTryApi` 不看 dateMode。** 所以一个「点昨天按钮」录的 rolling 脚本，只要在已验证平台上，**还是会先走 API**（不是直接 click 滚动）。API 失败后，只有不依赖日期参数的脚本才可退回 click；已识别日期参数的导出（包括定时任务的默认日期）直接报错，避免改为页面默认区间。天猫平台锁定「昨天」的脚本仍按其专用规则执行。【代码确认】
+
+**日期与完成结果的约束**：外部传入的参数名必须存在于脚本的 `apiParams`；点击路径不能应用外部日期参数时，在打开页面前拒绝。所有执行路径都必须取得至少一个下载文件才能返回 `success`，无文件时返回失败并提示先检查平台下载任务，避免重复提交。空表若确实生成并下载了文件，不按「无文件」处理。`run_script`、`get_runs` 和 `get_run_status.lastRun` 均保留实际运行的 `mode`，不能仅凭脚本之前显示 `flexible` 就认定本次日期已生效。【代码确认】
 
 ### 已验证平台白名单（`api-verified-hosts.ts`）【代码确认】
 **7 个域名**（按后缀匹配）：

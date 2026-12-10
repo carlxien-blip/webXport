@@ -8,7 +8,7 @@ export const TOOLS = [
   {
     name: 'list_scripts',
     description:
-      'List all webxport scripts the user has recorded. Each script entry includes name, targetUrl, schedule (HH:mm or empty), archive folder, step count, the latest run summary if any, `params` (date parameters the script accepts), and `dateMode`.\n\n**`dateMode` is critical** — it tells you whether passing date params to run_script actually changes which day\'s data is returned:\n  - `"flexible"` → API replay works, passing begin_date/end_date will fetch that specific date range\n  - `"fixed"` → script can only return data for the date range that was selected when recording. Passing params has no effect. (Common on anti-bot-heavy platforms like Alimama/Tmall.)\n  - `"unknown"` → not yet determined. Date-flexibility is only unlocked once a script has succeeded via API replay, which by default happens only on platforms webxport has verified (小红书/天猫/抖音/京东/BigSeller). On other (newer) platforms a script defaults to click replay and stays `"rolling"`/`"fixed"` — passing arbitrary dates will not work unless the user switches that script to "试 API 直连" mode in the webxport popup.\n\nWhen the user asks for a specific date and the script is `"fixed"`, **tell them up front** the script will return whatever date was recorded, not their requested date. Suggest they re-record with the dates they want, or use a different script.\n\nEach param has { name, type, default, sample }: name is what you pass to run_script; default is the rolling expression ("yesterday") used when not specified; sample is what was captured at recording time.',
+      'List all webxport scripts the user has recorded. Each script entry includes name, targetUrl, schedule (HH:mm or empty), archive folder, step count, the latest run summary if any, `params` (date parameters the script accepts), and `dateMode`.\n\n**`dateMode` is critical** — it tells you whether passing date params to run_script actually changes which day\'s data is returned:\n  - `"flexible"` → the latest successful run used API replay; date overrides are available, but a later API failure must still be reported\n  - `"fixed"` → script can only return data for the date range that was selected when recording. It cannot honor arbitrary date overrides. (Common on anti-bot-heavy platforms like Alimama/Tmall.)\n  - `"unknown"` → not yet determined. Date-flexibility is only unlocked once a script has succeeded via API replay, which by default happens only on platforms webxport has verified (小红书/天猫/抖音/京东/BigSeller). On other (newer) platforms a script defaults to click replay and stays `"rolling"`/`"fixed"` — passing arbitrary dates will not work unless the user switches that script to "试 API 直连" mode in the webxport popup.\n\nWhen the user asks for a specific date and the script is `"fixed"`, **tell them up front** that arbitrary dates are unavailable. Do not pass date overrides to a click-only script or treat its recorded dates as the requested range.\n\nEach param has { name, type, default, sample }: name is what you pass to run_script; default is the rolling expression ("yesterday") used when not specified; sample is what was captured at recording time.',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -18,7 +18,7 @@ export const TOOLS = [
   {
     name: 'run_script',
     description:
-      'Run a recorded webxport script by name. Use `params` to override the script\'s date parameters — e.g. `{ begin_date: "2026-05-12", end_date: "2026-05-14" }` to fetch a specific 3-day window. Accepted param names per script are returned by list_scripts. Param values may be absolute dates ("YYYY-MM-DD") or relative expressions ("yesterday", "today", "Nd_ago"). Unspecified params use their stored default. By default waits for the run to fully complete and returns absolute file paths of any downloaded files. Set waitForResult=false to fire-and-forget; in that case poll get_run_status. Most users have no profile set — then `profile` is unnecessary. Only when the user runs multiple stores (each in its own named Chrome) and the same script name exists in more than one, pass `profile` to disambiguate — use the non-null `profile` field returned by list_scripts.',
+      'Run a recorded webxport script by name. Use `params` to override the script\'s date parameters — e.g. `{ begin_date: "2026-05-12", end_date: "2026-05-14" }` to fetch a specific 3-day window. Accepted param names per script are returned by list_scripts. Param values may be absolute dates ("YYYY-MM-DD") or relative expressions ("yesterday", "today", "Nd_ago"). Unspecified params use their stored default. If a parameterized API run fails, the extension stops instead of falling back to a different date range. A completed export must include a downloaded file. The returned mode field reports the actual execution path. By default waits for the run to fully complete and returns absolute file paths of any downloaded files. Set waitForResult=false to fire-and-forget; in that case poll get_run_status. Most users have no profile set — then `profile` is unnecessary. Only when the user runs multiple stores (each in its own named Chrome) and the same script name exists in more than one, pass `profile` to disambiguate — use the non-null `profile` field returned by list_scripts.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -165,6 +165,7 @@ interface RawLastRun {
   status: 'success' | 'failed' | 'aborted';
   endedAt: number;
   error?: string;
+  mode?: RawRun['mode'];
   downloadedFiles: string[];
   downloadedPaths?: string[];
 }
@@ -228,6 +229,7 @@ function summarizeRun(run: RawRun) {
     status: run.status,
     error: run.error,
     failedAtStep: run.failedAtStep,
+    mode: run.mode,
     files: absoluteFiles(run.downloadedFiles, run.downloadedPaths),
   };
 }
@@ -382,7 +384,7 @@ export async function handleTool(name: string, args: Record<string, unknown>): P
         'run_script',
         { name: scriptName, waitForResult: wait, params: userParams },
         timeoutMs
-      )) as { status: string; error?: string; failedAtStep?: number; downloadedFiles?: string[]; downloadedPaths?: string[] } | { started: true };
+      )) as RawRun | { started: true };
 
       if ('started' in result) return { started: true, profile: target.profileLabel };
 
@@ -390,6 +392,7 @@ export async function handleTool(name: string, args: Record<string, unknown>): P
         status: result.status,
         error: result.error,
         failedAtStep: result.failedAtStep,
+        mode: result.mode,
         files: absoluteFiles(result.downloadedFiles ?? [], result.downloadedPaths),
         profile: target.profileLabel,
       };
@@ -446,6 +449,7 @@ export async function handleTool(name: string, args: Record<string, unknown>): P
             status: lastRun.status,
             endedAt: new Date(lastRun.endedAt).toISOString(),
             error: lastRun.error,
+            mode: lastRun.mode,
             files: absoluteFiles(lastRun.downloadedFiles ?? [], lastRun.downloadedPaths),
           },
         };

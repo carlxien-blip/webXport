@@ -144,6 +144,7 @@ export function getRunState(): RunState {
           error: r.error,
           downloadedFiles: r.downloadedFiles,
           downloadedPaths: r.downloadedPaths,
+          mode: r.mode,
         },
       };
     }
@@ -343,6 +344,11 @@ async function runScriptInner(
 
   try {
     let result: RunResult;
+    const knownParams = new Set((script.apiParams ?? []).map(p => p.name));
+    const unknownParams = Object.keys(userParams).filter(name => !knownParams.has(name));
+    if (unknownParams.length > 0) {
+      throw new Error(`这条脚本不支持日期参数：${unknownParams.join('、')}。已停止导出，未使用默认日期。`);
+    }
 
     // 天猫自动更新模式拦截——必须在 API / click 任何重放之前，否则 API 拦了会 fallback 到
     // click，click 把 UI 又跑一遍（自动更新→昨天）绕过拦截、给出名字对数据错的假成功文件。
@@ -376,13 +382,19 @@ async function runScriptInner(
     // 有 API 成功史或用户显式选 api 才走 API，新平台默认 click（第一次就成、建信任）。
     // 全局 apiReplayEnabled 是总闸：关掉 = 一律 click。
     const tryApi = shouldTryApi(script, (await readSettings()).apiReplayEnabled);
+    const requestedParams = Object.keys(userParams).length > 0;
+    const lockedToYesterday = isSycmAutoUpdateLocked(script);
+    if (requestedParams && !lockedToYesterday &&
+        (!tryApi || allBlobFinals || !script.apiChains?.length)) {
+      throw new Error('这条脚本当前只能按录制步骤点击，无法应用你指定的日期参数。已停止导出，未改用页面默认日期。');
+    }
 
     // 京准通(jzt)异步导出专用流——必须在 runApiReplay 之前：标准 API replay 的 openOrFocusTab
     // 会 reload jzt 那个 hash-route SPA，30s 不触发 complete → 还没 submit 就超时。
     // 专用流复用已打开的 tab、不 reload。
     const jztIdx = script.apiChains?.findIndex(isJztReportChain) ?? -1;
     if (jztIdx >= 0 && tryApi) {
-      result = await runJztReport(script, jztIdx, startedAt, userParams);
+      result = requireDownloadedFile(await runJztReport(script, jztIdx, startedAt, userParams));
       const tagged = await stampDownloadedPaths({ ...result, mode: 'api' as const });
       await recordRunResult(script.id, tagged);
       if (result.status === 'success') reportSuccessfulRun(script.targetUrl).catch(() => {});
@@ -390,7 +402,7 @@ async function runScriptInner(
     }
 
     if (script.apiChains && script.apiChains.length > 0 && !allBlobFinals && tryApi) {
-      result = await runApiReplay(script, startedAt, userParams);
+      result = requireDownloadedFile(await runApiReplay(script, startedAt, userParams));
       console.log('[webxport] API replay done:', result.status, result.error ?? '', 'files:', result.downloadedFiles.length);
       if (result.status === 'success') {
         result = await stampDownloadedPaths({ ...result, mode: 'api' });
@@ -405,7 +417,7 @@ async function runScriptInner(
       const jdIdx = script.apiChains.findIndex(isJdDownloadCenterChain);
       if (jdIdx >= 0 && /拉到旧数据/.test(result.error ?? '')) {
         console.log('[webxport] API replay 判 stale → 京东下载中心专用流');
-        const jd = await runJdDownloadCenter(script, jdIdx, startedAt, userParams);
+        const jd = requireDownloadedFile(await runJdDownloadCenter(script, jdIdx, startedAt, userParams));
         if (jd.status === 'success') {
           const ok = await stampDownloadedPaths({ ...jd, mode: 'api' as const });
           await recordRunResult(script.id, ok);
@@ -419,10 +431,18 @@ async function runScriptInner(
       // 这种）或 chain 检测过时时，click replay 通常还能跑通。条件：
       //   - script 有 steps（录制时的点击序列），不然 doRun 跑不起来
       //   - 失败原因不是用户主动 abort
-      if (script.steps && script.steps.length > 0 && result.status !== 'aborted') {
+      const needsDateParams = requestedParams || (script.apiParams?.length ?? 0) > 0;
+      if (result.status !== 'aborted' && needsDateParams && !lockedToYesterday) {
+        // 点击重放不会应用 API 的日期参数，不能用另一日期范围的文件冒充成功。
+        result = {
+          ...result,
+          mode: 'api',
+          error: `未能按请求的日期导出，已停止，未改用页面默认日期。原始错误：${result.error ?? 'API 导出未完成'}`,
+        };
+      } else if (script.steps && script.steps.length > 0 && result.status !== 'aborted') {
         console.log('[webxport] API replay failed → fallback to click replay');
         const apiError = result.error;
-        result = await doRun(script, startedAt);
+        result = requireDownloadedFile(await doRun(script, startedAt));
         // 标记 mode = click_fallback——前端 / MCP 据此判定 AI 传日期实际没生效
         result = { ...result, mode: 'click_fallback' };
         // click 也失败 → 报 API replay 的诊断（更具体），把 click 错误附在后面
@@ -451,7 +471,7 @@ async function runScriptInner(
     // Click replay。**不是**「v0.2 之前录的老脚本」的遗留路径（旧注释这么写，害它看着
     // 像没人走的死路，下面两个洞才一直没人发现）：`shouldTryApi` 为 false 的全落这条——
     // 未验证平台、用户显式选 click、全局关掉 API replay，都在这儿跑。
-    result = await doRun(script, startedAt);
+    result = requireDownloadedFile(await doRun(script, startedAt));
     result = { ...result, mode: 'click' };
     // 下载内容校验挂到 click 路径（0.3.52 之前 waitForDownloadValidation 只有 API /
     // 京东下载中心 / 京准通三个调用点，click 一个都没有，而未适配平台的用户全走这条；
@@ -516,6 +536,15 @@ async function runScriptInner(
     // 横幅会闪回「正在打开页面」。
     starting = null;
   }
+}
+
+function requireDownloadedFile(result: RunResult): RunResult {
+  if (result.status !== 'success' || result.downloadedFiles.length > 0) return result;
+  return {
+    ...result,
+    status: 'failed',
+    error: '未下载到文件，不能确认导出完成。请先查看平台的下载任务是否已生成，避免重复提交。',
+  };
 }
 
 /**

@@ -1,4 +1,4 @@
-import type { Script, Step } from './types';
+import type { Script, Step, RunResult } from './types';
 
 export type ContentToBackground =
   | { type: 'rec/step'; step: Step }
@@ -93,6 +93,7 @@ export interface LastRunWire {
   status: 'success' | 'failed' | 'aborted';
   endedAt: number;
   error?: string;
+  mode?: RunResult['mode'];
   /** 相对 Chrome 下载目录的路径（老口径，兜底用）。 */
   downloadedFiles: string[];
   /** chrome.downloads 查回的真实绝对路径。找文件优先认它。 */

@@ -1826,6 +1826,10 @@ function humanizeError(raw: string | undefined): string {
   if (/定时任务这次没跑/.test(e)) return e;
   if (/5810|You must login|请先登录|-240309|登录信息已失效|登录已失效|must login/i.test(e))
     return '登录已过期 —— 去这个平台后台重新登录一次再跑就好（不是脚本坏了）';
+  if (/未能按请求的日期导出|无法应用你指定的日期参数|不支持日期参数/.test(e))
+    return e.split('原始错误：')[0].trim();
+  if (e.includes('未下载到文件'))
+    return e.slice(e.indexOf('未下载到文件'));
   // ⚠️ 必须排在下面「Chrome 中止下载」那条**前面**：真实报错串是
   // 「下载校验失败：Chrome 中止下载：SERVER_FORBIDDEN」，含「Chrome 中止下载」，
   // 会先被那条截走，翻成「过会儿重试」——而重试一万次都不会好（地址已作废）。
