@@ -21,3 +21,4 @@ server 代码改了、`mcp-server/package.json` 也 bump 了,但**忘了 `npm pu
 4. **核验公开可用**：`npm view @webxport/mcp@新版本 version dist --json --prefer-online`，再下载公开 tarball 与本地包对账。npm 若返回 PUT `202` 和正在处理提示，即使 CLI 打印 `+ 包名@版本`、退出 `0`，仍可能尚不可安装；等待扫描完成，不重复发布同版本。处理机制见 [npm 官方维护者说明](https://github.com/orgs/community/discussions/203413)。
 5. 扩展依赖 server 的新协议能力(如 pong 判活)时,server 必须先发、且 ≥ 扩展所需版本
 6. 扩展升级指针以生产 `public/extension-version.json` 为起点追加，保留旧更新历史。下载页会在构建时引入它，必须同步构建并验证实际下载页与非空 ZIP；不能只更新 JSON。站点部署不得执行现有 `deploy.sh` 的生产数据库迁移或删除同步。
+   - 独立目录构建后搬 `.next`，须在与生产相同层级的目录实际启动验证。Turbopack 会为外部模块生成相对符号链接，搬目录后可能失效；检查 `.next/node_modules` 内链接，必要时改为同一现有依赖的绝对路径，不能只验证原构建目录能启动。
