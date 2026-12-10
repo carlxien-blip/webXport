@@ -17,7 +17,7 @@ const HOST = '127.0.0.1';
 const PORT_RANGE = [7654, 7655, 7656, 7657, 7658, 7659, 7660, 7661, 7662, 7663, 7664, 7665];
 const PROBE_TIMEOUT_MS = 1000;
 const SCAN_ALARM = 'webxport.mcp.scan';
-const SCAN_PERIOD_MIN = 1;
+const SCAN_PERIOD_MIN = 0.5;
 const SCAN_DEBOUNCE_MS = 5_000;
 /** 心跳间隔。Chrome MV3 SW 闲置 30 秒就睡，睡了 WebSocket 也跟着断；WS 上有
  *  收/发消息会续 30s 生命。所以发包间隔必须 < 30s，留点 buffer 选 20s。
@@ -97,7 +97,7 @@ async function markFirstCallIfAbsent(): Promise<void> {
 
 async function scheduleScanAlarm(): Promise<void> {
   const existing = await chrome.alarms.get(SCAN_ALARM);
-  if (!existing) {
+  if (!existing || existing.periodInMinutes !== SCAN_PERIOD_MIN) {
     await chrome.alarms.create(SCAN_ALARM, { periodInMinutes: SCAN_PERIOD_MIN });
   }
 }
@@ -113,15 +113,13 @@ async function scanOnce(): Promise<void> {
   lastScanAt = Date.now();
   try {
     prunePool();
+    probeStaleConnections();
     // 扫整个 PORT_RANGE——以前假设 MCP server 总是从低到高连续绑端口，遇到
     // 第一个 refused 就停。但实际多个 MCP client（Claude Desktop + Claude
     // Code）并发启动时可能跳过中间端口（7654 + 7656，中间 7655 空），导致
     // 高位端口的 server 永远连不上。代价就是每次 scan 多 2-3 条 error log，
     // 可接受。
-    for (const port of PORT_RANGE) {
-      if (pool.has(port)) continue;
-      await tryConnect(port);
-    }
+    await Promise.all(PORT_RANGE.filter(port => !pool.has(port)).map(port => tryConnect(port)));
   } finally {
     scanning = false;
   }
@@ -136,7 +134,7 @@ function prunePool(): void {
   }
 }
 
-/** popup 打开时（getMcpState）对每条连接补一发 ping：3 秒没等到新 pong 就按半开
+/** 后台扫描及 popup 读取状态时对每条连接补一发 ping：3 秒没等到新 pong 就按半开
  *  断掉重扫。电脑睡醒后的僵尸 socket（readyState 还是 OPEN、对面进程早没了）靠
  *  常规心跳要 50s 才判死，期间 popup 显示「已连接」与现实相反、端口还被占着不让
  *  重连——这里把「用户正看着 popup」的场景压到秒级。只对回过 pong 的 server 启用，
@@ -173,6 +171,7 @@ function tryConnect(port: number): Promise<boolean> {
 
     let confirmed = false;
     let settled = false;
+    let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
 
     const settle = (ok: boolean) => {
       if (settled) return;
@@ -192,7 +191,7 @@ function tryConnect(port: number): Promise<boolean> {
           if (msg && msg.type === 'webxport-server-hello') {
             confirmed = true;
             // 起心跳保持 SW 活着 + WS 不被中间设备 NAT timeout 干掉 + 判活
-            const heartbeatTimer = setInterval(() => {
+            heartbeatTimer = setInterval(() => {
               const entry = pool.get(port);
               if (!entry || ws.readyState !== WebSocket.OPEN) return;
               // server 支持 pong 且太久没回 → 连接假死。主动断开 + 立刻重扫，
@@ -237,13 +236,13 @@ function tryConnect(port: number): Promise<boolean> {
 
     ws.addEventListener('close', () => {
       clearTimeout(probeTimeout);
+      if (heartbeatTimer !== undefined) clearInterval(heartbeatTimer);
       if (confirmed) {
         const entry = pool.get(port);
-        if (entry) clearInterval(entry.heartbeatTimer);
-        pool.delete(port);
+        if (entry?.ws === ws) pool.delete(port);
         console.log('[webxport mcp] disconnected from port', port);
         // server 进程退出（AI 会话关了 / 重启）：2s 后重扫一次。新会话的 server 常常
-        // 绑回同一个端口，干等 1 分钟 alarm 太久——这 2s 给新进程起监听的时间。
+        // 绑回同一个端口，先在 2s 后重试，不等下一次定时扫描。
         // 单次触发不循环；server 真没了就是一轮快速失败的探测，代价可忽略。
         setTimeout(() => {
           lastScanAt = 0;

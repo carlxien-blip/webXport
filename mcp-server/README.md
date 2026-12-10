@@ -40,6 +40,17 @@ Add to your MCP config (e.g. `~/.cursor/mcp.json`):
 
 Restart your AI client. You should see `list_scripts`, `run_script`, `get_runs`, `get_run_status` available as tools.
 
+The extension scans for local servers every 30 seconds and probes ports in parallel.
+A cold tool call waits up to 45 seconds for registration before returning a connection error;
+it does not start an export while disconnected. Keep the same MCP session alive when retrying.
+Chrome may delay alarms, and older Chrome versions may use a longer alarm interval, so this
+wait is not a guaranteed reconnection deadline. Closing a temporary probe process also closes
+its connection: use a persistent MCP session, or keep probing and exporting in one batch process.
+
+`run_script`, run history, and the last-run polling result include `mode` (`api`, `click`, or
+`click_fallback`). Parameterized API failures stop instead of falling back to a different date
+range. An export without a downloaded file is returned as a failure, not a completed export.
+
 ## What it does
 
 ```

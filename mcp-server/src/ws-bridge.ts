@@ -11,11 +11,10 @@ const PORT_RANGE_START = 7654;
 const PORT_RANGE_END = 7665;
 const HOST = '127.0.0.1';
 
-/** 零连接时先等这么久再报错（每 500ms 看一眼连接表）。新会话的 server 刚起来时，
- *  扩展要靠自己的扫描才连上来（popup 开着 ≤5s、关着最长 1 分钟 alarm）——立刻抛错
- *  就是用户看到的「明明唤醒了还说没连接」（2026-08-10 调查复现）。
+/** 等待覆盖扩展的 30 秒扫描周期，并为握手留出余量（每 500ms 看一眼连接表）。
+ *  未连接时只等待，不派发导出。超时保留监听，下次调用仍可继续连接。
  *  WEBXPORT_CONNECT_WAIT_MS 供测试缩短，用户环境不用设。 */
-const CONNECT_WAIT_MS = Number(process.env.WEBXPORT_CONNECT_WAIT_MS ?? 10_000);
+const CONNECT_WAIT_MS = Number(process.env.WEBXPORT_CONNECT_WAIT_MS ?? 45_000);
 const CONNECT_WAIT_TEXT = `等了 ${Math.round(CONNECT_WAIT_MS / 1000)} 秒`;
 
 /** 空闲这么久（无 tool call）就释放端口——把口让给新会话，session 本身不杀
@@ -146,7 +145,7 @@ class WSBridge {
   }
 
   /** 懒重绑：端口被 idle 释放过就重新抢一个空口。重绑后扩展要靠自己的扫描
-   *  连回来（popup 开着 ≤5s、关着最长 1 分钟 alarm）——callX 的等待窗口接住。 */
+   *  连回来（后台目标周期 30 秒；浏览器可能延迟）——callX 的等待窗口接住。 */
   private async ensureBound(): Promise<void> {
     if (this.wss) return;
     this.binding ??= this.init().finally(() => {
@@ -292,7 +291,7 @@ class WSBridge {
     await this.ensureBound();
     if (!(await this.waitFor(() => this.openConn(connectionId) !== undefined))) {
       throw new Error(
-        `${CONNECT_WAIT_TEXT}，对应的 Chrome 还没连上 MCP server。打开那个 Chrome 的 webXport 弹窗一次（浏览器右上角 W 图标），然后重试。`
+        `${CONNECT_WAIT_TEXT}，对应的 Chrome 还没连上 MCP server。本次调用未执行。请保留当前会话重试；仍未连接时，打开对应浏览器的 webXport 查看连接状态。`
       );
     }
     return this.send(this.openConn(connectionId)!, method, params, timeoutMs);
@@ -314,7 +313,7 @@ class WSBridge {
     );
     if (conns.length === 0) {
       throw new Error(
-        `${CONNECT_WAIT_TEXT}，没有任何 Chrome 的 webXport 扩展连上 MCP server。打开 Chrome 里 webXport 插件的弹窗一次（W 图标），然后重试。`
+        `${CONNECT_WAIT_TEXT}，没有任何 Chrome 的 webXport 扩展连上 MCP server。本次调用未执行。请保留当前会话重试；仍未连接时，打开 webXport 查看连接状态。`
       );
     }
     const results: [string, CallOutcome][] = await Promise.all(
@@ -338,7 +337,7 @@ class WSBridge {
     const conn = Array.from(this.extensions.values()).find((c) => c.ws.readyState === WebSocket.OPEN);
     if (!conn) {
       throw new Error(
-        `${CONNECT_WAIT_TEXT}，扩展还没连上 MCP server。打开 Chrome 里 webXport 插件的弹窗一次（W 图标），然后重试。`
+        `${CONNECT_WAIT_TEXT}，扩展还没连上 MCP server。本次调用未执行。请保留当前会话重试；仍未连接时，打开 webXport 查看连接状态。`
       );
     }
     return this.send(conn, method, params, timeoutMs);
